@@ -119,14 +119,44 @@ B's To tag. `replace_b/3` uses that:
 ```
 
 A keeps sending to the same rtpengine address and port, and rtpengine now
-forwards to the new B, so nothing needs to be renegotiated with A. When
-the new B's flags mask A's codecs (rtpengine converts A, for a 16 kHz
-mixer), the offer is made from A's SDP cut to the codecs A was answered
-with (`chappe_sip_sdp:answered/2`), so rtpengine keeps sending A the codec
-it agreed to. On a failure (`chappe_sip_b2b_replace:abort/3`) rtpengine
-gets the old B's SDP back and the call goes on with the old B. If the call
-ends while the new B rings, the new B is CANCELled. This needs `media => anchor`: with direct
+forwards to the new B, so nothing needs to be renegotiated with A. On a
+failure (`chappe_sip_b2b_replace:abort/3`) rtpengine gets the old B's SDP
+back and the call goes on with the old B. If the call ends while the new B
+rings, the new B is CANCELled. This needs `media => anchor`: with direct
 media there is no rtpengine session to keep A's ports.
+
+### The side that stays keeps its codec
+
+A never sees the new B's answer either, so it must keep the codec it was
+answered with. From A's whole SDP rtpengine would answer A with whatever
+codec the new B picks, or, when the new B's flags mask every codec (a
+16 kHz mixer), with the first one it can convert. A would then receive a
+codec it never agreed to.
+
+`chappe_sip_b2b_media:kept/4` builds the offer for every move
+(`replace_b/3` to a URI, a dialog or a fork, `replace_leg/4`, a transfer):
+
+- A's SDP is cut to the codecs A was answered with
+  (`chappe_sip_sdp:answered/2` against A's local SDP).
+- The codecs the cut took out (`chappe_sip_sdp:codecs/2`, in rtpengine's
+  form) go in `codec => #{transcode => ...}` toward the new B, on that one
+  offer: the call's params do not keep them. The new B sees the same codec
+  list as before, and rtpengine converts only when it picks a codec A was
+  not answered with.
+- Codec flags of the app's own toward the new B (a mask, a transcode) rule:
+  only the cut applies. A fork checks this branch by branch.
+- A stream the cut would leave with no codec carrying media (only
+  telephone-event or comfort noise) stays whole.
+- A video stream is cut too, with no transcode: rtpengine does not convert
+  video, so the new B is offered the video codec A was answered with.
+
+The same rule protects a re-INVITE toward a converted leg
+(`chappe_sip_b2b_media:reoffer/4`, from the relay's `forward/5`). When the
+flags toward the other leg mask every codec, the offering leg's re-offer is
+cut to what it was last answered with, so a hold and resume in a 16 kHz
+room keeps the caller's codec. That side does see the answer; the cut only
+stops rtpengine from choosing another codec for it. Without a mask the
+re-offer goes as the phone sent it.
 
 ## Tests
 

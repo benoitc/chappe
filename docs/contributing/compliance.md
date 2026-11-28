@@ -63,7 +63,7 @@ another column count, or a duplicate id, stops the generator.
 
 | Column | Meaning |
 |---|---|
-| `id` | stable, never renumbered: `R<rfc>-<n>` (chappe_sip, chappe_mix), `RNG-<n>` (chappe_rtpengine), `R<rfc>-<section>-<n>` (chappe_audio), `ESL-<n>` (chappe_esl), `MRF-<n>` (chappe_mrf) |
+| `id` | stable, never renumbered: `R<rfc>-<n>` (chappe_sip, chappe_mix), `B2B-<n>` (chappe_sip, a B2BUA promise with no RFC), `RNG-<n>` (chappe_rtpengine), `R<rfc>-<section>-<n>` (chappe_audio), `ESL-<n>` (chappe_esl), `MRF-<n>` (chappe_mrf) |
 | `source`, `section`, `line` | where the sentence is: an RFC and its line, or the protocol and area with `-` as line |
 | `keyword` | the strongest RFC 2119 keyword of the sentence |
 | `actor` | uac, uas, ua, dialog, transaction, transport, b2bua, notifier, focus, mixer, client, ... |
@@ -187,7 +187,9 @@ Only the newest CT run counts, so do not run `make interop-conformance` after
   is a `deviation` with the reason (nta adds `received` only when the source
   differs from the Via host, against RFC 3581 4). Many rows are claimed by
   `chappe_sip_conformance_SUITE`, so they pass only in a run with
-  `CONFORMANCE=1` (`make compliance-full`).
+  `CONFORMANCE=1` (`make compliance-full`). The `B2B-<n>` rows are B2BUA
+  promises no RFC states (a moved call keeps its codec): `source` is
+  `chappe_sip`, `line` is `-`.
 - **chappe_mix.** RFC 3550, 3551, 3605, 4733 and 5761: the RTP, RTCP and
   telephone-event rules a mixer meets, `demo` where the conference flows use
   them.
