@@ -7,8 +7,8 @@
 %% from A's tag, with A's SDP), so A keeps the addresses it sends to and
 %% sees no re-INVITE. A keeps its codec too: its SDP is cut to the codecs
 %% it was answered with, and rtpengine transcodes the others for the new
-%% B, which is offered the same codecs as before
-%% (chappe_sip_b2b_media:kept/4). call/4 then brings the new B in, off the
+%% B, which is offered the same codecs as before (a {move, _} offer,
+%% chappe_sip_b2b_media:offer/4). call/4 then brings the new B in, off the
 %% relay loop: a fresh INVITE to a URI, a re-INVITE of a dialog the app
 %% made, or one INVITE per destination of a {parallel, Dests} target. On a
 %% 2xx, swap/4 gives rtpengine the new B's answer and moves the relay onto
@@ -26,7 +26,7 @@
 %% a via-branch other than the first reaches nobody.
 -module(chappe_sip_b2b_replace).
 
--export([valid/2, reopen/4, result/1]).
+-export([valid/2, reopen/2, result/1]).
 -export([swap/6, abort/3, prepare/6]).
 
 -export_type([won/0]).
@@ -100,32 +100,32 @@ all(Pred, [H | T]) -> Pred(H) andalso all(Pred, T);
 all(_Pred, _Other) -> false.
 
 %% rtpengine's offer for the side that stays (A when Leg is b, B when Leg
-%% is a, a transfer from A), from its SDP KeepSdp, with the Extra flags
-%% toward Leg of chappe_sip_b2b_media:kept/4. {ok, Target1, Sdp, M}
+%% is a, a transfer from A), from its SDP KeepSdp, keeping the codec it
+%% was answered with (Answered). {ok, Target1, Sdp, M}
 %% hands call/4 what it calls: a fork's destinations carry their own
 %% offer. Only leg B is replaced by a fork.
 -spec offer(
     chappe_sip_b2b_media:leg(),
     term(),
-    {binary(), map()},
+    {binary(), binary()},
     map(),
     chappe_sip_b2b_media:state()
 ) ->
     {ok, term(), binary(), chappe_sip_b2b_media:state()}
     | {reject, 300..699}
     | {reject, 300..699, offered}.
-offer(b, {parallel, Dests0}, {ASdp, Extra}, Opts, #{params := Params} = M) ->
+offer(b, {parallel, Dests0}, {ASdp, Answered}, Opts, #{params := Params} = M) ->
     {parallel, Dests} = chappe_sip_b2b_fork:targets({parallel, Dests0}, Opts),
     case
         chappe_sip_b2b:offers(
-            ASdp, Dests, Opts#{anchor_params => Params}, M, Extra
+            ASdp, Dests, Opts#{anchor_params => Params}, M, {move, Answered}
         )
     of
         {ok, Offered, M1} -> {ok, {parallel, Offered}, <<>>, M1};
         Rej -> Rej
     end;
-offer(Leg, Target, {KeepSdp, Extra}, _Opts, M) ->
-    case chappe_sip_b2b_media:offer(other(Leg), KeepSdp, M, Extra) of
+offer(Leg, Target, {KeepSdp, Answered}, _Opts, M) ->
+    case chappe_sip_b2b_media:offer(other(Leg), KeepSdp, M, {move, Answered}) of
         {ok, Sdp, M1} -> {ok, Target, Sdp, M1};
         {reject, _} = Rej -> Rej
     end.
@@ -166,8 +166,7 @@ prepare({Caller, _} = From, Leg, Target, KeepSdp, Opts, #{media := M0} = S) ->
         end,
     %% the side that stays keeps the codec it was answered with
     Answered = chappe_sip_b2b:local_sdp(maps:get(Keep, S)),
-    Kept = chappe_sip_b2b_media:kept(Leg, KeepSdp, Answered, M),
-    case offer(Leg, Target, Kept, Opts, M) of
+    case offer(Leg, Target, {KeepSdp, Answered}, Opts, M) of
         {ok, Target1, Sdp, M1} ->
             Handled = chappe_sip_b2b_requests:handled(
                 maps:get(requests, S), maps:get(relay_info, S)
@@ -207,22 +206,24 @@ moved(b, {parallel, Dests}, M0, _M1) ->
 moved(Leg, _Target, M0, M1) ->
     chappe_sip_b2b_media:flags(Leg, M0) =/= chappe_sip_b2b_media:flags(Leg, M1).
 
-%% One more offer and answer with the old party's own SDP (OldSdp, on Leg)
-%% and M's flags, which brings its media back from where other flags
-%% moved it; KeepSdp is the other side's.
--spec reopen(
-    chappe_sip_b2b_media:leg(), binary(), binary(), chappe_sip_b2b_media:state()
-) ->
-    chappe_sip_b2b_media:state().
-reopen(Leg, KeepSdp, OldSdp, M) ->
-    case chappe_sip_b2b_media:offer(other(Leg), KeepSdp, M) of
+%% The relay (its state S) gets one more offer and answer with the old
+%% party's own SDP on Leg and the media's flags, which brings its media
+%% back from where other flags moved it. The other side's SDP keeps the
+%% codec it was answered with, as on the move.
+-spec reopen(chappe_sip_b2b_media:leg(), map()) -> map().
+reopen(Leg, #{media := M} = S) ->
+    Keep = maps:get(other(Leg), S),
+    KeepSdp = chappe_sip_b2b:remote_sdp(Keep),
+    Answered = chappe_sip_b2b:local_sdp(Keep),
+    OldSdp = chappe_sip_b2b:remote_sdp(maps:get(Leg, S)),
+    case chappe_sip_b2b_media:offer(other(Leg), KeepSdp, M, {move, Answered}) of
         {ok, _ForB, M1} ->
             case chappe_sip_b2b_media:answer(Leg, OldSdp, M1) of
-                {ok, _ForA, M2} -> M2;
-                {reject, _} -> M
+                {ok, _ForA, M2} -> S#{media := M2};
+                {reject, _} -> S
             end;
         {reject, _} ->
-            M
+            S
     end.
 
 %% What replace_b/3 returns once the new B carries the call.

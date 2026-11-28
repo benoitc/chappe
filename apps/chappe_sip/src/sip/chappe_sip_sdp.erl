@@ -380,7 +380,7 @@ eol(Sdp) ->
 %% section at the same place) names, the a=rtpmap, a=fmtp and a=rtcp-fb
 %% lines of the others dropped: a re-offer made from the offerer's own
 %% SDP, which the offerer never sees, then keeps it on what it was
-%% answered with (chappe_sip_b2b_media:kept/4). A format is the same codec
+%% answered with (chappe_sip_b2b_media:offer/4). A format is the same codec
 %% in both by its a=rtpmap, case aside and a channel count of 1 the same
 %% as none, or without one by its static payload type (RFC 3551 6). A
 %% section the answer refused (port 0) or has no counterpart for, or that

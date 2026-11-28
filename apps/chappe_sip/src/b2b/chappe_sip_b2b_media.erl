@@ -22,21 +22,29 @@
 %% points the state at a branch's flags before its answer goes through.
 %%
 %% A party keeps the codec it was answered with when the offer made from
-%% its SDP is answered by someone it never hears from (a move, kept/4),
-%% or when rtpengine converts it (a re-offer toward a leg whose flags mask
-%% every codec, reoffer/4).
+%% its SDP is answered by someone it never hears from (a move), or when
+%% rtpengine converts it (a re-offer toward a leg whose flags mask every
+%% codec): see keep() and offer/4.
 -module(chappe_sip_b2b_media).
 
 -export([new/2, start/1, stop/1, mode/1, set_mode/2, session/1]).
 -export([set_tag/3, offer/3, offer/4, answer/3, final_answer/3, rejected/3]).
 -export([hook/1, fork_offer/3, fork_offer/4, branch/2, unhold/2]).
--export([b_flags/1, flags/2, kept/4, reoffer/4]).
+-export([b_flags/1, flags/2]).
 -export([serve/1, call_opts/1, event/2]).
 
--export_type([state/0, mode/0, leg/0, profile/0]).
+-export_type([state/0, mode/0, leg/0, profile/0, keep/0]).
 
 -type mode() :: direct | anchor.
 -type leg() :: a | b.
+%% How an offer keeps the codec its party uses (offer/4):
+%%   none                     the offer as the hook leaves it;
+%%   {move, Answered}         the party never sees the answer (a move);
+%%                            Answered is what it was answered with;
+%%   {reoffer, {Local, Remote}} the party re-offers; Local and Remote
+%%                            are the last SDPs its dialog sent and got.
+-type keep() ::
+    none | {move, binary()} | {reoffer, {binary(), binary()}}.
 -type state() :: #{
     mode := mode(),
     session := chappe_sip_media:session() | undefined,
@@ -173,51 +181,39 @@ set_tag(Leg, Tag, #{tags := Tags} = M) ->
 -spec offer(leg(), binary(), state()) ->
     {ok, binary(), state()} | {reject, 300..699}.
 offer(X, Sdp, M) ->
-    offer(X, Sdp, M, #{}).
+    offer(X, Sdp, M, none).
 
-%% offer/3 with Extra on top of the flags toward the other leg, for this
-%% offer only: the call's flags stay as they were (kept/4).
--spec offer(leg(), binary(), state(), map()) ->
+%% offer/3, keeping the codec X uses as Keep says. The app's hook runs
+%% first, on the SDP as X sent it; anchored, what it returns is then cut
+%% to the codecs X uses (chappe_sip_sdp:answered/2), so a codec the hook
+%% took out never comes back.
+%%
+%% {move, Answered}: X never sees the answer, so rtpengine must not pick
+%% its codec. From its whole offer rtpengine would answer it with whatever
+%% codec the new party picks (or, when the flags toward the other leg mask
+%% every codec, the first one it can convert), which X would then receive
+%% without having agreed to it: silence or noise on some phones. The cut
+%% is always made, and rtpengine is asked to transcode the codecs it took
+%% out, on this offer only: the new party is offered the same codecs as
+%% before, X's own first, and rtpengine converts only when it picks one X
+%% was not answered with. Codec flags of the app's own toward the other
+%% leg rule: then only the cut applies.
+%%
+%% {reoffer, {Local, Remote}}: X sees the answer. When the flags toward the
+%% other leg mask every codec, rtpengine converts X (in front of a 16 kHz
+%% mixer, say) and would answer X's whole offer with the first codec it
+%% can convert, so a phone that lists PCMU before G.722 and resumes from
+%% hold would come back narrowband. The re-offer is then cut to the codecs
+%% in both Local and Remote, the ones X uses whichever side made the last
+%% offer; one that no longer lists them stays whole. Without a mask the
+%% re-offer goes as it is.
+-spec offer(leg(), binary(), state(), keep()) ->
     {ok, binary(), state()} | {reject, 300..699}.
-offer(X, Sdp, M0, Extra) ->
+offer(X, Sdp, M0, Keep) ->
     M = seen(X, Sdp, hold(X, Sdp, M0)),
     case run_hook(X, offer, Sdp, M) of
         {reject, _} = Rej -> Rej;
-        Out -> anchor_offer(X, Out, M, Extra)
-    end.
-
-%% The offer toward Leg of a move (replace_b/3, replace_leg/4, a
-%% transfer), made from Sdp, the SDP of the party that stays, which was
-%% answered Answered and never sees the new answer: {Sdp1, Extra}, for
-%% offer/4 or fork_offer/4.
-%%
-%% Sdp1 is Sdp cut to the codecs that party was answered with
-%% (chappe_sip_sdp:answered/2). From its whole offer, rtpengine would
-%% answer it with whatever codec the new party picks (or, when the flags
-%% toward Leg mask every codec, the first one it can convert), which that
-%% party would then receive without having agreed to it: silence or noise
-%% on some phones. Extra has rtpengine transcode the codecs the cut took
-%% out, so the new party is offered the same codecs as before and
-%% rtpengine converts only when it picks one the party that stays was not
-%% answered with. Codec flags of the app's own toward Leg rule: Extra is
-%% then empty, and only the cut applies.
--spec kept(leg(), binary(), binary(), state()) -> {binary(), map()}.
-kept(Leg, Sdp, Answered, M) ->
-    Cut = chappe_sip_sdp:answered(Sdp, Answered),
-    {Cut, extra(toward(Leg, M), transcode(Sdp, Cut))}.
-
-%% A re-offer Sdp from leg X, which was last answered Answered. When the
-%% flags toward the other leg mask every codec, rtpengine converts X (in
-%% front of a 16 kHz mixer, say) and would answer X's whole offer with the
-%% first codec it can convert, which need not be the one X uses: a phone
-%% that lists PCMU before G.722 and resumes from hold comes back
-%% narrowband. Sdp is then cut to what X was answered with; a re-offer
-%% that no longer lists that codec stays whole. Otherwise Sdp as it is.
--spec reoffer(leg(), binary(), binary(), state()) -> binary().
-reoffer(X, Sdp, Answered, M) ->
-    case masks_all(toward(other(X), M)) of
-        true -> chappe_sip_sdp:answered(Sdp, Answered);
-        false -> Sdp
+        Out -> anchor_offer(X, Out, M, Keep)
     end.
 
 %% Leg Y's answer to the other leg's offer.
@@ -270,30 +266,36 @@ branch(P, #{webrtc := W, proto := Protos} = M) ->
     | {reject, 300..699}
     | {reject, 300..699, offered}.
 fork_offer(Sdp, Ps, M) ->
-    fork_offer(Sdp, Ps, M, #{}).
+    fork_offer(Sdp, Ps, M, none).
 
-%% fork_offer/3 with kept/4's Extra on top of each branch's flags toward
-%% B, for these offers only, but for a branch with codec flags of its
-%% own.
--spec fork_offer(binary(), [profile(), ...], state(), map()) ->
+%% fork_offer/3 keeping A's codec as Keep says (offer/4): the transcode
+%% of a move goes on each branch's flags toward B, but for a branch with
+%% codec flags of its own.
+-spec fork_offer(binary(), [profile(), ...], state(), keep()) ->
     {ok, [{profile(), binary()}], state()}
     | {reject, 300..699}
     | {reject, 300..699, offered}.
-fork_offer(Sdp, [P0 | _] = Ps, M0, Extra) ->
-    Keys = [
-        maps:merge(K, extra(K, Extra))
-     || P <- Ps, K <- [toward(b, branch(P, M0))]
-    ],
+fork_offer(Sdp, [P0 | _] = Ps, M0, Keep) ->
+    Keys = [toward(b, branch(P, M0)) || P <- Ps],
     case distinct(Keys) of
         [_, _ | _] = Distinct when map_get(mode, M0) =:= anchor, Sdp =/= <<>> ->
             M = seen(a, Sdp, hold(a, Sdp, M0)),
             case run_hook(a, offer, Sdp, M) of
-                {reject, _} = Rej -> Rej;
-                Out -> profile_offers(Out, Ps, Keys, Distinct, M)
+                {reject, _} = Rej ->
+                    Rej;
+                Out ->
+                    {Cut, Extra} = keep(Keep, Out, #{}),
+                    With = fun(K) -> maps:merge(K, extra(K, Extra)) end,
+                    profile_offers(
+                        Cut,
+                        Ps,
+                        lists:map(With, Keys),
+                        lists:map(With, Distinct),
+                        M
+                    )
             end;
         _ ->
-            M = branch(P0, M0),
-            case offer(a, Sdp, M, extra(toward(b, M), Extra)) of
+            case offer(a, Sdp, branch(P0, M0), Keep) of
                 {ok, Out, M1} -> {ok, [{P, Out} || P <- Ps], M1};
                 Rej -> Rej
             end
@@ -393,12 +395,12 @@ run_hook(Leg, Kind, Sdp, #{rewrite := Rw}) ->
             iolist_to_binary(Out)
     end.
 
-%% Extra: rtpengine params on top, for this offer only (kept/4)
-anchor_offer(_X, Sdp, #{mode := direct} = M, _Extra) ->
+%% Keep: how the offer keeps X's codec (offer/4)
+anchor_offer(_X, Sdp, #{mode := direct} = M, _Keep) ->
     {ok, Sdp, M};
-anchor_offer(_X, <<>>, M, _Extra) ->
+anchor_offer(_X, <<>>, M, _Keep) ->
     {ok, <<>>, M};
-anchor_offer(X, Sdp, #{session := S} = M0, Extra) ->
+anchor_offer(X, Sdp0, #{session := S} = M0, Keep) ->
     %% the leg of the session's first offer is rtpengine's caller (B for a
     %% late offer)
     M =
@@ -407,6 +409,7 @@ anchor_offer(X, Sdp, #{session := S} = M0, Extra) ->
             _ -> M0
         end,
     #{params := P} = Opts = offer_opts(X, M),
+    {Sdp, Extra} = keep(Keep, Sdp0, P),
     case
         chappe_sip_media:offer(S, Sdp, Opts#{params := maps:merge(P, Extra)})
     of
@@ -467,6 +470,22 @@ answer_opts(Y, #{tags := Tags, via := Via} = M) ->
 
 other(a) -> b;
 other(b) -> a.
+
+%% The SDP rtpengine gets for the offer Sdp (the hook's output) made
+%% toward Flags, and the params added to Flags for it (offer/4)
+keep(none, Sdp, _Flags) ->
+    {Sdp, #{}};
+keep({move, Answered}, Sdp, Flags) ->
+    Cut = chappe_sip_sdp:answered(Sdp, Answered),
+    {Cut, extra(Flags, transcode(Sdp, Cut))};
+keep({reoffer, {Local, Remote}}, Sdp, Flags) ->
+    case masks_all(Flags) of
+        true ->
+            Uses = chappe_sip_sdp:answered(Local, Remote),
+            {chappe_sip_sdp:answered(Sdp, Uses), #{}};
+        false ->
+            {Sdp, #{}}
+    end.
 
 %% rtpengine transcodes the codecs of Sdp's audio that Cut, Sdp cut by
 %% chappe_sip_sdp:answered/2, took out; none when it took none

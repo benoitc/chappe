@@ -287,12 +287,13 @@ retry_later(Res) ->
     }),
     ok.
 
-%% X's offer goes to the other leg; when rtpengine converts X, it is cut
-%% to the codec X uses (chappe_sip_b2b_media:reoffer/4)
-forward(X, Event, Offer0, Res, #{media := M} = S) ->
-    Answered = chappe_sip_b2b:local_sdp(maps:get(X, S)),
-    Offer = chappe_sip_b2b_media:reoffer(X, Offer0, Answered, M),
-    case chappe_sip_b2b_media:offer(X, Offer, M) of
+%% X's offer goes to the other leg; when rtpengine converts X, it keeps
+%% the codec X uses, from X's last SDPs: the dialog takes the new offer as
+%% its remote SDP only once it is answered (chappe_sip_b2b_media:offer/4)
+forward(X, Event, Offer, Res, #{media := M} = S) ->
+    Dlg = maps:get(X, S),
+    Last = {chappe_sip_b2b:local_sdp(Dlg), chappe_sip_b2b:remote_sdp(Dlg)},
+    case chappe_sip_b2b_media:offer(X, Offer, M, {reoffer, Last}) of
         {ok, Sdp, M1} ->
             Peer = maps:get(other(X), S),
             spawn_step(
@@ -503,14 +504,9 @@ replaced(From, {Leg, Old, Moved, _Keeper}, Error, S) ->
 %% toward it moved its media with them (another interface, say), which
 %% the answer does not undo, so one more exchange takes them back
 keep_old(Leg, {Old, true}, S) ->
-    reopen(Leg, restore(Leg, old_params(Old, S)));
+    chappe_sip_b2b_replace:reopen(Leg, restore(Leg, old_params(Old, S)));
 keep_old(Leg, {Old, false}, S) ->
     restore(Leg, old_params(Old, S)).
-
-reopen(Leg, #{media := M} = S) ->
-    KeepSdp = chappe_sip_b2b:remote_sdp(maps:get(other(Leg), S)),
-    OldSdp = chappe_sip_b2b:remote_sdp(maps:get(Leg, S)),
-    S#{media := chappe_sip_b2b_replace:reopen(Leg, KeepSdp, OldSdp, M)}.
 
 %% the old party keeps the call, and the anchor_params and flags it had
 old_params(Old, #{media := M} = S) ->

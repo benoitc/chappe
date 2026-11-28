@@ -132,9 +132,14 @@ A never sees the new B's answer, so it keeps the codec it was answered with
 on every move: `replace_b/3` to a URI, a dialog or a fork, `replace_leg/4`,
 a transfer, and `chappe_mrf:bridge/3`.
 
-- rtpengine gets A's SDP cut to that codec and its telephone-event.
+- Your `rewrite_sdp` hook sees A's SDP as A sent it. rtpengine then gets
+  what the hook returns, cut to that codec and its telephone-event.
 - rtpengine is asked to transcode the codecs the cut took out. The new B is
-  offered the same codecs as before.
+  offered the same codecs as before, A's own first. A codec your hook took
+  out stays out.
+- rtpengine leaves out of its offer any codec it cannot convert to. A new B
+  that only takes such a codec is now offered none it takes, and the move
+  fails.
 - If the new B picks A's codec, the audio passes through unchanged: HD to HD
   stays HD.
 - If it picks another one (PCMA for a PCMU caller, PCMU for a G.722 caller),
@@ -144,7 +149,8 @@ a transfer, and `chappe_mrf:bridge/3`.
 
 A new B that takes none of A's current codecs needs an rtpengine that can
 transcode (the stock packages can). Without it the move is refused and the
-call stays with the old B, as for any failed move.
+call stays with the old B, as for any failed move. When that failed move
+had other flags, the old B is offered A's codec the same way.
 
 Your own codec flags toward the new B rule. Pass `codec => #{...}` in
 `anchor_params => #{b => Flags}` and rtpengine gets them as you wrote them,
@@ -251,7 +257,7 @@ ok = chappe_sip_dialog:set_owner(D, Pid).
   `transfer_keeps_a_codec`, `fork_replace_*`,
   `relay_async_outlives_handler`), `chappe_sip_webrtc_gateway_SUITE`
   (`replace_b_fork_ws_udp`).
-- The kept codec: `chappe_sip_b2b_media:kept/4`, with
-  `chappe_sip_sdp:answered/2` and `chappe_sip_sdp:codecs/2`.
+- The kept codec: `chappe_sip_b2b_media:offer/4` (`{move, Answered}`),
+  with `chappe_sip_sdp:answered/2` and `chappe_sip_sdp:codecs/2`.
 - Design: [B2BUA design](../design/b2bua.md).
 - Lab: `make interop-sbc` (`apps/chappe_sip/interop/sbc`).

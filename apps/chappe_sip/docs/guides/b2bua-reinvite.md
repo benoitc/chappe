@@ -88,8 +88,11 @@ ok = chappe_sip_b2b:replace_b(B2b, MixerUri, #{anchor_params => #{b => Mixer}}).
 - The re-INVITE lists all the phone's codecs again. From that list rtpengine
   would answer with the first codec it can convert, so a phone that lists
   PCMU before G.722 would come back narrowband.
-- The relay cuts the re-offer to the codecs the phone was last answered
-  with, so rtpengine answers with the same codec.
+- The relay cuts the re-offer to the codecs the phone uses: the ones in
+  both the last SDP it sent and the last one it got, whichever side made
+  that offer. rtpengine then answers with the same codec.
+- Your `rewrite_sdp` hook still sees the re-offer as the phone sent it;
+  the cut applies to what the hook returns.
 - A re-offer that no longer lists that codec goes to rtpengine whole.
 - Without a mask the re-offer is never cut.
 
@@ -131,5 +134,7 @@ yourself.
 - Modules: `chappe_sip_b2b_relay`, `chappe_sip_b2b_media`,
   `chappe_sip_b2b_early`, `chappe_sip_dialog` (`modify/3`, `ack/2`).
 - Tests: `chappe_sip_b2b_relay_SUITE` (`reinvite_toward_mixer_keeps_codec`,
-  `reinvite_plain_untouched` for the converted leg).
+  `reinvite_toward_mixer_rewrites_before_the_cut`,
+  `reinvite_after_relayed_offer_keeps_codec`, `reinvite_plain_untouched` for
+  the converted leg).
 - Lab: `make interop-sbc` (`apps/chappe_sip/interop/sbc`).
