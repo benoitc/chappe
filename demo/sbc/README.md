@@ -185,6 +185,53 @@ that call ends, and the next `2000` lands on fs2.
 A browser can call `2000` too. Option 1 calls bob wherever he registered
 (a browser bob gets WebRTC media from rtpengine).
 
+## Keep HD when the IVR hands you on
+
+An HD phone keeps the codec it was answered with when the IVR moves its
+call: to bob, onto the echo, through a hold. Use these steps to hear that
+each move stays wideband, and that a narrowband phone still works.
+
+1. Set alice and bob to G.722 or Opus first (PCMU may stay after them).
+   Call `2000` from alice and press 1. You hear the menu in HD, then bob's
+   phone rings. Once he answers you hear each other in HD, and
+   FreeSWITCH has left the call:
+
+   ```sh
+   for n in fs1 fs2; do
+       docker compose -f demo/sbc/docker-compose.yml exec $n \
+           /usr/local/freeswitch/bin/fs_cli -x 'show channels'
+   done
+   ```
+
+   Both nodes show `0 total.`
+2. Set bob to PCMU only and do it again. You hear each other, at 8 kHz.
+   alice's call info still shows G.722: she was answered G.722 by the
+   IVR, and rtpengine converts between her and bob.
+3. Call `2000` and press 2. The echo plays your own voice back in
+   wideband.
+4. Press hold on either phone of step 1, then resume. The call comes
+   back in HD, on the codec it had. A call alice places to bob directly
+   does the same, and the log shows each hold
+   ([Put the call on hold](#put-the-call-on-hold)).
+
+Without softphones, call the echo with `hd.sh` playing the band probe
+(see [Check the band with pjsua](#check-the-band-with-pjsua)): it presses
+2 at 6 s, and records what comes back.
+
+```sh
+apps/chappe_sip/interop/pjsua/hd.sh -c G722 -r 16000 -p probe.wav \
+    -D 6:2 -d 20 -o out/echo.wav sip:2000@127.0.0.1:5060
+```
+
+Judge `out/echo.wav` from 12 s on, as the band check of
+[The HD peer](../../docs/contributing/labs.md#the-hd-peer) shows: it
+passes, the probe came back in wideband.
+
+- A caller answered PCMU stays PCMU when the IVR hands it to an HD phone:
+  the move never re-INVITEs the caller, so it cannot upgrade it.
+- [Bridge a caller](../../apps/chappe_mrf/docs/guides/bridge.md#keep-the-callers-codec-hd-included)
+  has what the caller keeps and when rtpengine converts.
+
 ## Talk in an HD room
 
 Dial `1003` or `1004` to land in a 16 kHz conference room, with no IVR in

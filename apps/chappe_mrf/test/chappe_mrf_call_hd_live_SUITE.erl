@@ -1,0 +1,776 @@
+%% Copyright 2026 Benoit Chesneau
+%% SPDX-License-Identifier: Apache-2.0
+%%
+%% HD on two-party calls against the real lab (make interop-mrf): pjsua
+%% phones (apps/chappe_sip/interop/pjsua/hd.sh) on a B2BUA call, direct or
+%% anchored in rtpengine 26.3, each playing the 16 kHz band probe (its
+%% narrow band tones at 8 kHz) for the whole call and recording what it
+%% hears. G.722 and Opus phones hear each other with the whole band, PCMU
+%% ones at 1000 and 2500 Hz; the G.722 stream rtpengine receives runs on
+%% the 8000 RTP clock of RFC 3551 though its audio is 16 kHz. rtpengine
+%% converts Opus to G.722, an HD phone talks to a PCMU-only one, a
+%% WebRTC-style leg (ICE, DTLS-SRTP, Opus) to a plain G.722 phone. Holds
+%% and resumes from either side (hd.sh -A) leave each phone on its codec
+%% and its band. A caller moved to another party (the IVR's bridge to a
+%% phone or onto a FreeSWITCH endpoint, replace_b/3, a blind transfer by
+%% REFER) sees no re-INVITE and keeps the codec it was answered with:
+%% when the new party takes another one, rtpengine converts. A caller
+%% moved into a 16 kHz room holds and resumes, and is answered its codec
+%% again. Each case leaves rtpengine and FreeSWITCH as it found them. The
+%% setup is chappe_mrf_live_SUITE's, the phones and the checks
+%% chappe_mrf_hd_live_SUITE's and chappe_mrf_pin_live_SUITE's.
+%% Skipped unless MRF=1 (apps/chappe_mrf/test/e2e.sh) and docker runs.
+-module(chappe_mrf_call_hd_live_SUITE).
+
+-include_lib("common_test/include/ct.hrl").
+-include_lib("stdlib/include/assert.hrl").
+
+-export([all/0, init_per_suite/1, end_per_suite/1]).
+-export([init_per_testcase/2, end_per_testcase/2]).
+-export([direct_g722/1, anchored_g722/1, anchored_opus/1, anchored_pcmu/1]).
+-export([opus_to_g722_conversion/1, hd_to_pcmu_phone/1]).
+-export([hold_resume_g722/1, hold_resume_opus/1, hold_resume_pcmu/1]).
+-export([ivr_bridge_g722_phone/1, ivr_bridge_pcmu_phone/1]).
+-export([endpoint_bridge_hd/1, move_codec_order/1, transfer_keeps_hd/1]).
+-export([room_hold_keeps_codec/1, webrtc_style_opus/1]).
+
+-define(HD, chappe_mrf_hd_live_SUITE).
+-define(PIN, chappe_mrf_pin_live_SUITE).
+-define(RTPE, chappe_mrf_live_rtpe).
+-define(RATE, 16000).
+-define(PROBE, <<"/media/call-hd-probe.wav">>).
+
+all() ->
+    [
+        direct_g722,
+        anchored_g722,
+        anchored_opus,
+        anchored_pcmu,
+        opus_to_g722_conversion,
+        hd_to_pcmu_phone,
+        hold_resume_g722,
+        hold_resume_opus,
+        hold_resume_pcmu,
+        ivr_bridge_g722_phone,
+        ivr_bridge_pcmu_phone,
+        endpoint_bridge_hd,
+        move_codec_order,
+        transfer_keeps_hd,
+        room_hold_keeps_codec,
+        webrtc_style_opus
+    ].
+
+init_per_suite(Config) ->
+    case ?HD:init_per_suite(Config) of
+        {skip, _} = Skip ->
+            Skip;
+        Config1 ->
+            _ = ?HD:wav(
+                ?config(media, Config1),
+                "call-hd-probe.wav",
+                chappe_mix_test_tone:band_probe(8000),
+                ?RATE
+            ),
+            Config1
+    end.
+
+end_per_suite(Config) ->
+    ?HD:end_per_suite(Config).
+
+%% each case's recordings and pjsua logs in a directory of its own
+init_per_testcase(Case, Config) ->
+    Dir = filename:join(?config(priv_dir, Config), atom_to_list(Case)),
+    ok = filelib:ensure_path(Dir),
+    ?HD:init_per_testcase(Case, [
+        {priv_dir, Dir} | proplists:delete(priv_dir, Config)
+    ]).
+
+%% a pjsua a failed case left running would hold its name for the next
+end_per_testcase(Case, Config) ->
+    _ = [
+        os:cmd("docker rm -f " ++ ?HD:container(N) ++ " >/dev/null 2>&1")
+     || N <- [a, b, c]
+    ],
+    ?HD:end_per_testcase(Case, Config).
+
+%% ---- direct and anchored calls ----
+
+%% Media straight between the phones (media => direct): G.722 both ways,
+%% and no rtpengine call.
+direct_g722(Config) ->
+    R = run(Config, two(g722(), g722()), b2b(#{media => direct}), fun info/1),
+    ?assertMatch(#{media := direct}, maps:get(during, R)),
+    both_ways(R, fun early/2),
+    same_codec(R, [a, b], <<"G722">>).
+
+%% G.722 anchored in rtpengine, both ways. A passthrough subscription
+%% (codec => #{}) of A's stream shows what rtpengine receives from it:
+%% payload type 9, G722/8000, and timestamps 160 apart for 20 ms
+%% packets. That is the 8000 RTP clock RFC 3551 keeps for G.722, while
+%% the phones record the 16 kHz audio.
+anchored_g722(Config) ->
+    R = run(
+        Config,
+        two(g722(), g722()),
+        b2b(anchor()),
+        fun(B2b) ->
+            timer:sleep(3000),
+            clock(B2b)
+        end
+    ),
+    both_ways(R, fun early/2),
+    same_codec(R, [a, b], <<"G722">>),
+    #{during := #{offer := Offer, packets := Pkts}} = R,
+    Pts = lists:usort([Pt || {Pt, _, _} <- Pkts]),
+    Steps = lists:usort([
+        (T2 - T1) band 16#ffffffff
+     || {{_, S1, T1}, {_, S2, T2}} <- lists:zip(
+            lists:droplast(Pkts), tl(Pkts)
+        ),
+        S2 =:= (S1 + 1) band 16#ffff
+    ]),
+    ct:log(
+        "the fork of A's stream: ~b packets, payload types ~w, timestamp "
+        "steps ~w~noffer:~n~s",
+        [length(Pkts), Pts, Steps, Offer]
+    ),
+    ?assert(length(Pkts) >= 40, {packets, length(Pkts)}),
+    ?assertEqual([9], Pts),
+    ?assertEqual([160], Steps),
+    ?assert(has(Offer, <<"a=rtpmap:9 G722/8000">>), Offer).
+
+%% Opus anchored, both ways.
+anchored_opus(Config) ->
+    R = run(Config, two(opus(), opus()), b2b(anchor()), fun nothing/1),
+    both_ways(R, fun early/2),
+    same_codec(R, [a, b], <<"OPUS">>).
+
+%% PCMU anchored: the 8 kHz control.
+anchored_pcmu(Config) ->
+    R = run(Config, two(pcmu(), pcmu()), b2b(anchor()), fun nothing/1),
+    both_ways(R, fun early/2),
+    same_codec(R, [a, b], <<"PCMU">>).
+
+%% A offers Opus only, B takes G.722 only: with transcode toward B in the
+%% call's anchor_params, rtpengine offers B G.722 too and converts both
+%% ways. Each phone stays on its own codec, and both hear the whole band.
+opus_to_g722_conversion(Config) ->
+    R = run(
+        Config,
+        two(opus(), g722()),
+        b2b(#{
+            media => anchor,
+            anchor_params => #{a => host(), b => transcode(<<"G722">>)}
+        }),
+        fun nothing/1
+    ),
+    both_ways(R, fun early/2),
+    same_codec(R, [a], <<"OPUS">>),
+    same_codec(R, [b], <<"G722">>).
+
+%% A offers G.722 and PCMU, B takes PCMU only: both are on PCMU and hear
+%% each other narrowband.
+hd_to_pcmu_phone(Config) ->
+    R = run(
+        Config,
+        two(#{codec => "G722,PCMU", rate => ?RATE}, pcmu()),
+        b2b(anchor()),
+        fun nothing/1
+    ),
+    both_ways(R, fun early/2),
+    same_codec(R, [a, b], <<"PCMU">>).
+
+%% ---- hold and resume ----
+
+%% A holds and resumes, then B does (each a re-INVITE through rtpengine,
+%% sendonly then sendrecv): the call's notify process sees the four
+%% events, each phone stays on the codec of the call, and both hear each
+%% other's band before the holds and after the resumes.
+hold_resume_g722(Config) ->
+    hold_resume(Config, g722(), <<"G722">>).
+
+hold_resume_opus(Config) ->
+    hold_resume(Config, opus(), <<"OPUS">>).
+
+hold_resume_pcmu(Config) ->
+    hold_resume(Config, pcmu(), <<"PCMU">>).
+
+%% A's holds at 8 and 11 s of its pjsua, B's at 16 and 19 s of its own,
+%% about 13 and 16 s in A's: A's call ends at 22 s, after both.
+hold_resume(Config, Phone, Codec) ->
+    R = run(
+        Config,
+        [
+            {b, Phone#{dur => 26, actions => [{16, hold}, {19, resume}]}, none},
+            {a, Phone#{dur => 22, actions => [{8, hold}, {11, resume}]},
+                <<"b2b">>}
+        ],
+        b2b(anchor()),
+        fun nothing/1
+    ),
+    ?assertEqual(
+        [{hold, a}, {unhold, a}, {hold, b}, {unhold, b}], holds(R)
+    ),
+    both_ways(R, fun early/2),
+    both_ways(R, fun tail/2),
+    same_codec(R, [a, b], Codec).
+
+%% ---- moves ----
+
+%% The IVR (connect_caller/3, the caller on fs1) hands the caller to a
+%% G.722 phone (chappe_mrf:bridge/3): both hear each other's band, the
+%% FreeSWITCH channel is gone once the phone answered, and the caller
+%% kept its codec with no re-INVITE.
+%% req: MRF-33
+ivr_bridge_g722_phone(Config) ->
+    ivr_bridge(Config, g722()).
+
+%% The same with a phone that takes PCMU only: the caller keeps G.722 (no
+%% re-INVITE, no packet of another payload type, rtpengine receiving
+%% G.722 from it) and rtpengine converts; both hear each other's narrow
+%% band.
+%% req: MRF-33
+ivr_bridge_pcmu_phone(Config) ->
+    ivr_bridge(Config, pcmu()).
+
+ivr_bridge(Config, Phone) ->
+    R = run(
+        Config,
+        [
+            {b, Phone#{dur => 26}, none},
+            {a, #{codec => "G722,PCMU", rate => ?RATE, dur => 18}, <<"ivr">>}
+        ],
+        ivr(),
+        fun(B2b) ->
+            timer:sleep(2000),
+            Before = ?PIN:channels(fs1),
+            T0 = erlang:monotonic_time(millisecond),
+            ok = chappe_mrf:bridge(B2b, uri(b), #{
+                anchor_params => #{b => host()}
+            }),
+            timer:sleep(2000),
+            Codecs = codecs(),
+            Hangup =
+                receive
+                    {ep_hangup, T} -> T - T0
+                after 3000 -> none
+                end,
+            Gone = gone(fs1, Before - 1, T0, 40000),
+            #{
+                channels => Before,
+                hangup => Hangup,
+                gone => Gone,
+                codecs => Codecs
+            }
+        end
+    ),
+    #{during := #{channels := Before, codecs := Codecs} = D} = R,
+    ct:log(
+        "fs1: ~b channels before the bridge; the endpoint heard its "
+        "channel's hangup ~p ms after it, and fs1 dropped the channel ~p "
+        "ms after it",
+        [Before, maps:get(hangup, D), maps:get(gone, D)]
+    ),
+    both_ways(R, fun tail/2),
+    ok = ?PIN:kept_codec(log(R, a), #{answered => <<"G722">>}, Codecs),
+    %% the BYE reached the node at once, and the node let the channel go
+    ?assertMatch(#{hangup := H} when is_integer(H) andalso H < 3000, D),
+    ?assertMatch(#{gone := G} when is_integer(G) andalso G < 10000, D).
+
+%% A G.722 caller on the IVR is moved onto an endpoint of
+%% create_endpoint/1 (answered PCMU and PCMA, inactive, before it had a
+%% caller), which re-INVITEs FreeSWITCH with the caller's media. The
+%% endpoint plays the 16 kHz probe and the caller hears its band; the
+%% caller kept G.722 with no re-INVITE.
+%% req: MRF-33
+endpoint_bridge_hd(Config) ->
+    R = run(
+        Config,
+        [{a, #{codec => "G722,PCMU", rate => ?RATE, dur => 20}, <<"ivr">>}],
+        ivr(),
+        fun(B2b) ->
+            timer:sleep(2000),
+            {ok, Ep} = endpoint(),
+            ok = chappe_mrf:bridge(B2b, Ep, #{anchor_params => ?HD:to_fs()}),
+            ok = chappe_mrf:play(Ep, ?PROBE),
+            #{codecs => codecs()}
+        end
+    ),
+    #{during := #{codecs := Codecs}} = R,
+    Heard = ?HD:heard(rec(R, a), ?RATE, 3),
+    Checks = [{endpoint_to_a, ?PIN:judge(?RATE, ?RATE, Heard)}],
+    check(Checks),
+    ok = ?PIN:kept_codec(log(R, a), #{answered => <<"G722">>}, Codecs).
+
+%% A offers PCMU then G.722 and is answered G.722 by B1 (G.722 only).
+%% replace_b/3 moves it to B2, which takes both: A stays on G.722 with no
+%% re-INVITE and hears B2's band, and B2 hears A's.
+move_codec_order(Config) ->
+    R = run(
+        Config,
+        [
+            {b, g722(#{dur => 26}), none},
+            {c, #{codec => "G722,PCMU", rate => ?RATE, dur => 26}, none},
+            {a, #{codec => "PCMU,G722", rate => ?RATE, dur => 18}, <<"b2b">>}
+        ],
+        b2b(anchor()),
+        fun(B2b) ->
+            %% after B1's early window
+            timer:sleep(6000),
+            ok = chappe_sip_b2b:replace_b(B2b, uri(c), #{
+                anchor_params => #{b => host()}
+            }),
+            timer:sleep(3000),
+            #{codecs => codecs()}
+        end
+    ),
+    #{during := #{codecs := Codecs}} = R,
+    check([hears(R, a, b, fun early/2), hears(R, b, a, fun early/2)]),
+    check([hears(R, a, c, fun tail/2), hears(R, c, a, fun tail/2)]),
+    ok = ?PIN:kept_codec(log(R, a), #{answered => <<"G722">>}, Codecs).
+
+%% B transfers A to C (a blind REFER, hd.sh -A 12:xfer=C), carried out
+%% by the call (transfer => auto): C takes B's leg behind rtpengine, A
+%% sees no re-INVITE and keeps G.722, and A and C hear each other's band.
+transfer_keeps_hd(Config) ->
+    R = run(
+        Config,
+        [
+            {b,
+                g722(#{
+                    dur => 16,
+                    actions => [{12, {xfer, binary_to_list(uri(c))}}]
+                }), none},
+            {c, #{codec => "G722,PCMU", rate => ?RATE, dur => 26}, none},
+            {a, #{codec => "G722,PCMU", rate => ?RATE, dur => 20}, <<"b2b">>}
+        ],
+        b2b((anchor())#{
+            transfer => auto,
+            transfer_opts => #{policy => fun(_) -> true end}
+        }),
+        fun(_B2b) ->
+            timer:sleep(12000),
+            #{codecs => codecs()}
+        end
+    ),
+    #{during := #{codecs := Codecs}, events := Events} = R,
+    ?assertMatch(
+        [{transfer, b, _}, {replaced, b}, {transferred, b, _}],
+        [E || E <- Events, transfer(E)]
+    ),
+    check([hears(R, a, b, fun early/2), hears(R, b, a, fun early/2)]),
+    check([hears(R, a, c, fun tail/2), hears(R, c, a, fun tail/2)]),
+    ok = ?PIN:kept_codec(log(R, a), #{answered => <<"G722">>}, Codecs).
+
+%% A caller whose list puts speex/8000, which FreeSWITCH does not take
+%% and rtpengine converts, ahead of G.722 is answered G.722 on the IVR,
+%% then moved into a native 16 kHz room (chappe_mrf_conf:join/3 of its
+%% call), where rtpengine converts it to the mixer's L16. It holds and
+%% resumes, each re-INVITE offering its whole list again: it is answered
+%% G.722 each time, is heard in wideband by a G.722 member, and hears it.
+room_hold_keeps_codec(Config) ->
+    {ok, Conf} = chappe_mrf:conference(<<"call-hd-room">>, #{
+        rate => 16000, anchor_params => #{b => host()}
+    }),
+    Test = self(),
+    Handler = fun(Req, Res) ->
+        case binary:match(chappe_sip_req:uri(Req), <<"sip:ivr@">>) of
+            nomatch ->
+                Test !
+                    {joined, chappe_mrf_conf:join(Conf, {call, Req, Res}, #{})};
+            _ ->
+                in_ivr(Test, Req, Res, fun(B2b) ->
+                    Test ! {joined, chappe_mrf_conf:join(Conf, B2b, #{})}
+                end)
+        end
+    end,
+    R = run(
+        Config,
+        [
+            {b, g722(#{dur => 24}), <<"room">>},
+            {a,
+                #{
+                    codec => "speex/8000,G722",
+                    rate => ?RATE,
+                    dur => 22,
+                    actions => [{8, hold}, {11, resume}]
+                },
+                <<"ivr">>}
+        ],
+        Handler,
+        fun(_B2b) -> [joined(), joined()] end
+    ),
+    ok = chappe_mrf_conf:stop(Conf),
+    ct:log("joins ~p", [maps:get(during, R)]),
+    ?assertMatch([{ok, _}, {ok, _}], maps:get(during, R)),
+    ?assertEqual([{hold, a}, {unhold, a}], holds(R)),
+    check([hears(R, a, b, fun tail/2), hears(R, b, a, fun tail/2)]),
+    same_codec(R, [a], <<"G722">>).
+
+%% A WebRTC-style phone (hd.sh -W: ICE, DTLS-SRTP, rtcp-mux) on Opus
+%% calls a plain G.722 phone, with transcode toward it: A's leg stays
+%% UDP/TLS/RTP/SAVP, B's plain RTP, and both hear each other's band
+%% through rtpengine's conversion.
+webrtc_style_opus(Config) ->
+    R = run(
+        Config,
+        two(opus(#{webrtc => true}), g722()),
+        b2b(#{
+            media => anchor,
+            anchor_params => #{a => host(), b => transcode(<<"G722">>)}
+        }),
+        fun nothing/1
+    ),
+    Profiles = fun(N) ->
+        {match, Ps} = re:run(log(R, N), <<"m=audio [0-9]+ ([A-Z/]+)">>, [
+            global, {capture, all_but_first, binary}
+        ]),
+        lists:usort(lists:append(Ps))
+    end,
+    ct:log("profiles: A ~p, B ~p", [Profiles(a), Profiles(b)]),
+    ?assertEqual([<<"UDP/TLS/RTP/SAVP">>], Profiles(a)),
+    ?assertEqual([<<"RTP/AVP">>], Profiles(b)),
+    both_ways(R, fun early/2),
+    same_codec(R, [a], <<"OPUS">>),
+    same_codec(R, [b], <<"G722">>).
+
+%% ---- the calls ----
+
+g722() -> g722(#{}).
+g722(Extra) -> maps:merge(#{codec => "G722", rate => ?RATE}, Extra).
+opus() -> opus(#{}).
+opus(Extra) -> maps:merge(#{codec => "opus", rate => ?RATE}, Extra).
+pcmu() -> #{codec => "PCMU", rate => 8000}.
+
+%% B answers, A calls it through the B2B 12 s
+two(A, B) ->
+    [{b, B#{dur => 14}, none}, {a, A#{dur => 12}, <<"b2b">>}].
+
+%% rtpengine's interfaces: the phones and chappe_mix on the host
+host() ->
+    #{direction => [<<"host">>, <<"host">>]}.
+
+transcode(Codec) ->
+    (host())#{codec => #{transcode => [Codec]}}.
+
+anchor() ->
+    #{media => anchor, anchor_params => #{a => host(), b => host()}}.
+
+%% pjsua Name's URI, where it answers
+uri(Name) ->
+    {Sip, _} = ?HD:ports(Name),
+    iolist_to_binary([
+        "sip:", ?HD:container(Name), "@127.0.0.1:", integer_to_list(Sip)
+    ]).
+
+%% Every INVITE becomes a B2B call to b with Opts (create_b2bua/4's),
+%% this process its notify process.
+b2b(Opts) ->
+    Test = self(),
+    fun(Req, Res) ->
+        case chappe_sip:create_b2bua(Req, Res, uri(b), Opts#{notify => Test}) of
+            {ok, Legs} ->
+                {ok, B2b} = chappe_sip_b2b:relay_async(Legs, #{}),
+                Test ! {call, B2b, self()};
+            Err ->
+                Test ! {call_failed, Err}
+        end
+    end.
+
+%% Every INVITE goes to the IVR on fs1.
+ivr() ->
+    Test = self(),
+    fun(Req, Res) -> in_ivr(Test, Req, Res, fun(_) -> ok end) end.
+
+%% connect_caller/3, the caller on fs1, Test the call's notify process;
+%% then Then(B2b). The handler owns the endpoint until the case ends, as
+%% an IVR that waits for the call's end does, and tells Test when its
+%% channel hung up ({ep_hangup, Ms}, monotonic).
+in_ivr(Test, Req, Res, Then) ->
+    case
+        chappe_mrf:connect_caller(Req, Res, #{
+            node => fs1, anchor_params => ?HD:to_fs(), notify => Test
+        })
+    of
+        {ok, Ep, B2b} ->
+            Then(B2b),
+            Test ! {call, B2b, self()},
+            own(Test, Ep);
+        Err ->
+            Test ! {call_failed, Err}
+    end.
+
+%% An endpoint of create_endpoint/1 on fs1, whose owner ends once its
+%% channel hung up, as an IVR's worker would.
+endpoint() ->
+    Test = self(),
+    _ = spawn(fun() ->
+        R = chappe_mrf:create_endpoint(#{node => fs1}),
+        Test ! {endpoint, R},
+        receive
+            {chappe_mrf, _, {hangup, _}} -> ok
+        after 120000 -> ok
+        end
+    end),
+    receive
+        {endpoint, R} -> R
+    after 40000 -> ct:fail(no_endpoint)
+    end.
+
+own(Test, Ep) ->
+    receive
+        {chappe_mrf, Ep, {hangup, _}} ->
+            Test ! {ep_hangup, erlang:monotonic_time(millisecond)},
+            own(Test, Ep);
+        stop ->
+            ok
+    after 120000 -> ok
+    end.
+
+%% Start Phones ({Name, Opts, User}: User is where it calls, none for one
+%% that answers), each in turn, with Handler taking the INVITEs. Once the
+%% call is up During(B2b) runs. After the phones ended, the lab must be
+%% as it was. #{during => what During returned, events => the call's
+%% events, Name => #{opts, rec, log}}.
+run(Config, Phones, Handler, During) ->
+    %% what a case before left is gone (an endpoint lingers 30 s)
+    Base = left(#{rtpe => 0, fs1 => 0, fs2 => 0}, lab(), 80),
+    ok = chappe_sip:invite(Handler),
+    Ps = start(Config, Phones),
+    {B2b, Owner} =
+        receive
+            {call, H, O} -> {H, O};
+            {call_failed, Err} -> ct:fail({call_failed, Err})
+        after 40000 -> ct:fail(no_call)
+        end,
+    Got = During(B2b),
+    [?HD:wait_pjsua(P, 90000) || P <- Ps],
+    Owner ! stop,
+    Events = events(),
+    ct:log("the call's events ~p", [Events]),
+    Left = left(Base),
+    ct:log("the lab before the call ~p, after ~p", [Base, Left]),
+    ?assertEqual(Base, Left),
+    Dir = ?config(priv_dir, Config),
+    Got1 = [
+        {N, #{
+            opts => Opts,
+            rec => ?HD:wav_samples(
+                filename:join(Dir, atom_to_list(N) ++ ".wav")
+            ),
+            log => ?PIN:log(Dir, N)
+        }}
+     || {N, Opts, _} <- Phones
+    ],
+    [
+        ct:log("~p: ~b samples; its SDP and media~n~ts", [
+            N, length(Rec), lists:join("\n", sdp_lines(Log))
+        ])
+     || {N, #{rec := Rec, log := Log}} <- Got1
+    ],
+    maps:from_list([{during, Got}, {events, Events} | Got1]).
+
+%% the SDP lines that say which codec and direction, and each media
+%% update, of a pjsua log
+sdp_lines(Log) ->
+    case
+        re:run(
+            Log,
+            <<
+                "(m=audio[^\\r\\n]*|a=rtpmap:[^\\r\\n]*|a=fmtp:[^\\r\\n]*|"
+                "a=(?:sendrecv|sendonly|recvonly|inactive)|"
+                "Audio updated[^\\r\\n]*|RX [0-9]+ bytes Request msg [A-Z]+)"
+            >>,
+            [global, {capture, all_but_first, binary}]
+        )
+    of
+        {match, Ls} -> [L || [L] <- Ls];
+        nomatch -> []
+    end.
+
+%% Each phone plays its band for the whole call, with 127.0.0.1 in its
+%% Contact: this node's SIP socket is bound to loopback, and reaches a
+%% phone of the host network there only (on a Mac its own address is a
+%% VM's). The next one starts once it runs, in another second (pjsua
+%% seeds its Call-ID and tags from the time).
+start(_Config, []) ->
+    [];
+start(Config, [{Name, Opts, User} | Rest]) ->
+    Dir = ?config(priv_dir, Config),
+    Target =
+        case User of
+            none -> none;
+            _ -> ?HD:target(Config, User)
+        end,
+    P = ?HD:pjsua(
+        Config,
+        Name,
+        Opts#{play => ?PIN:looped(Dir, Name, Opts), contact => "127.0.0.1"},
+        Target
+    ),
+    case Rest of
+        [] -> ok;
+        _ -> ok = ?HD:running(?HD:container(Name), 20)
+    end,
+    [P | start(Config, Rest)].
+
+nothing(_B2b) -> ok.
+
+info(B2b) -> chappe_sip_b2b:info(B2b).
+
+joined() ->
+    receive
+        {joined, R} -> R
+    after 40000 -> ct:fail(no_join)
+    end.
+
+%% the call's events so far
+events() ->
+    receive
+        {chappe_sip_b2b, _, Ev} -> [Ev | events()]
+    after 0 -> []
+    end.
+
+holds(#{events := Events}) ->
+    [E || E <- Events, hold(E)].
+
+hold({hold, _}) -> true;
+hold({unhold, _}) -> true;
+hold(_) -> false.
+
+transfer({transfer, _, _}) -> true;
+transfer({replaced, _}) -> true;
+transfer({transferred, _, _}) -> true;
+transfer(_) -> false.
+
+%% ---- the lab ----
+
+%% rtpengine's calls and the channels of each FreeSWITCH node
+lab() ->
+    {ok, Calls} = chappe_rtpengine:list(?RTPE),
+    #{
+        rtpe => length(Calls),
+        fs1 => ?PIN:channels(fs1),
+        fs2 => ?PIN:channels(fs2)
+    }.
+
+%% the lab once it is Base again, or after 20 s
+left(Base) ->
+    left(Base, lab(), 40).
+
+left(Base, Base, _N) ->
+    Base;
+left(_Base, Now, 0) ->
+    Now;
+left(Base, _Now, N) ->
+    timer:sleep(500),
+    left(Base, lab(), N - 1).
+
+%% the ms from T0 until Node runs Want channels, or none after Ms
+gone(Node, Want, T0, Ms) ->
+    Now = erlang:monotonic_time(millisecond) - T0,
+    case ?PIN:channels(Node) of
+        Want ->
+            Now;
+        _ when Now > Ms ->
+            none;
+        _ ->
+            timer:sleep(250),
+            gone(Node, Want, T0, Ms)
+    end.
+
+%% the codec rtpengine receives from each side of its calls
+codecs() ->
+    {ok, Calls} = chappe_rtpengine:list(?RTPE),
+    ?PIN:codecs(Calls).
+
+%% A's stream as rtpengine receives it, forked as it is (codec => #{},
+%% no transcoding) to a UDP socket here: the fork's offer and the first
+%% 50 packets, {PayloadType, Seq, Timestamp}.
+clock(B2b) ->
+    #{session := S} = chappe_sip_b2b:info(B2b),
+    {ok, Sock} = gen_udp:open(0, [binary, {active, false}]),
+    {ok, Port} = inet:port(Sock),
+    {ok, #{sdp := Offer, to_tag := Tag}} = chappe_sip_media:subscribe(S, #{
+        party => caller, codec => #{}, holder => self()
+    }),
+    Ip = list_to_binary(os:getenv("MRF_MEDIA_IP", "127.0.0.1")),
+    {ok, Answer} = chappe_rtpengine_sdp:fork_answer(
+        Offer, {index, 0}, #{address => Ip, port => Port}
+    ),
+    ok = chappe_sip_media:subscribe_answer(S, #{to_tag => Tag, sdp => Answer}),
+    Pkts = rtp(Sock, 50),
+    ok = chappe_sip_media:unsubscribe(S, #{to_tag => Tag}),
+    ok = gen_udp:close(Sock),
+    #{offer => Offer, packets => Pkts}.
+
+rtp(_Sock, 0) ->
+    [];
+rtp(Sock, N) ->
+    case gen_udp:recv(Sock, 0, 3000) of
+        {ok, {_, _, <<2:2, _:7, Pt:7, Seq:16, Ts:32, _/binary>>}} ->
+            [{Pt, Seq, Ts} | rtp(Sock, N - 1)];
+        {ok, _} ->
+            rtp(Sock, N);
+        {error, timeout} ->
+            []
+    end.
+
+%% ---- what the phones heard ----
+
+rec(R, Name) ->
+    maps:get(rec, maps:get(Name, R)).
+
+log(R, Name) ->
+    maps:get(log, maps:get(Name, R)).
+
+%% 3 s of a recording from 2 s in: before any hold or move
+early(Rec, Rate) ->
+    ?HD:window(Rec, Rate, 2, 5).
+
+%% the 3 s of a recording up to 2 s before its end: after every hold,
+%% resume or move, while both phones are still in
+tail(Rec, Rate) ->
+    From = max(0, length(Rec) - 5 * Rate),
+    lists:sublist(Rec, From + 1, 3 * Rate).
+
+%% whether To heard From's band (its narrow band at 8 kHz) in Window of
+%% its recording
+hears(R, From, To, Window) ->
+    #{From := #{opts := #{rate := RateFrom}}} = R,
+    #{To := #{opts := #{rate := RateTo}, rec := Rec}} = R,
+    {{From, To}, ?PIN:judge(RateFrom, RateTo, Window(Rec, RateTo))}.
+
+both_ways(R, Window) ->
+    check([hears(R, a, b, Window), hears(R, b, a, Window)]).
+
+check(Checks) ->
+    ct:log("~p", [Checks]),
+    [?assertEqual({W, ok}, {W, V}) || {W, V} <- Checks],
+    ok.
+
+%% each media update of the phones' calls is on Codec
+same_codec(R, Names, Codec) ->
+    Got = [{N, streams(log(R, N))} || N <- Names],
+    ct:log("media updates ~ts", [
+        lists:join("; ", [
+            [atom_to_list(N), ": ", lists:join(" ", S)]
+         || {N, S} <- Got
+        ])
+    ]),
+    [?assertEqual({N, [Codec]}, {N, lists:usort(S)}) || {N, S} <- Got],
+    ok.
+
+%% the codec of each media update of a pjsua's call, in order
+streams(Log) ->
+    case
+        re:run(Log, <<"Audio updated, stream #0: ([^ ]+) ">>, [
+            global, {capture, all_but_first, binary}
+        ])
+    of
+        {match, Ms} -> [string:uppercase(C) || [C] <- Ms];
+        nomatch -> []
+    end.
+
+has(Bin, Part) ->
+    binary:match(Bin, Part) =/= nomatch.
