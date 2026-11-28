@@ -33,8 +33,10 @@ coverage, row by row, is in the [compliance matrix](compliance.md).
 | B2BUA: bridge, header rules, privacy service, Timer C, early media | [B2BUA](guides/b2bua.md) |
 | B2BUA events of the B leg (request sent, provisionals, early dialogs), `a_headers`, redirects on the B leg, funs for the B offer and for auth | [B2BUA](guides/b2bua.md#watch-the-b-leg-ring) |
 | B2BUA re-INVITE and UPDATE relay, SDP hook, late offer, hold events | [Handle re-INVITE in a B2BUA](guides/b2bua-reinvite.md) |
+| Hold and resume on a leg rtpengine converts (a 16 kHz room) keep the party's codec | [Handle re-INVITE in a B2BUA](guides/b2bua-reinvite.md#hold-and-resume-on-a-converted-leg) |
 | B2BUA parallel forking, serial targets, per-branch flow, headers and anchor flags, the answering branch, `pass_failure` hunting under one To-tag | [Fork and hunt](guides/b2bua-forking.md) |
 | B2BUA hangup, in-dialog requests, INFO relay, `replace_b`, `relay_async`, `set_owner` | [Call control](guides/b2bua-call-control.md) |
+| A moved or transferred call keeps the codec its caller was answered with; rtpengine converts when the new party picks another | [Call control](guides/b2bua-call-control.md#the-caller-keeps-its-codec) |
 | Peers monitored by OPTIONS, peer groups with failover, direct or anchored media per call | [Run an SBC](guides/sbc.md) |
 | Peers pinged from one node of a cluster, their state shared with every node (`probe => singleton`) | [Run an SBC](guides/sbc.md#ping-a-peer-from-one-node-of-a-cluster) |
 | Stateful forking proxy (RFC 3261 16), Record-Route, in-dialog forwarding | [Proxy](guides/proxy.md) |

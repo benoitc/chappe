@@ -68,6 +68,19 @@
     relay_async_outlives_handler/1,
     replace_b_keeps_a_ports/1,
     replace_b_keeps_a_codec/1,
+    replace_b_unmasked_keeps_a_codec/1,
+    fork_replace_keeps_a_codec/1,
+    replace_b_app_codec_rules/1,
+    replace_leg_a_keeps_b_codec/1,
+    transfer_keeps_a_codec/1,
+    reinvite_toward_mixer_keeps_codec/1,
+    reinvite_plain_untouched/1,
+    replace_b_rewrites_before_the_cut/1,
+    reinvite_toward_mixer_rewrites_before_the_cut/1,
+    replace_b_failure_keeps_a_codec/1,
+    replace_b_second_failure_keeps_a_codec/1,
+    reinvite_after_relayed_offer_keeps_codec/1,
+    replace_b_converts_for_pcmu_party/1,
     fork_replace_second_answers/1,
     fork_replace_late_2xx_gets_bye/1,
     fork_replace_all_busy/1,
@@ -145,6 +158,19 @@ all() ->
         relay_async_outlives_handler,
         replace_b_keeps_a_ports,
         replace_b_keeps_a_codec,
+        replace_b_unmasked_keeps_a_codec,
+        fork_replace_keeps_a_codec,
+        replace_b_app_codec_rules,
+        replace_leg_a_keeps_b_codec,
+        transfer_keeps_a_codec,
+        reinvite_toward_mixer_keeps_codec,
+        reinvite_plain_untouched,
+        replace_b_rewrites_before_the_cut,
+        reinvite_toward_mixer_rewrites_before_the_cut,
+        replace_b_failure_keeps_a_codec,
+        replace_b_second_failure_keeps_a_codec,
+        reinvite_after_relayed_offer_keeps_codec,
+        replace_b_converts_for_pcmu_party,
         fork_replace_second_answers,
         fork_replace_late_2xx_gets_bye,
         fork_replace_all_busy,
@@ -1903,18 +1929,17 @@ replace_b_keeps_a_ports(_Config) ->
     ),
     ?assert(lists:member(<<"port-latching">>, maps:get(<<"flags">>, Answer))).
 
-%% A offered speex/16000 before G.722 and B answered G.722. A new B the
-%% call's flags let take any codec gets A's whole offer, as before. One
-%% whose flags mask A's codecs (rtpengine transcodes A to it, as for a
-%% 16 kHz mixer) is offered what A was answered with alone (G.722 and its
-%% telephone-event): rtpengine cannot then answer A with speex, which A
-%% would never hear of, since it sees no re-INVITE.
+%% A offered speex/16000 before G.722 and B answered G.722. A new B whose
+%% flags mask A's codecs (rtpengine transcodes A to it, as for a 16 kHz
+%% mixer) is offered what A was answered with alone (G.722 and its
+%% telephone-event), and the app's flags as they are: rtpengine cannot
+%% then answer A with speex, which A would never hear of, since it sees
+%% no re-INVITE.
+%% req: B2B-01
 replace_b_keeps_a_codec(_Config) ->
     rtpe(),
     {EP, CP} = setup(#{media => anchor}),
-    G722 = [
-        {<<"9">>, <<"G722/8000">>}, {<<"101">>, <<"telephone-event/8000">>}
-    ],
+    G722 = g722(),
     callee(CP, #{sdp => codec_sdp(<<"callee">>, G722)}, fun(Sock, _D) ->
         {B, S} = ?UA:recv_req(Sock, <<"BYE">>),
         ?UA:send(Sock, S, ?UA:resp(B, 200, <<"OK">>, <<>>, [], <<>>))
@@ -1927,9 +1952,6 @@ replace_b_keeps_a_codec(_Config) ->
     ),
     #{b2b := B2b} = got(legs),
     _ = drain(),
-    ok = chappe_sip_b2b:replace_b(B2b, new_b(G722), #{}),
-    [#{<<"sdp">> := Whole}] = offers(),
-    ?assert(has(Whole, <<"m=audio 40000 RTP/AVP 96 9 101\r\n">>), Whole),
     Mixer = #{
         codec => #{mask => [<<"all">>], transcode => [<<"L16/16000/1">>]}
     },
@@ -1939,13 +1961,457 @@ replace_b_keeps_a_codec(_Config) ->
     [#{<<"sdp">> := Cut} = Offer] = offers(),
     ?assert(has(Cut, <<"m=audio 40000 RTP/AVP 9 101\r\n">>), Cut),
     ?assertNot(has(Cut, <<"speex">>)),
-    ?assertMatch(#{<<"codec">> := #{<<"mask">> := [<<"all">>]}}, Offer).
+    ?assertEqual(
+        #{<<"mask">> => [<<"all">>], <<"transcode">> => [<<"L16/16000/1">>]},
+        maps:get(<<"codec">>, Offer)
+    ).
 
-%% a new B on a port of its own that answers Codecs, then a BYE: its URI
+%% A offered Opus and PCMU before G.722 and was answered G.722. A new B
+%% the call's flags let take any codec is offered what A was answered
+%% with (G.722 and its telephone-event), and rtpengine transcodes the
+%% codecs the cut took out: the new B sees the same codecs as before, and
+%% A, which sees no re-INVITE, keeps G.722 whichever one the new B picks.
+%% req: B2B-01
+replace_b_unmasked_keeps_a_codec(_Config) ->
+    {B2b, _A} = codec_call(),
+    ok = chappe_sip_b2b:replace_b(B2b, new_b(g722()), #{}),
+    [#{<<"sdp">> := Cut} = Offer] = offers(),
+    ?assert(has(Cut, <<"m=audio 40000 RTP/AVP 9 101\r\n">>), Cut),
+    ?assertNot(has(Cut, <<"opus">>)),
+    ?assertNot(has(Cut, <<"PCMU">>)),
+    ?assertEqual(
+        #{<<"transcode">> => [<<"opus/48000/2">>, <<"PCMU/8000">>]},
+        maps:get(<<"codec">>, Offer, none)
+    ).
+
+%% A fork's branches get the same cut, and the rule holds branch by
+%% branch: one without codec flags of its own has the others transcoded,
+%% one with its own gets them as they are.
+%% req: B2B-01
+fork_replace_keeps_a_codec(_Config) ->
+    {B2b, _A} = codec_call(),
+    Own = #{anchor_params => #{b => #{codec => #{transcode => [<<"PCMA">>]}}}},
+    Desk = fork_dest(desk, rings(desk)),
+    ?assertMatch(
+        {ok, #{winner := #{index := 1}}},
+        chappe_sip_b2b:replace_b(
+            B2b, {parallel, [new_b(g722()), {Desk, Own}]}, #{}
+        )
+    ),
+    [#{<<"sdp">> := Cut1} = Plain, #{<<"sdp">> := Cut2} = Desk1] = offers(),
+    ?assertMatch(#{<<"via-branch">> := <<"chappe-1">>}, Plain),
+    ?assertMatch(#{<<"via-branch">> := <<"chappe-2">>}, Desk1),
+    [
+        ?assert(has(Cut, <<"m=audio 40000 RTP/AVP 9 101\r\n">>), Cut)
+     || Cut <- [Cut1, Cut2]
+    ],
+    ?assertEqual(
+        #{<<"transcode">> => [<<"opus/48000/2">>, <<"PCMU/8000">>]},
+        maps:get(<<"codec">>, Plain, none)
+    ),
+    ?assertEqual(
+        #{<<"transcode">> => [<<"PCMA">>]}, maps:get(<<"codec">>, Desk1)
+    ),
+    _ = got2(cancel_of).
+
+%% Codec flags of the app's own toward the new B rule: they go as the app
+%% gave them, with nothing added, and A's SDP is still cut to G.722.
+%% req: B2B-01
+replace_b_app_codec_rules(_Config) ->
+    {B2b, _A} = codec_call(),
+    Own = #{codec => #{transcode => [<<"PCMA">>]}},
+    ok = chappe_sip_b2b:replace_b(B2b, new_b(g722()), #{
+        anchor_params => #{b => Own}
+    }),
+    [#{<<"sdp">> := Cut} = Offer] = offers(),
+    ?assert(has(Cut, <<"m=audio 40000 RTP/AVP 9 101\r\n">>), Cut),
+    ?assertEqual(
+        #{<<"transcode">> => [<<"PCMA">>]}, maps:get(<<"codec">>, Offer)
+    ).
+
+%% The same rule from B's side: B re-offered PCMU before G.722 and was
+%% answered G.722; a new A is offered B's SDP cut to G.722, with PCMU
+%% transcoded, from B's tag.
+%% req: B2B-01
+replace_leg_a_keeps_b_codec(_Config) ->
+    rtpe(),
+    {EP, CP} = setup(#{media => anchor}),
+    callee(CP, #{sdp => codec_sdp(<<"callee">>, g722())}, fun(Sock, D) ->
+        Reoffer = codec_sdp(
+            <<"callee">>, <<"1">>, [{<<"0">>, <<"PCMU/8000">>} | g722()]
+        ),
+        {Re, D1} = ?UA:in_dialog(D, <<"INVITE">>, [], Reoffer),
+        ?UA:send(Sock, EP, Re),
+        R = ?UA:recv_status(Sock, 200),
+        ?UA:ack(D1, EP),
+        tell({b_reoffer_200, R})
+    end),
+    Hd = codec_sdp(<<"caller">>, hd_codecs()),
+    caller(EP, #{body => Hd}, fun(Sock, _D) ->
+        {Re, S} = ?UA:recv_req(Sock, <<"INVITE">>),
+        Answer = codec_sdp(<<"caller">>, <<"1">>, g722()),
+        ?UA:send(
+            Sock,
+            S,
+            ?UA:resp(Re, 200, <<"OK">>, <<>>, [contact(Sock)], Answer)
+        )
+    end),
+    #{b2b := B2b, uac := B} = got(legs),
+    _ = got(b_reoffer_200),
+    _ = drain(),
+    ok = chappe_sip_b2b:replace_leg(B2b, a, new_b(hd_codecs()), #{}),
+    [#{<<"sdp">> := Cut} = Offer] = offers(),
+    ?assertEqual(
+        chappe_sip_dialog:remote_tag(B), maps:get(<<"from-tag">>, Offer)
+    ),
+    ?assert(has(Cut, <<"m=audio 40000 RTP/AVP 9 101\r\n">>), Cut),
+    ?assertEqual(
+        #{<<"transcode">> => [<<"PCMU/8000">>]},
+        maps:get(<<"codec">>, Offer, none)
+    ).
+
+%% A blind transfer goes through the same cut: B, answered G.722, REFERs
+%% A to C, which is offered A's SDP cut to G.722 with the rest
+%% transcoded.
+%% req: B2B-01
+transfer_keeps_a_codec(_Config) ->
+    rtpe(),
+    {EP, CP} = setup(#{
+        media => anchor,
+        notify => self(),
+        transfer => auto,
+        transfer_opts => #{domains => [<<"127.0.0.1">>]}
+    }),
+    C = new_b(g722()),
+    callee(CP, #{sdp => codec_sdp(<<"callee">>, g722())}, fun(Sock, D) ->
+        tell({b_ready, self()}),
+        receive
+            go -> ok
+        end,
+        ReferTo = <<"<", C/binary, ">">>,
+        {Refer, _} = ?UA:in_dialog(
+            D, <<"REFER">>, [{<<"Refer-To">>, ReferTo}], <<>>
+        ),
+        ?UA:send(Sock, EP, Refer),
+        serve_codecs(Sock, <<"callee">>, g722())
+    end),
+    caller(
+        EP,
+        #{body => codec_sdp(<<"caller">>, hd_codecs())},
+        fun(_Sock, _D) -> timer:sleep(infinity) end
+    ),
+    #{b2b := {_, Ref}} = got(legs),
+    _ = drain(),
+    got(b_ready) ! go,
+    ok = ?UA:expect({chappe_sip_b2b, Ref, {replaced, b}}),
+    [#{<<"sdp">> := Cut} = Offer] = offers(),
+    ?assert(has(Cut, <<"m=audio 40000 RTP/AVP 9 101\r\n">>), Cut),
+    ?assertEqual(
+        #{<<"transcode">> => [<<"opus/48000/2">>, <<"PCMU/8000">>]},
+        maps:get(<<"codec">>, Offer, none)
+    ).
+
+%% A, answered G.722 though it lists Opus and PCMU first, is moved to a
+%% leg whose flags mask every codec (a 16 kHz mixer: rtpengine converts
+%% A). Its hold re-INVITE lists all its codecs again; it goes to
+%% rtpengine cut to G.722, with the mixer's flags alone, so rtpengine
+%% answers A with the codec A uses rather than the first one it can
+%% convert.
+%% req: B2B-02
+reinvite_toward_mixer_keeps_codec(_Config) ->
+    {B2b, A} = codec_call(),
+    Mixer = #{
+        codec => #{mask => [<<"all">>], transcode => [<<"L16/16000/1">>]}
+    },
+    ok = chappe_sip_b2b:replace_b(
+        B2b, new_b([{<<"96">>, <<"L16/16000">>}]), #{
+            anchor_params => #{b => Mixer}
+        }
+    ),
+    _ = drain(),
+    A ! {reinvite, held(codec_sdp(<<"caller">>, <<"1">>, hd_codecs()))},
+    _ = got(a_200),
+    [#{<<"sdp">> := Held} = Offer] = offers(),
+    ?assert(has(Held, <<"m=audio 40000 RTP/AVP 9 101\r\n">>), Held),
+    ?assert(has(Held, <<"a=sendonly">>), Held),
+    ?assertEqual(
+        #{<<"mask">> => [<<"all">>], <<"transcode">> => [<<"L16/16000/1">>]},
+        maps:get(<<"codec">>, Offer)
+    ).
+
+%% Without a mask the phones renegotiate themselves: A's hold and resume
+%% re-INVITEs go to rtpengine whole and with no codec flags, before a
+%% move and after one (the move's transcode was for its own offer only).
+%% req: B2B-02
+reinvite_plain_untouched(_Config) ->
+    {B2b, A} = codec_call(),
+    Whole = <<"m=audio 40000 RTP/AVP 96 0 9 101\r\n">>,
+    A ! {reinvite, held(codec_sdp(<<"caller">>, <<"1">>, hd_codecs()))},
+    _ = got(a_200),
+    [#{<<"sdp">> := Held} = Hold] = offers(),
+    ?assert(has(Held, Whole), Held),
+    ?assertNot(maps:is_key(<<"codec">>, Hold)),
+    ok = chappe_sip_b2b:replace_b(B2b, new_b(g722()), #{}),
+    _ = drain(),
+    A ! {reinvite, codec_sdp(<<"caller">>, <<"2">>, hd_codecs())},
+    _ = got(a_200),
+    [#{<<"sdp">> := Resumed} = Resume] = offers(),
+    ?assert(has(Resumed, Whole), Resumed),
+    ?assertNot(maps:is_key(<<"codec">>, Resume)).
+
+%% The app's rewrite_sdp hook runs first, on A's SDP as A sent it; the
+%% cut and the transcode come from what it returns, so a codec the hook
+%% took out (PCMU here) does not come back through the transcode.
+%% req: B2B-01
+replace_b_rewrites_before_the_cut(_Config) ->
+    {B2b, _A} = codec_call(#{rewrite_sdp => fun no_pcmu/3}),
+    _ = hooked(),
+    ok = chappe_sip_b2b:replace_b(B2b, new_b(g722()), #{}),
+    [#{<<"sdp">> := Cut} = Offer] = offers(),
+    ?assert(has(Cut, <<"m=audio 40000 RTP/AVP 9 101\r\n">>), Cut),
+    ?assertEqual(
+        #{<<"transcode">> => [<<"opus/48000/2">>]},
+        maps:get(<<"codec">>, Offer, none)
+    ),
+    [Seen | _] = [S || {hook, a, offer, S} <- hooked()],
+    ?assert(has(Seen, <<"m=audio 40000 RTP/AVP 96 0 9 101\r\n">>), Seen).
+
+%% The same for a re-INVITE toward a masked leg: the hook sees the
+%% re-offer whole, and rtpengine gets it cut.
+%% req: B2B-02
+reinvite_toward_mixer_rewrites_before_the_cut(_Config) ->
+    {B2b, A} = codec_call(#{rewrite_sdp => fun no_pcmu/3}),
+    ok = chappe_sip_b2b:replace_b(
+        B2b, new_b([{<<"96">>, <<"L16/16000">>}]), #{
+            anchor_params => #{b => mixer()}
+        }
+    ),
+    _ = drain(),
+    _ = hooked(),
+    A ! {reinvite, held(codec_sdp(<<"caller">>, <<"1">>, hd_codecs()))},
+    _ = got(a_200),
+    [#{<<"sdp">> := Held}] = offers(),
+    ?assert(has(Held, <<"m=audio 40000 RTP/AVP 9 101\r\n">>), Held),
+    [Seen | _] = [S || {hook, a, offer, S} <- hooked()],
+    ?assert(has(Seen, <<"m=audio 40000 RTP/AVP 96 0 9 101\r\n">>), Seen).
+
+%% A failed move with other flags reopens the old B, and that offer keeps
+%% A's codec too: A's SDP cut to G.722, the rest transcoded toward the
+%% old B, whose flags carry no codec of their own.
+%% req: B2B-01
+replace_b_failure_keeps_a_codec(_Config) ->
+    {B2b, _A} = codec_call(),
+    ?assertMatch(
+        {error, #chappe_sip_error{status = 486}},
+        chappe_sip_b2b:replace_b(B2b, fork_dest(busy_b, busy()), #{
+            anchor_params => #{b => mixer()}
+        })
+    ),
+    [_Masked, #{<<"sdp">> := Reopen} = Offer] = offers(),
+    ?assert(has(Reopen, <<"m=audio 40000 RTP/AVP 9 101\r\n">>), Reopen),
+    ?assertEqual(
+        #{<<"transcode">> => [<<"opus/48000/2">>, <<"PCMU/8000">>]},
+        maps:get(<<"codec">>, Offer, none)
+    ).
+
+%% The same after a first move that rtpengine converts for (the new B
+%% took PCMU only): the reopened B gets A's SDP cut and the rest
+%% transcoded again, and its own PCMU answer back.
+%% req: B2B-01
+replace_b_second_failure_keeps_a_codec(_Config) ->
+    {B2b, _A} = codec_call(),
+    ok = chappe_sip_b2b:replace_b(B2b, new_b(pcmu()), #{}),
+    _ = drain(),
+    ?assertMatch(
+        {error, #chappe_sip_error{status = 486}},
+        chappe_sip_b2b:replace_b(B2b, fork_dest(busy_b, busy()), #{
+            anchor_params => #{b => mixer()}
+        })
+    ),
+    Cmds = sdp_cmds(),
+    [#{<<"sdp">> := Reopen} = Offer, #{<<"sdp">> := Back}] = lists:nthtail(
+        2, Cmds
+    ),
+    ?assertMatch(#{<<"command">> := <<"offer">>}, Offer),
+    ?assert(has(Reopen, <<"m=audio 40000 RTP/AVP 9 101\r\n">>), Reopen),
+    ?assertEqual(
+        #{<<"transcode">> => [<<"opus/48000/2">>, <<"PCMU/8000">>]},
+        maps:get(<<"codec">>, Offer, none)
+    ),
+    ?assert(has(Back, <<"m=audio 40000 RTP/AVP 0\r\n">>), Back).
+
+%% The masked leg re-INVITEs first: rtpengine's offer goes to A, which
+%% answers G.722 out of G.722, PCMU and PCMA, so A's last local SDP is an
+%% offer. A's re-INVITE that lists PCMU before G.722 is then cut to what A
+%% uses (in both its last local and remote SDP): G.722.
+%% req: B2B-02
+reinvite_after_relayed_offer_keeps_codec(_Config) ->
+    {B2b, A} = codec_call(),
+    {Uri, Mixer} = new_party(g722()),
+    ok = chappe_sip_b2b:replace_b(B2b, Uri, #{anchor_params => #{b => mixer()}}),
+    Offer =
+        [{<<"9">>, <<"G722/8000">>} | pcmu()] ++
+            [
+                {<<"8">>, <<"PCMA/8000">>},
+                {<<"101">>, <<"telephone-event/8000">>}
+            ],
+    Mixer ! {reinvite, codec_sdp(<<"new">>, <<"7">>, Offer)},
+    _ = got(b_200),
+    _ = drain(),
+    Pcmu1st = pcmu() ++ g722(),
+    A ! {reinvite, held(codec_sdp(<<"caller">>, <<"60">>, Pcmu1st))},
+    _ = got(a_200),
+    [#{<<"sdp">> := Held}] = offers(),
+    ?assert(has(Held, <<"m=audio 40000 RTP/AVP 9 101\r\n">>), Held).
+
+%% The new B takes PCMU only after a G.722 caller: rtpengine is offered A's
+%% SDP cut to G.722 with Opus and PCMU to transcode, takes the PCMU
+%% answer under leg B's tag with A's ports kept, and converts; A sees no
+%% re-INVITE.
+%% req: B2B-01
+replace_b_converts_for_pcmu_party(_Config) ->
+    {B2b, _A} = codec_call(),
+    ok = chappe_sip_b2b:replace_b(B2b, new_b(pcmu()), #{}),
+    [#{<<"sdp">> := Cut} = Offer, #{<<"sdp">> := Pcmu} = Answer] = sdp_cmds(),
+    ?assertMatch(#{<<"command">> := <<"offer">>}, Offer),
+    ?assert(has(Cut, <<"m=audio 40000 RTP/AVP 9 101\r\n">>), Cut),
+    ?assertEqual(
+        #{<<"transcode">> => [<<"opus/48000/2">>, <<"PCMU/8000">>]},
+        maps:get(<<"codec">>, Offer, none)
+    ),
+    ?assertMatch(#{<<"command">> := <<"answer">>}, Answer),
+    ?assert(has(Pcmu, <<"m=audio 40000 RTP/AVP 0\r\n">>), Pcmu),
+    ?assert(lists:member(<<"port-latching">>, maps:get(<<"flags">>, Answer))),
+    receive
+        {reinvited, a} -> ct:fail(caller_reinvited)
+    after 1000 -> ok
+    end.
+
+%% G.722 and its telephone-event, as a callee answers them
+g722() ->
+    [{<<"9">>, <<"G722/8000">>}, {<<"101">>, <<"telephone-event/8000">>}].
+
+pcmu() ->
+    [{<<"0">>, <<"PCMU/8000">>}].
+
+%% what an HD phone offers: Opus and PCMU before G.722
+hd_codecs() ->
+    [{<<"96">>, <<"opus/48000/2">>} | pcmu()] ++ g722().
+
+held(Sdp) ->
+    <<Sdp/binary, "a=sendonly\r\n">>.
+
+%% the flags of a 16 kHz mixer leg: every codec masked
+mixer() ->
+    #{codec => #{mask => [<<"all">>], transcode => [<<"L16/16000/1">>]}}.
+
+%% a rewrite_sdp hook that takes PCMU out of A's offers (hd_codecs())
+%% and tells the test what it saw
+no_pcmu(Leg, Kind, Sdp) ->
+    tell({hook, Leg, Kind, Sdp}),
+    case {Leg, Kind} of
+        {a, offer} ->
+            binary:replace(
+                binary:replace(Sdp, <<" 96 0 9 ">>, <<" 96 9 ">>),
+                <<"a=rtpmap:0 PCMU/8000\r\n">>,
+                <<>>
+            );
+        _ ->
+            Sdp
+    end.
+
+%% what the hook saw since the last call
+hooked() ->
+    receive
+        {hook, _, _, _} = H -> [H | hooked()]
+    after 200 -> []
+    end.
+
+%% An anchored call whose caller A offered hd_codecs() and whose callee
+%% answered g722(), with rtpengine's commands so far drained: {B2b, A}.
+%% A re-INVITEs with Sdp on {reinvite, Sdp}, ACKs the 2xx and tells
+%% a_200; it answers a re-INVITE with g722() and tells {reinvited, a}.
+%% The callee answers re-INVITEs with its codecs.
+codec_call() ->
+    codec_call(#{}).
+
+codec_call(Opts) ->
+    rtpe(),
+    {EP, CP} = setup(Opts#{media => anchor}),
+    callee(CP, #{sdp => codec_sdp(<<"callee">>, g722())}, fun(Sock, _D) ->
+        serve_codecs(Sock, <<"callee">>, g722())
+    end),
+    Hd = codec_sdp(<<"caller">>, hd_codecs()),
+    caller(EP, #{body => Hd}, fun(Sock, D) ->
+        tell({a_ready, self()}),
+        party(Sock, #{
+            marker => <<"caller">>,
+            codecs => g722(),
+            v => 50,
+            dialog => D,
+            ep => EP,
+            name => a_200,
+            who => a
+        })
+    end),
+    #{b2b := B2b} = got(legs),
+    A = got(a_ready),
+    _ = drain(),
+    {B2b, A}.
+
+%% a party that answers each re-INVITE with Codecs (a new o= version
+%% each time), each NOTIFY, and a BYE, with 200
+serve_codecs(Sock, Marker, Codecs) ->
+    party(Sock, #{marker => Marker, codecs => Codecs}).
+
+%% A party of a call. It answers with 200 each re-INVITE it gets (with
+%% Codecs, at a new o= version from v, telling {reinvited, who}), each
+%% NOTIFY, and a BYE, which ends it. Given its dialog and the engine's
+%% port ep, it re-INVITEs with Sdp on {reinvite, Sdp}, ACKs the 2xx and
+%% tells {name, Response}.
+party(Sock, P) ->
+    party(Sock, P, maps:get(v, P, 1)).
+
+party(Sock, #{marker := Marker, codecs := Codecs} = P, V) ->
+    receive
+        {reinvite, Sdp} ->
+            #{dialog := D, ep := EP, name := Name} = P,
+            {Re, D1} = ?UA:in_dialog(D, <<"INVITE">>, [], Sdp),
+            ?UA:send(Sock, EP, Re),
+            R = ?UA:recv_status(Sock, 200),
+            ?UA:ack(D1, EP),
+            tell({Name, R}),
+            party(Sock, P#{dialog := D1}, V);
+        {udp, Sock, _, Src, <<"INVITE ", _/binary>> = Re} ->
+            tell({reinvited, maps:get(who, P, peer)}),
+            Sdp = codec_sdp(Marker, integer_to_binary(V), Codecs),
+            ?UA:send(
+                Sock,
+                Src,
+                ?UA:resp(Re, 200, <<"OK">>, <<>>, [contact(Sock)], Sdp)
+            ),
+            party(Sock, P, V + 1);
+        {udp, Sock, _, Src, <<"NOTIFY ", _/binary>> = N} ->
+            ?UA:send(Sock, Src, ?UA:resp(N, 200, <<"OK">>, <<>>, [], <<>>)),
+            party(Sock, P, V);
+        {udp, Sock, _, Src, <<"BYE ", _/binary>> = B} ->
+            ?UA:send(Sock, Src, ?UA:resp(B, 200, <<"OK">>, <<>>, [], <<>>));
+        {udp, Sock, _, _, _} ->
+            party(Sock, P, V)
+    end.
+
+%% a new B on a port of its own that answers Codecs, and its re-INVITEs
+%% and BYE: its URI
 new_b(Codecs) ->
+    {Uri, _Pid} = new_party(Codecs),
+    Uri.
+
+%% new_b/1, and the pid that re-INVITEs on {reinvite, Sdp} (b_200)
+new_party(Codecs) ->
     NP = ?UA:pick(),
-    ?UA:peer(NP, fun(Sock) ->
+    Pid = ?UA:peer(NP, fun(Sock) ->
         {Inv, Src} = ?UA:recv_req(Sock, <<"INVITE">>),
+        Tag = ?UA:tag(),
         ?UA:send(
             Sock,
             Src,
@@ -1953,27 +2419,37 @@ new_b(Codecs) ->
                 Inv,
                 200,
                 <<"OK">>,
-                ?UA:tag(),
+                Tag,
                 [contact(Sock)],
                 codec_sdp(<<"new">>, Codecs)
             )
         ),
         {_, _} = ?UA:recv_req(Sock, <<"ACK">>),
-        {B, S} = ?UA:recv_req(Sock, <<"BYE">>, 20000),
-        ?UA:send(Sock, S, ?UA:resp(B, 200, <<"OK">>, <<>>, [], <<>>)),
+        party(Sock, #{
+            marker => <<"new">>,
+            codecs => Codecs,
+            dialog => ?UA:dialog_from_invite(Sock, Inv, Tag, Src),
+            ep => Src,
+            name => b_200,
+            who => b
+        }),
         timer:sleep(infinity)
     end),
-    <<"sip:new@127.0.0.1:", (integer_to_binary(NP))/binary>>.
+    {<<"sip:new@127.0.0.1:", (integer_to_binary(NP))/binary>>, Pid}.
 
 %% the offers rtpengine got since the last drain
 offers() ->
     [C || {rtpe_cmd, #{<<"command">> := <<"offer">>} = C} <- drain()].
 
-%% an SDP offering Codecs, [{PayloadType, Rtpmap}] in order
+%% an SDP offering Codecs, [{PayloadType, Rtpmap}] in order, at o=
+%% version Version (0 by default)
 codec_sdp(Marker, Codecs) ->
+    codec_sdp(Marker, <<"0">>, Codecs).
+
+codec_sdp(Marker, Version, Codecs) ->
     iolist_to_binary([
-        <<"v=0\r\no=", Marker/binary,
-            " 1 0 IN IP4 127.0.0.1\r\ns=-\r\nc=IN IP4 127.0.0.1\r\n"
+        <<"v=0\r\no=", Marker/binary, " 1 ", Version/binary,
+            " IN IP4 127.0.0.1\r\ns=-\r\nc=IN IP4 127.0.0.1\r\n"
             "t=0 0\r\nm=audio 40000 RTP/AVP">>,
         [[<<" ">>, Pt] || {Pt, _} <- Codecs],
         <<"\r\n">>,

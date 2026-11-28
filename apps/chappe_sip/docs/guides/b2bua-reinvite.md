@@ -71,6 +71,31 @@ receive {chappe_sip_b2b, Ref, {hold, Leg}} -> play_music_to(other(Leg)) end.
 
 The events are `{hold, a | b}` and `{unhold, a | b}`; `a` is the caller.
 
+## Hold and resume on a converted leg
+
+On a plain anchored call the two phones renegotiate themselves: a hold or a
+resume goes through as the phone sent it, and the other phone answers it.
+
+When rtpengine converts a party, its re-INVITE is answered with the codec it
+already uses. A party is converted when your flags toward the other leg mask
+every codec, as in front of a 16 kHz room:
+
+```erlang
+Mixer = chappe_sip_media:mixer_params(16000, mixer),
+ok = chappe_sip_b2b:replace_b(B2b, MixerUri, #{anchor_params => #{b => Mixer}}).
+```
+
+- The re-INVITE lists all the phone's codecs again. From that list rtpengine
+  would answer with the first codec it can convert, so a phone that lists
+  PCMU before G.722 would come back narrowband.
+- The relay cuts the re-offer to the codecs the phone uses: the ones in
+  both the last SDP it sent and the last one it got, whichever side made
+  that offer. rtpengine then answers with the same codec.
+- Your `rewrite_sdp` hook still sees the re-offer as the phone sent it;
+  the cut applies to what the hook returns.
+- A re-offer that no longer lists that codec goes to rtpengine whole.
+- Without a mask the re-offer is never cut.
+
 ## Re-INVITE without an offer from your code
 
 `chappe_sip_dialog:modify/3` sends one on any dialog. Its 2xx carries the
@@ -108,5 +133,8 @@ yourself.
 
 - Modules: `chappe_sip_b2b_relay`, `chappe_sip_b2b_media`,
   `chappe_sip_b2b_early`, `chappe_sip_dialog` (`modify/3`, `ack/2`).
-- Tests: `chappe_sip_b2b_relay_SUITE`.
+- Tests: `chappe_sip_b2b_relay_SUITE` (`reinvite_toward_mixer_keeps_codec`,
+  `reinvite_toward_mixer_rewrites_before_the_cut`,
+  `reinvite_after_relayed_offer_keeps_codec`, `reinvite_plain_untouched` for
+  the converted leg).
 - Lab: `make interop-sbc` (`apps/chappe_sip/interop/sbc`).

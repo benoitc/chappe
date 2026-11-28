@@ -6,6 +6,12 @@ says how apps are released.
 
 ## [Unreleased]
 
+### Breaking
+
+- Moving a call to a party that takes none of the caller's current codecs
+  now needs an rtpengine that can transcode (the stock packages can).
+  Without it the move is refused and the call stays with the old party.
+
 ### New
 
 - A conference focus now handles a REFER that asks it to refer a
@@ -42,6 +48,13 @@ says how apps are released.
   was not its first, rtpengine switched what it sent the caller to its
   first codec, which the caller had never agreed to and could not play.
   The caller now keeps the codec it was answered with.
+- A call moved to a new party (a bridge from an IVR, a replaced leg, a
+  transfer) could be sent a codec the caller never agreed to, which some
+  phones play as silence or noise. The caller now keeps its codec on every
+  move, and rtpengine converts when the new party picks another one.
+- A member of a 16 kHz conference room that put the call on hold and
+  resumed it could come back narrowband. It now keeps the codec it was
+  using.
 - Ending a call the proxy anchored on rtpengine no longer waits on a reply
   that may not arrive: the proxy asks rtpengine to leave the call
   statistics out of the delete reply, which could otherwise be split into

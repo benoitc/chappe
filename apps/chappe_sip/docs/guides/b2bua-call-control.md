@@ -126,12 +126,42 @@ ok = chappe_sip_b2b:replace_b(B2b, {dialog, D}, #{}).
 `anchor_params => #{b => Flags}` puts the new B on another rtpengine
 interface, for example a media server on a private network.
 
-Flags that mask A's codecs toward the new B (`codec => #{mask =>
-[<<"all">>], transcode => [...]}`, as a 16 kHz conference room's) have
-rtpengine convert A for the new B. A then keeps the codec it was answered
-with: the offer is made from A's SDP cut to that codec and its
-telephone-event. Without a mask the new B is offered A's whole SDP and
-takes one of its codecs, which rtpengine forwards to A as it is.
+### The caller keeps its codec
+
+A never sees the new B's answer, so it keeps the codec it was answered with
+on every move: `replace_b/3` to a URI, a dialog or a fork, `replace_leg/4`,
+a transfer, and `chappe_mrf:bridge/3`.
+
+- Your `rewrite_sdp` hook sees A's SDP as A sent it. rtpengine then gets
+  what the hook returns, cut to that codec and its telephone-event.
+- rtpengine is asked to transcode the codecs the cut took out. The new B is
+  offered the same codecs as before, A's own first. A codec your hook took
+  out stays out.
+- rtpengine leaves out of its offer any codec it cannot convert to. A new B
+  that only takes such a codec is now offered none it takes, and the move
+  fails.
+- If the new B picks A's codec, the audio passes through unchanged: HD to HD
+  stays HD.
+- If it picks another one (PCMA for a PCMU caller, PCMU for a G.722 caller),
+  rtpengine converts between the two.
+- A caller answered PCMU stays PCMU when it moves to an HD phone. An upgrade
+  would need a re-INVITE to A, which the move does not send.
+
+A new B that takes none of A's current codecs needs an rtpengine that can
+transcode (the stock packages can). Without it the move is refused and the
+call stays with the old B, as for any failed move. When that failed move
+had other flags, the old B is offered A's codec the same way.
+
+Your own codec flags toward the new B rule. Pass `codec => #{...}` in
+`anchor_params => #{b => Flags}` and rtpengine gets them as you wrote them,
+with nothing added: A's SDP is still cut to its codec, but no transcode is
+asked for the others.
+
+```erlang
+%% a 16 kHz room: rtpengine converts A to L16 whatever A was answered
+Mixer = chappe_sip_media:mixer_params(16000, mixer),
+ok = chappe_sip_b2b:replace_b(B2b, MixerUri, #{anchor_params => #{b => Mixer}}).
+```
 
 ### Show the caller to the new B
 
@@ -223,8 +253,11 @@ ok = chappe_sip_dialog:set_owner(D, Pid).
   `chappe_sip_b2b_async` (`relay_async/2`), `chappe_sip_dialog`
   (`set_owner/2`).
 - Tests: `chappe_sip_b2b_relay_SUITE` (`hangup_*`, `requests_*`,
-  `relay_info_forwarded`, `replace_b_*`, `fork_replace_*`,
+  `relay_info_forwarded`, `replace_b_*`, `replace_leg_a_keeps_b_codec`,
+  `transfer_keeps_a_codec`, `fork_replace_*`,
   `relay_async_outlives_handler`), `chappe_sip_webrtc_gateway_SUITE`
   (`replace_b_fork_ws_udp`).
+- The kept codec: `chappe_sip_b2b_media:offer/4` (`{move, Answered}`),
+  with `chappe_sip_sdp:answered/2` and `chappe_sip_sdp:codecs/2`.
 - Design: [B2BUA design](../design/b2bua.md).
 - Lab: `make interop-sbc` (`apps/chappe_sip/interop/sbc`).

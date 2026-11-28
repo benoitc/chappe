@@ -59,7 +59,7 @@
 %% helpers of the chappe_sip_b2b_* modules
 -export([timer_c/1, remote_tag/1, remote_sdp/1, local_sdp/1]).
 -export([destroy_quietly/2]).
--export([offers/4, dest_bopts/2]).
+-export([offers/4, offers/5, dest_bopts/2]).
 -export([parties/1]).
 
 -export_type([b2b/0, legs/0, target/0, dest/0, branch_opts/0, winner/0]).
@@ -427,8 +427,23 @@ offer_rejected(Res, Code, M) ->
     | {reject, 300..699}
     | {reject, 300..699, offered}.
 offers(Offer, Dests, Opts, M) ->
+    offers(Offer, Dests, Opts, M, none).
+
+%% offers/4 keeping A's codec as Keep says (a move,
+%% chappe_sip_b2b_media:offer/4).
+-spec offers(
+    binary(),
+    [chappe_sip_b2b_fork:dest()],
+    map(),
+    chappe_sip_b2b_media:state(),
+    chappe_sip_b2b_media:keep()
+) ->
+    {ok, [chappe_sip_b2b_fork:dest()], chappe_sip_b2b_media:state()}
+    | {reject, 300..699}
+    | {reject, 300..699, offered}.
+offers(Offer, Dests, Opts, M, Keep) ->
     Profiles = [profile(D, Opts) || D <- Dests],
-    case chappe_sip_b2b_media:fork_offer(Offer, Profiles, M) of
+    case chappe_sip_b2b_media:fork_offer(Offer, Profiles, M, Keep) of
         {ok, Offers, M1} ->
             {ok,
                 lists:zipwith(

@@ -15,6 +15,9 @@ claim each row into [compliance.md](../compliance.md). How rows, tiers,
   only for crashes and undefined behaviour, so where nta deviates the row is a
   `deviation` with the reason: nta adds `received` only when the source
   address differs from the Via host (RFC 3581 4 asks for it always).
+- A promise of the B2BUA that no RFC states has a `B2B-<n>` row, with
+  `chappe_sip` as its source and `-` as its line: a moved call keeps its
+  codec (B2B-01), a re-INVITE toward a converted leg keeps it too (B2B-02).
 - The generator is `scripts/compliance/chappe_sip_compliance.erl`, and it
   serves every app.
 - The mixer has its own catalogue in `apps/chappe_mix/docs/compliance/`.
