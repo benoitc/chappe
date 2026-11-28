@@ -6,7 +6,7 @@
 # device: run it with --null-audio. The SIP stack is untouched, so it
 # stands for an independent implementation of REFER, Replaces and
 # session timers. It is also the HD peer of the wideband labs, with Opus
-# (libopus) and G.722 (built in), driven by hd.sh.
+# (libopus), G.722 (built in) and DTLS-SRTP (OpenSSL), driven by hd.sh.
 # The base is pinned by digest, the source tarball by sha256.
 ARG BASE=ubuntu:24.04@sha256:562111b88caa79c71391c0c4d3c2114a7d5c35915c20561fd893cb1e07929e6b
 
@@ -32,6 +32,8 @@ RUN curl -fsSL -o /tmp/pj.tar.gz \
     && echo "${PJPROJECT_SHA256}  /tmp/pj.tar.gz" | sha256sum -c - \
     && tar xzf /tmp/pj.tar.gz --strip-components=1 \
     && rm /tmp/pj.tar.gz
+# DTLS-SRTP (hd.sh -W) is off unless config_site.h turns it on
+RUN printf '#define PJMEDIA_SRTP_HAS_DTLS 1\n' > pjlib/include/pj/config_site.h
 RUN ./configure --disable-video --disable-sound --disable-libwebrtc \
         --disable-libyuv --disable-opencore-amr --disable-silk \
         --disable-sdl --disable-ffmpeg --disable-v4l2 --disable-openh264 \

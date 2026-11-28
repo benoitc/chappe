@@ -9,8 +9,9 @@
 # With a TARGET it calls it; without one it answers the first call.
 #
 # Usage: hd.sh [-c CODECS] [-r RATE] [-p PLAY.wav] [-o REC.wav]
-#              [-d SECONDS] [-D DELAY:DIGITS] [-n NETWORK] [-l SIP_PORT]
-#              [-m RTP_PORT] [-N NAME] [-i IMAGE] [TARGET]
+#              [-d SECONDS] [-D DELAY:DIGITS] [-A DELAY:ACTION] [-W]
+#              [-C HOST] [-n NETWORK] [-l SIP_PORT] [-m RTP_PORT]
+#              [-N NAME] [-i IMAGE] [TARGET]
 #
 #   -c  the codecs offered, in this order, comma-separated: opus, G722,
 #       PCMU, speex/16000, ... (default G722)
@@ -24,14 +25,26 @@
 #       number of seconds, less than the time pjsua runs. Give -D again
 #       for more entries, each DELAY past the one before (-D 8:1111
 #       -D 14:2222)
+#   -A  DELAY seconds after pjsua starts, act on the call: hold (the
+#       console's H, a re-INVITE with sendonly), resume (v, a re-INVITE
+#       with sendrecv) or xfer=URI (x, a blind transfer: a REFER to
+#       URI). DELAY as for -D; give -A again for more, each DELAY past
+#       the one before (-A 6:hold -A 9:resume). The -D and -A entries
+#       run together in DELAY order
+#   -W  a WebRTC-style leg: ICE, DTLS-SRTP (UDP/TLS/RTP/SAVP, over the
+#       plain SIP of the lab) and RTP and RTCP on one port (rtcp-mux)
+#   -C  the host of pjsua's Contact, where the far end sends the requests
+#       of the dialog (default pjsua's own address): 127.0.0.1 for a node
+#       on this host whose SIP socket is bound to loopback
 #   -n  docker network (default host)
 #   -l  local SIP port (default 25060), -m first RTP port (default 25100)
 #   -N  container name (default hd-<pid>), also the SIP user
 #   -i  image (default chappe-conf-pjsua; built here unless up to date)
 #
 # The pjsua log (SIP at level 5) lands next to the recording as
-# NAME.log: the SDP pjsua offers or answers (its telephone-event), and
-# each digit it receives (`Incoming DTMF on call 0: 4'). Exits with
+# NAME.log: the SDP pjsua offers or answers (its telephone-event and
+# profile), each change of its media (`Audio updated, stream #0: G722'),
+# and each digit it receives (`Incoming DTMF on call 0: 4'). Exits with
 # pjsua's status.
 #
 # Before each call, scripts/lab_image.sh builds the image when its label
@@ -49,13 +62,16 @@ PLAY=""
 REC=""
 DUR=10
 DTMF=""
+ACTS=""
+WEBRTC=0
+CONTACT=""
 NET=host
 SIP=25060
 RTP=25100
 NAME="hd-$$"
 IMAGE=chappe-conf-pjsua
 
-while getopts c:r:p:o:d:D:n:l:m:N:i: opt; do
+while getopts c:r:p:o:d:D:A:WC:n:l:m:N:i: opt; do
     case $opt in
         c) CODEC=$OPTARG ;;
         r) RATE=$OPTARG ;;
@@ -63,12 +79,15 @@ while getopts c:r:p:o:d:D:n:l:m:N:i: opt; do
         o) REC=$OPTARG ;;
         d) DUR=$OPTARG ;;
         D) DTMF="$DTMF $OPTARG" ;;
+        A) ACTS="$ACTS $OPTARG" ;;
+        W) WEBRTC=1 ;;
+        C) CONTACT=$OPTARG ;;
         n) NET=$OPTARG ;;
         l) SIP=$OPTARG ;;
         m) RTP=$OPTARG ;;
         N) NAME=$OPTARG ;;
         i) IMAGE=$OPTARG ;;
-        *) sed -n '11,31p' "$0" >&2; exit 2 ;;
+        *) sed -n '11,42p' "$0" >&2; exit 2 ;;
     esac
 done
 shift $((OPTIND - 1))
@@ -105,6 +124,40 @@ for ENTRY in $DTMF; do
     fi
     LAST=$DELAY
 done
+
+# -A DELAY:ACTION, once or more, checked as -D
+LAST=-1
+for ENTRY in $ACTS; do
+    DELAY=${ENTRY%%:*}
+    ACTION=${ENTRY#*:}
+    case $DELAY in
+        ''|*[!0-9]*) DELAY=x ;;
+    esac
+    case $ACTION in
+        hold|resume|xfer=?*) ;;
+        *) ACTION=x ;;
+    esac
+    if [ "$ENTRY" = "$DELAY" ] || [ "$DELAY" = x ] || [ "$ACTION" = x ] ||
+        [ "$DELAY" -ge "$WAIT" ] || [ "$DELAY" -le "$LAST" ]; then
+        echo "hd.sh: -A $ENTRY: DELAY:ACTION, DELAY seconds under $WAIT" \
+            "and past the entry before, ACTION hold, resume or xfer=URI" >&2
+        exit 2
+    fi
+    LAST=$DELAY
+done
+
+# both lists as one, in DELAY order (a -D entry first at the same DELAY):
+# DELAY, then `#' and the digits, or the action
+STEPS=$(
+    {
+        for ENTRY in $DTMF; do
+            echo "${ENTRY%%:*} # ${ENTRY#*:}"
+        done
+        for ENTRY in $ACTS; do
+            echo "${ENTRY%%:*} ${ENTRY#*:}"
+        done
+    } | sort -s -n -k1,1
+)
 
 LAB_IMAGE=$(cd "$HERE/../../../.." && pwd)/scripts/lab_image.sh
 if [ "${HD_SKIP_BUILD:-}" = 1 ]; then
@@ -151,21 +204,40 @@ if [ -n "$REC" ]; then
     set -- "$@" --rec-file "/out/$(basename "$REC")" --auto-rec \
         --log-file "/out/$NAME.log"
 fi
+# pjsua wants SRTP under TLS signaling unless told otherwise
+# (--srtp-secure=1 by default): the lab's SIP is plain UDP
+if [ "$WEBRTC" = 1 ]; then
+    set -- "$@" --use-ice --use-srtp=2 --srtp-keying=1 --srtp-secure=0 \
+        --rtcp-mux
+fi
+if [ -n "$CONTACT" ]; then
+    set -- "$@" --contact "sip:$NAME@$CONTACT:$SIP"
+fi
 if [ -n "$TARGET" ]; then
     set -- "$@" "$TARGET"
 else
     set -- "$@" --auto-answer 200
 fi
 
+# the console: each step at its DELAY (the # command then the digits; H;
+# v; x then the URI), then the hang-up and quit at WAIT
 console() {
-    AT=0
-    for ENTRY in $DTMF; do
-        sleep $((${ENTRY%%:*} - AT))
-        AT=${ENTRY%%:*}
-        printf '#\n%s\n' "${ENTRY#*:}"
-    done
-    sleep $((WAIT - AT))
-    printf 'h\nq\n'
+    printf '%s\n' "$STEPS" | {
+        AT=0
+        while read -r DELAY CMD ARG; do
+            [ -n "$DELAY" ] || continue
+            sleep $((DELAY - AT))
+            AT=$DELAY
+            case $CMD in
+                '#') printf '#\n%s\n' "$ARG" ;;
+                hold) printf 'H\n' ;;
+                resume) printf 'v\n' ;;
+                xfer=*) printf 'x\n%s\n' "${CMD#xfer=}" ;;
+            esac
+        done
+        sleep $((WAIT - AT))
+        printf 'h\nq\n'
+    }
 }
 
 # shellcheck disable=SC2086
