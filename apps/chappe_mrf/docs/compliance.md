@@ -5,7 +5,7 @@ the `%% req:` annotations in `test/*_SUITE.erl` and `test/*_tests.erl`, and
 the results of the newest Common Test run and EUnit reports. Do not edit
 by hand.
 
-32 requirements: 31 pass, 0 fail, 0 untested, 0 n/a, 1 deviation, 0 spec defect
+33 requirements: 31 pass, 0 fail, 1 untested, 0 n/a, 1 deviation, 0 spec defect
 
 What chappe does not meet on purpose, and why, is listed under
 [Deviations](#deviations).
@@ -21,7 +21,7 @@ What chappe does not meet on purpose, and why, is listed under
 | Row | pass | fail | untested | other |
 | --- | ---: | ---: | ---: | ---: |
 | attach-cap | 1 | 0 | 0 | 0 |
-| bridge | 2 | 0 | 0 | 0 |
+| bridge | 2 | 0 | 1 | 0 |
 | cleanup | 3 | 0 | 0 | 0 |
 | conference | 4 | 0 | 0 | 0 |
 | correlation | 2 | 0 | 0 | 0 |
@@ -70,3 +70,4 @@ What chappe does not meet on purpose, and why, is listed under
 | MRF-30 | MUST | pin | platform | pass | chappe_mrf_SUITE:native_pin_call, chappe_mrf_SUITE:native_pin_move_fails, chappe_mrf_SUITE:native_pin_owner_dies, chappe_mrf_SUITE:native_pin_timeout, chappe_mrf_SUITE:native_pin_wrong | A caller that dials a native room asking a PIN enters it on a FreeSWITCH endpoint first and joins the mixer only with the right one. After its last wrong entry it hears the wrong-PIN prompt and its call ends. One that does not get in for another reason (the move into the mixer fails, the room filled or locked meanwhile, join_timeout came while it typed) hears the join failure prompt, a busy tone by default, and its call ends. A failed PIN join leaves nothing behind: no endpoint, no loopback token, no rtpengine session, no place in the room. |
 | MRF-31 | MUST | pin | platform | pass | chappe_mrf_SUITE:native_pin_b2b | A call the application sends to a native room with a PIN, naming the endpoint the call is on, stays on that endpoint after a wrong PIN: join/3 returns bad_pin, no prompt of the room's plays, and the endpoint still plays and collects for the application. |
 | MRF-32 | MUST | pin | platform | pass | chappe_mrf_SUITE:native_pin_b2b, chappe_mrf_SUITE:native_pin_call | Once a call entered its PIN and moved into a native room, the FreeSWITCH channel it entered it on is hung up, and the endpoint made for a caller that dialed the room is gone; the caller sees no re-INVITE. |
+| MRF-33 | MUST | bridge | platform | untested | chappe_mrf_call_hd_live_SUITE:endpoint_bridge_hd, chappe_mrf_call_hd_live_SUITE:ivr_bridge_g722_phone, chappe_mrf_call_hd_live_SUITE:ivr_bridge_pcmu_phone | A caller bridged from an endpoint, to a phone or to another endpoint, keeps the codec it was answered with and sees no re-INVITE. When the new party takes that codec the audio passes through unchanged, so a G.722 or Opus caller stays in wideband; when it takes another one, rtpengine converts between the two. |

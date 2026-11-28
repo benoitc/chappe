@@ -20,6 +20,11 @@ says how apps are released.
 
 ### Fixed
 
+- A caller bridged from an endpoint to a phone, or onto another endpoint,
+  could be sent a codec it never agreed to and hear nothing. It now keeps
+  the codec it was answered with, so an HD caller stays HD when the new
+  party takes its codec, and rtpengine converts when the new party takes
+  another one.
 - A call joined to a native conference could be hung up when the join's
   timeout came just as the call was moving into the room: the room gave
   up on the join and cut the call's new leg, ending the call. A join that

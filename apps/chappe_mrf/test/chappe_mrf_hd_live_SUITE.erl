@@ -33,8 +33,9 @@
 -export([native_room_prompt/1, fs_wideband_prompt/1, ivr_prompt_hd/1]).
 -export([speak_hd/1]).
 %% the pjsua callers, the wav files and the windows of a recording, which
-%% chappe_mrf_pin_live_SUITE shares
+%% chappe_mrf_pin_live_SUITE and chappe_mrf_call_hd_live_SUITE share
 -export([pjsua/4, wait_pjsua/2, target/2, to_fs/0, narrow_tones/1]).
+-export([container/1, ports/1, running/2]).
 -export([wav/4, wav_samples/1, window/4, heard/3]).
 
 -define(LIVE, chappe_mrf_live_SUITE).
@@ -754,7 +755,11 @@ target(Config, User) ->
 %% the case's priv_dir as Name.wav, its log as its container's name with
 %% .log. With Target none it answers the first call instead; net puts it
 %% on a docker network (default the host's); dtmf, a list of {Secs,
-%% Digits}, sends each entry Secs seconds after it starts (hd.sh -D).
+%% Digits}, sends each entry Secs seconds after it starts (hd.sh -D);
+%% actions, a list of {Secs, hold | resume | {xfer, Uri}}, acts on the
+%% call (hd.sh -A); webrtc => true makes it an ICE and DTLS-SRTP leg
+%% (hd.sh -W); contact, a host, puts it in its Contact (hd.sh -C), where
+%% this node sends the requests of the dialog.
 pjsua(Config, Name, Opts, Target) ->
     Dir = ?config(priv_dir, Config),
     N = atom_to_list(Name),
@@ -790,6 +795,18 @@ pjsua(Config, Name, Opts, Target) ->
                 ["-D", integer_to_list(At) ++ ":" ++ Digits]
              || {At, Digits} <- maps:get(dtmf, Opts, [])
             ]) ++
+            lists:append([
+                ["-A", integer_to_list(At) ++ ":" ++ action(Act)]
+             || {At, Act} <- maps:get(actions, Opts, [])
+            ]) ++
+            case maps:get(webrtc, Opts, false) of
+                true -> ["-W"];
+                false -> []
+            end ++
+            case maps:find(contact, Opts) of
+                {ok, Host} -> ["-C", Host];
+                error -> []
+            end ++
             case Target of
                 none -> [];
                 _ -> [Target]
@@ -798,6 +815,10 @@ pjsua(Config, Name, Opts, Target) ->
         {args, Args}, exit_status, stderr_to_stdout, binary
     ]),
     {Name, Port}.
+
+action(hold) -> "hold";
+action(resume) -> "resume";
+action({xfer, Uri}) -> "xfer=" ++ Uri.
 
 %% a pjsua's container name (MRF_PJSUA_NAME prefixes it), also its SIP
 %% user

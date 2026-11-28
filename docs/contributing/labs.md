@@ -84,7 +84,7 @@ plain `rebar3 ct` stays green with no docker.
 | `make interop-ref` | `chappe_mix_ref_SUITE` against FreeSWITCH mod_conference | the mixer against its reference, same tones, same judge | `FREESWITCH_HOST` | `KEEP=1` |
 | `make interop-esl` | `chappe_esl_live_SUITE` against two FreeSWITCH nodes, then `chappe_audio_live_SUITE` | auth, api, bgapi, events, outbound sockets, the node registry, a node stopped and restarted; FreeSWITCH audio forks (mod_audio_fork, mod_audio_stream) into a chappe_audio listener and its store | `FS_HOST`; `FS_REQUIRED=1` turns a failed connect into a failure; the audio suite also needs chappe_esl on the code path (`AUDIO_PORT`, default 18085) | none: see [the lab README](../../apps/chappe_esl/interop/README.md) |
 | `make demo-esl` | two FreeSWITCH nodes and a shell with chappe_esl monitoring them | the node registry by hand: nodes up and down, load, drain, selection | none | the shell keeps it up; `q().` stops the nodes, see [the example README](../../apps/chappe_esl/examples/README.md) |
-| `make interop-mrf` | `chappe_mrf_live_SUITE`, then `chappe_mrf_hd_live_SUITE` and `chappe_mrf_pin_live_SUITE` with pjsua callers, against rtpengine and two FreeSWITCH nodes | IVR, bridging, recording, native and FreeSWITCH conferences, owner death, node failover; HD rooms and prompts; PIN entry and the move into a native room | `MRF=1` | `MRF_KEEP=1` |
+| `make interop-mrf` | `chappe_mrf_live_SUITE`, then `chappe_mrf_hd_live_SUITE`, `chappe_mrf_pin_live_SUITE` and `chappe_mrf_call_hd_live_SUITE` with pjsua phones, against rtpengine and two FreeSWITCH nodes | IVR, bridging, recording, native and FreeSWITCH conferences, owner death, node failover; HD rooms and prompts; PIN entry and the move into a native room; HD on two-party calls, holds, bridges, moves and transfers | `MRF=1` | `MRF_KEEP=1` |
 | `make interop-conformance` | `chappe_sip_conformance_SUITE`: SIPp, pjsua, dnsmasq, heplify-server | one RFC flow per case, exact headers, RFC 3263, HEP | `CONFORMANCE=1` | none: drive `lab.sh` by hand, see [the lab README](../../apps/chappe_sip/interop/conformance/README.md) |
 | `make interop-sbc` | `chappe_sip_sbc_interop_SUITE`: SIPp, FreeSWITCH, rtpengine, Kamailio | the B2BUA as an SBC: direct and anchored calls, hold, glare, `set_media`, `replace_b`, failover | `INTEROP=1` | `SBC_KEEP=1` |
 | `make interop-cluster` | three to five chappe_cluster nodes under a seeded schedule of partitions, kills, pauses, delays and clock skews, then `chappe_cluster_lab_checker` over every node's log | no key ever had two valid leases at once; every node claims again after the last heal | none; `SEED` replays a run, `DURATION` (5m), `NODES` (3 to 5), `MODE=proofs` runs each fault against `chappe_cluster_lab_fake` and expects a violation (about 20 minutes, by hand) | `KEEP=1`; logs in `_build/clb/logs/<seed>/`, see [the lab README](../../apps/chappe_cluster/interop/README.md) |
@@ -151,7 +151,7 @@ lab that uses it, and update this table.
 |---|---|---|---|
 | rtpengine (`apps/chappe_rtpengine/interop/Dockerfile`) | upstream tag `mr26.3.1.4` (commit `1165c63`), built on `ubuntu:26.04` by digest | rtpengine 26.3.1.4, userspace only, with transcoding: L16, opus, G722, PCMU, telephone-event | `make interop`, `interop-mix`, `interop-mrf`, `interop-sbc`, both demos |
 | FreeSWITCH (`drachtio/drachtio-freeswitch-mrf`) | digest `sha256:2f1583c3...` (amd64 and arm64) | FreeSWITCH 1.10.10, git `4cb05e7`; G722 from mod_spandsp, OPUS from mod_opus | `interop-ref`, `interop-esl`, `interop-mrf`, `interop-sbc`, `make demo` |
-| pjsua (`apps/chappe_sip/interop/pjsua/Dockerfile`) | pjproject 2.15.1 by sha256, on `ubuntu:24.04` by digest | pjsua with Opus (libopus) and G.722 | `interop-conformance`, `hd.sh` |
+| pjsua (`apps/chappe_sip/interop/pjsua/Dockerfile`) | pjproject 2.15.1 by sha256, on `ubuntu:24.04` by digest | pjsua with Opus (libopus), G.722 and DTLS-SRTP | `interop-conformance`, `hd.sh` |
 
 Until 2026-11 the rtpengine lab ran Ubuntu 24.04's package (11.5.1.18),
 which has no L16 RTP codec. Moving to 26.3 changed two replies: the `siprec`
@@ -175,10 +175,47 @@ apps/chappe_sip/interop/pjsua/hd.sh -c G722 -r 16000 -p probe.wav \
 Use `-c opus` for Opus, or a list offered in its order
 (`-c speex/16000,G722`). `-D 4:4321` sends the digits 4321 as RFC 4733
 events 4 s in; give `-D` again for more entries. The recording and the
-pjsua log (`NAME.log`) land in the directory of `-o`. To check a path for wideband audio, keep the
-clock at 16 kHz (`-r 16000`), which is the rate the band check reads:
+pjsua log (`NAME.log`) land in the directory of `-o`.
 
-1. Write the band probe from an Erlang shell:
+To act on the call, give `-A DELAY:ACTION`, once per action, each DELAY
+past the one before. The `-D` and `-A` entries run together in DELAY
+order:
+
+| ACTION | pjsua sends |
+|---|---|
+| `hold` | a re-INVITE with `sendonly` |
+| `resume` | a re-INVITE with `sendrecv` |
+| `xfer=URI` | a REFER to URI (a blind transfer) |
+
+Both re-INVITEs offer every codec of `-c` again, not only the one the
+call runs on.
+
+```sh
+# hold at 6 s, resume at 9 s, then transfer the far end at 14 s
+apps/chappe_sip/interop/pjsua/hd.sh -c G722 -d 20 -A 6:hold -A 9:resume \
+    -A 14:xfer=sip:carol@10.0.0.5:5060 sip:bob@10.0.0.5:5060
+```
+
+`-W` makes the leg WebRTC-style: ICE, DTLS-SRTP (`UDP/TLS/RTP/SAVP`, over
+the lab's plain SIP) and rtcp-mux. The pjsua log shows the profile on
+the `m=audio` lines and each change of the call's codec (`Audio updated,
+stream #0: G722`).
+
+When the far end sends requests in the dialog (an ACK to pjsua's 200, a
+re-INVITE, a BYE) and its SIP socket is bound to loopback on the same
+host, as a lab node's is, give `-C 127.0.0.1`: pjsua then puts that
+address in its Contact. Without it a pjsua that answers never sees its
+ACK on a Mac, where its own address is the docker VM's.
+
+To check a path for wideband audio, keep the clock at 16 kHz
+(`-r 16000`), which is the rate the band check reads:
+
+1. Write the band probe from an Erlang shell that has the test modules,
+   which `rebar3 ct` (or `rebar3 as test compile`) builds:
+
+   ```sh
+   erl -pa _build/default/lib/*/ebin _build/test/lib/chappe_mix/test
+   ```
 
    ```erlang
    Probe = chappe_mix_test_tone:band_probe(8000),

@@ -26,6 +26,9 @@
 -export([native_pin_g722/1, native_pin_opus/1, native_pin_pcmu/1]).
 -export([native_pin_wrong/1, b2b_pin_wrong_keeps_call/1]).
 -export([handoff_failure_keeps_call/1]).
+%% what a caller plays, heard and kept, and what the lab holds, which
+%% chappe_mrf_call_hd_live_SUITE shares
+-export([looped/3, judge/3, kept_codec/3, log/2, codecs/1, channels/1]).
 
 -define(HD, chappe_mrf_hd_live_SUITE).
 -define(UA, chappe_mrf_live_ua).

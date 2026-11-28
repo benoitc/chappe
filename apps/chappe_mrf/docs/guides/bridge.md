@@ -79,12 +79,65 @@ ok = chappe_mrf:bridge(B2b, <<"sip:bob@192.168.1.30">>,
                        #{anchor_params => #{b => #{direction => [host, host]}}}).
 ```
 
+## Keep the caller's codec, HD included
+
+The caller never hears of the bridge, so it keeps the codec it was
+answered with: an HD caller stays HD. You do not pass anything for it.
+
+- The new party is offered the codecs the old one was: the caller's own
+  codec first, then the others it listed, which rtpengine converts.
+- When the new party takes the caller's codec, the audio passes through
+  rtpengine unchanged: a G.722 caller bridged to a G.722 phone, or an Opus
+  caller to an Opus phone, hears and is heard in wideband.
+- When it takes another one (a PCMU-only phone for a G.722 caller),
+  rtpengine converts between the two. Both hear each other, narrowband in
+  content.
+- A bridge to an endpoint re-INVITEs its node with the caller's codec, so
+  the endpoint plays and records in HD for an HD caller.
+- The same holds for every move of the call: `replace_b/3`, a transfer
+  (`transfer => auto`) and a room's join.
+
+To offer the new party a codec the caller did not list, give the
+transcode toward it. A caller on Opus bridged to a phone that takes
+G.722 only:
+
+```erlang
+ok = chappe_mrf:bridge(B2b, <<"sip:bob@10.0.0.30">>, #{
+    anchor_params => #{b => #{codec => #{transcode => [<<"G722">>]}}}
+}).
+```
+
+Your own `codec` flags then decide what else the new party is offered:
+chappe only keeps the caller's codec first and adds no transcode of its
+own.
+
+Notes:
+
+- Converting needs rtpengine with transcoding (the stock packages and the
+  labs have it). Without it, a bridge to a party that takes none of the
+  caller's current codecs is refused, and the caller stays where it was.
+- rtpengine 26.3's G.722 to Opus conversion is narrowband: it feeds the
+  Opus encoder at G.722's 8000 Hz RTP clock, so the Opus side hears the
+  G.722 side as it would a G.711 phone. Opus to G.722 keeps the whole
+  band. No codec flag changes it (`set` with an Opus bitrate does not):
+  give both sides the same HD codec when you can.
+- No upgrade: a caller answered PCMU stays PCMU when you bridge it to an
+  HD phone. Upgrading it would mean re-INVITEing the caller, which the
+  bridge is designed not to do.
+- A hold and resume from either side after the bridge keeps each side on
+  its codec.
+
 ## Notes
 
 - The call must be anchored (`connect_caller/3` anchors by default);
   `{error, not_anchored}` otherwise.
 - rtpengine keeps the caller's ports across the swap (port latching on the
   answer), since the caller never hears of the new offer.
+- The endpoint's FreeSWITCH channel hangs up as soon as the new party
+  answers, and its owner gets `{chappe_mrf, Ep, {hangup, Cause}}`. The
+  endpoint keeps its event socket 30 s more (for a recording still to
+  adopt, or a late `node_down`), so `show channels` lists the channel until
+  then, or until the endpoint's owner exits.
 
 ## Where it lives
 
@@ -92,5 +145,6 @@ ok = chappe_mrf:bridge(B2b, <<"sip:bob@192.168.1.30">>,
   `chappe_mrf_endpoint` (`handed/1`); the swap is
   `chappe_sip_b2b:replace_b/3` in chappe_sip
 - Tests: `apps/chappe_mrf/test/chappe_mrf_SUITE.erl`,
-  `chappe_mrf_live_SUITE.erl`
+  `chappe_mrf_live_SUITE.erl`, `chappe_mrf_call_hd_live_SUITE.erl` (what
+  pjsua phones hear on a bridge, a move, a transfer, a hold and resume)
 - Lab: `make interop-mrf`
