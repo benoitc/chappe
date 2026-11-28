@@ -287,7 +287,11 @@ retry_later(Res) ->
     }),
     ok.
 
-forward(X, Event, Offer, Res, #{media := M} = S) ->
+%% X's offer goes to the other leg; when rtpengine converts X, it is cut
+%% to the codec X uses (chappe_sip_b2b_media:reoffer/4)
+forward(X, Event, Offer0, Res, #{media := M} = S) ->
+    Answered = chappe_sip_b2b:local_sdp(maps:get(X, S)),
+    Offer = chappe_sip_b2b_media:reoffer(X, Offer0, Answered, M),
     case chappe_sip_b2b_media:offer(X, Offer, M) of
         {ok, Sdp, M1} ->
             Peer = maps:get(other(X), S),

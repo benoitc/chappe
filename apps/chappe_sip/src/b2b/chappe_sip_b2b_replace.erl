@@ -5,13 +5,14 @@
 %%
 %% The relay gets rtpengine's offer for A's side of the session (an offer
 %% from A's tag, with A's SDP), so A keeps the addresses it sends to and
-%% sees no re-INVITE; when rtpengine transcodes A for the new B, A's SDP
-%% is cut to the codecs A was answered with first, so A keeps its codec
-%% too (kept_sdp/4). call/4 then brings the new B in, off the relay
-%% loop: a fresh INVITE to a URI, a re-INVITE of a dialog the app made, or
-%% one INVITE per destination of a {parallel, Dests} target. On a 2xx,
-%% swap/4 gives rtpengine the new B's answer and moves the relay onto the
-%% new dialog; the old B gets a BYE. On a failure the relay hands
+%% sees no re-INVITE. A keeps its codec too: its SDP is cut to the codecs
+%% it was answered with, and rtpengine transcodes the others for the new
+%% B, which is offered the same codecs as before
+%% (chappe_sip_b2b_media:kept/4). call/4 then brings the new B in, off the
+%% relay loop: a fresh INVITE to a URI, a re-INVITE of a dialog the app
+%% made, or one INVITE per destination of a {parallel, Dests} target. On a
+%% 2xx, swap/4 gives rtpengine the new B's answer and moves the relay onto
+%% the new dialog; the old B gets a BYE. On a failure the relay hands
 %% rtpengine the old B's SDP back.
 %%
 %% Which tag the answer goes under depends on the offer, as measured
@@ -99,31 +100,32 @@ all(Pred, [H | T]) -> Pred(H) andalso all(Pred, T);
 all(_Pred, _Other) -> false.
 
 %% rtpengine's offer for the side that stays (A when Leg is b, B when Leg
-%% is a, a transfer from A), from its SDP KeepSdp. {ok, Target1, Sdp, M}
+%% is a, a transfer from A), from its SDP KeepSdp, with the Extra flags
+%% toward Leg of chappe_sip_b2b_media:kept/4. {ok, Target1, Sdp, M}
 %% hands call/4 what it calls: a fork's destinations carry their own
 %% offer. Only leg B is replaced by a fork.
 -spec offer(
     chappe_sip_b2b_media:leg(),
     term(),
-    binary(),
+    {binary(), map()},
     map(),
     chappe_sip_b2b_media:state()
 ) ->
     {ok, term(), binary(), chappe_sip_b2b_media:state()}
     | {reject, 300..699}
     | {reject, 300..699, offered}.
-offer(b, {parallel, Dests0}, ASdp, Opts, #{params := Params} = M) ->
+offer(b, {parallel, Dests0}, {ASdp, Extra}, Opts, #{params := Params} = M) ->
     {parallel, Dests} = chappe_sip_b2b_fork:targets({parallel, Dests0}, Opts),
     case
         chappe_sip_b2b:offers(
-            ASdp, Dests, Opts#{anchor_params => Params}, M
+            ASdp, Dests, Opts#{anchor_params => Params}, M, Extra
         )
     of
         {ok, Offered, M1} -> {ok, {parallel, Offered}, <<>>, M1};
         Rej -> Rej
     end;
-offer(Leg, Target, KeepSdp, _Opts, M) ->
-    case chappe_sip_b2b_media:offer(other(Leg), KeepSdp, M) of
+offer(Leg, Target, {KeepSdp, Extra}, _Opts, M) ->
+    case chappe_sip_b2b_media:offer(other(Leg), KeepSdp, M, Extra) of
         {ok, Sdp, M1} -> {ok, Target, Sdp, M1};
         {reject, _} = Rej -> Rej
     end.
@@ -162,7 +164,10 @@ prepare({Caller, _} = From, Leg, Target, KeepSdp, Opts, #{media := M0} = S) ->
             true -> Caller;
             false -> undefined
         end,
-    case offer(Leg, Target, kept_sdp(Leg, KeepSdp, M, S), Opts, M) of
+    %% the side that stays keeps the codec it was answered with
+    Answered = chappe_sip_b2b:local_sdp(maps:get(Keep, S)),
+    Kept = chappe_sip_b2b_media:kept(Leg, KeepSdp, Answered, M),
+    case offer(Leg, Target, Kept, Opts, M) of
         {ok, Target1, Sdp, M1} ->
             Handled = chappe_sip_b2b_requests:handled(
                 maps:get(requests, S), maps:get(relay_info, S)
@@ -181,31 +186,6 @@ prepare({Caller, _} = From, Leg, Target, KeepSdp, Opts, #{media := M0} = S) ->
         {reject, Code, offered} ->
             {reject, Code, Old, M}
     end.
-
-%% The SDP the offer is made from: KeepSdp, what the side that stays
-%% offered. When the flags toward Leg, the new party's, mask every codec
-%% of it (rtpengine transcodes that side to what the new party takes, as
-%% for a 16 kHz conference mixer), it is cut to the codecs that side was
-%% answered with (chappe_sip_sdp:answered/2). That side never sees the
-%% new answer, and from its whole offer rtpengine answers it with the
-%% first codec it can transcode, which need not be the one it was answered
-%% with and decodes: a caller that offered speex before G.722, answered
-%% G.722 by a media server, heard nothing once moved to the mixer. Without
-%% the mask the new party takes a codec of the offer, which rtpengine
-%% forwards as it is.
-kept_sdp(Leg, KeepSdp, #{params := Params}, S) ->
-    case masks_all(maps:get(Leg, Params, #{})) of
-        true ->
-            Answered = chappe_sip_b2b:local_sdp(maps:get(other(Leg), S)),
-            chappe_sip_sdp:answered(KeepSdp, Answered);
-        false ->
-            KeepSdp
-    end.
-
-masks_all(#{codec := #{mask := Mask}}) when is_list(Mask) ->
-    lists:any(fun(C) -> lists:member(C, [<<"all">>, <<"full">>]) end, Mask);
-masks_all(_LegParams) ->
-    false.
 
 %% Whether the offers of Target took other flags toward Leg than the old
 %% party's (M0, the media before them; M1, after them).

@@ -260,3 +260,66 @@ answered_keeps_offer_test() ->
             Offer, media_sdp([[<<"m=audio 5000 RTP/AVP 8">>]])
         )
     ).
+
+%% A re-offer that no longer lists the codec it was answered with, but
+%% still its telephone-event or comfort noise, stays whole: cut to them,
+%% it would carry no audio.
+answered_keeps_offer_without_media_codec_test() ->
+    Offer = media_sdp([
+        [
+            <<"m=audio 4000 RTP/AVP 0 13 101">>,
+            <<"a=rtpmap:101 telephone-event/8000">>
+        ]
+    ]),
+    Answer = media_sdp([
+        [
+            <<"m=audio 5000 RTP/AVP 9 13 101">>,
+            <<"a=rtpmap:101 telephone-event/8000">>
+        ]
+    ]),
+    ?assertEqual(Offer, chappe_sip_sdp:answered(Offer, Answer)).
+
+%% ---- codecs/2 ----
+
+%% A static payload type without a=rtpmap is named by RFC 3551 6, a
+%% dynamic one by its a=rtpmap as written (channel count included), and
+%% telephone-event is a codec like any other. Each codec comes once, in
+%% the order of the audio m-lines and as it is first written (case and a
+%% channel count of 1 aside, G722/8000 is G722); a dynamic type without
+%% a=rtpmap names none.
+codecs_test() ->
+    Sdp = media_sdp([
+        [
+            <<"m=audio 4000 RTP/AVP 0 9 111 101 98">>,
+            <<"a=rtpmap:111 opus/48000/2">>,
+            <<"a=fmtp:111 useinbandfec=1">>,
+            <<"a=rtpmap:101 telephone-event/8000">>
+        ],
+        [<<"m=video 4002 RTP/AVP 96">>, <<"a=rtpmap:96 VP8/90000">>],
+        [
+            <<"m=audio 4004 RTP/AVP 8 9 0">>,
+            <<"a=rtpmap:9 G722/8000">>
+        ]
+    ]),
+    ?assertEqual(
+        [
+            <<"PCMU">>,
+            <<"G722">>,
+            <<"opus/48000/2">>,
+            <<"telephone-event/8000">>,
+            <<"PCMA">>
+        ],
+        chappe_sip_sdp:codecs(Sdp, <<"audio">>)
+    ),
+    ?assertEqual([<<"VP8/90000">>], chappe_sip_sdp:codecs(Sdp, <<"video">>)).
+
+%% A refused (port 0) or non-RTP media line offers no codec, nor does an
+%% SDP without media.
+codecs_live_rtp_only_test() ->
+    Sdp = media_sdp([
+        [<<"m=audio 0 RTP/AVP 0">>],
+        [<<"m=audio 4000 udp t38">>],
+        [<<"m=audio 4002 RTP/SAVP 8">>]
+    ]),
+    ?assertEqual([<<"PCMA">>], chappe_sip_sdp:codecs(Sdp, <<"audio">>)),
+    ?assertEqual([], chappe_sip_sdp:codecs(<<>>, <<"audio">>)).

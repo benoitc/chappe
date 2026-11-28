@@ -10,14 +10,15 @@
 %% endpoint (DTLS-SRTP with ICE, RFC 8829). rtpengine rewrites SDP; the
 %% stack only changes its own offer's direction for a hold (hold/2) and
 %% cuts a party's offer to what it was answered with, for a re-offer that
-%% party never sees (answered/2).
+%% party never sees (answered/2), and names the codecs an SDP offers in
+%% rtpengine's form (codecs/2).
 -module(chappe_sip_sdp).
 
 -export([parse/1, address/1, words/1, rtcp_address/2]).
 -export([origin/1, same_version/2, on_hold/1, webrtc/1, connection/1]).
 -export([sections/1, join/2, refused/1]).
 -export([hold/2, next_version/1]).
--export([set_direction/2, answered/2]).
+-export([set_direction/2, answered/2, codecs/2]).
 
 -export_type([media/0]).
 
@@ -379,12 +380,13 @@ eol(Sdp) ->
 %% section at the same place) names, the a=rtpmap, a=fmtp and a=rtcp-fb
 %% lines of the others dropped: a re-offer made from the offerer's own
 %% SDP, which the offerer never sees, then keeps it on what it was
-%% answered with (chappe_sip_b2b_replace). A format is the same codec in
-%% both by its a=rtpmap, case aside and a channel count of 1 the same as
-%% none, or without one by its static payload type (RFC 3551 6). A section
-%% the answer refused (port 0) or has no counterpart for, or that would
-%% keep no format, stays as offered; so does Offer when Answer has no
-%% media.
+%% answered with (chappe_sip_b2b_media:kept/4). A format is the same codec
+%% in both by its a=rtpmap, case aside and a channel count of 1 the same
+%% as none, or without one by its static payload type (RFC 3551 6). A
+%% section the answer refused (port 0) or has no counterpart for, or that
+%% would keep no format carrying media (telephone-event, RFC 4733, and
+%% comfort noise, RFC 3389, carry none), stays as offered; so does Offer
+%% when Answer has no media.
 -spec answered(binary(), binary()) -> binary().
 answered(Offer, Answer) ->
     {Session, Offered} = sections(Offer),
@@ -409,7 +411,8 @@ cut_section([MO | Lines] = O, [MA | ALines]) ->
             Codecs = [codec(F, rtpmaps(ALines)) || F <- AFmts],
             Maps = rtpmaps(Lines),
             Keep = [F || F <- Fmts, lists:member(codec(F, Maps), Codecs)],
-            case rtp(Proto) andalso Keep =/= [] andalso Keep =/= Fmts of
+            Media = lists:any(fun(F) -> media(codec(F, Maps)) end, Keep),
+            case rtp(Proto) andalso Media andalso Keep =/= Fmts of
                 true ->
                     Gone = Fmts -- Keep,
                     M = iolist_to_binary(
@@ -426,6 +429,11 @@ cut_section([MO | Lines] = O, [MA | ALines]) ->
 rtp(Proto) ->
     binary:match(Proto, <<"RTP">>) =/= nomatch.
 
+%% whether a codec (codec/2) carries media: not events or comfort noise
+media(<<"telephone-event/", _/binary>>) -> false;
+media(<<"cn/", _/binary>>) -> false;
+media(_Codec) -> true.
+
 %% the format an a=rtpmap, a=fmtp or a=rtcp-fb line is about
 fmt_of(<<"a=rtpmap:", V/binary>>) -> first_word(V);
 fmt_of(<<"a=fmtp:", V/binary>>) -> first_word(V);
@@ -435,13 +443,17 @@ fmt_of(_Line) -> undefined.
 first_word(V) ->
     hd(binary:split(V, <<" ">>)).
 
-%% #{Fmt => codec} of a section's a=rtpmap lines
-rtpmaps(Lines) ->
+%% #{Fmt => Encoding} of a section's a=rtpmap lines, as written
+written(Lines) ->
     maps:from_list([
-        {Fmt, encoding(Enc)}
+        {Fmt, string:trim(Enc)}
      || <<"a=rtpmap:", V/binary>> <- Lines,
         [Fmt, Enc] <- [binary:split(V, <<" ">>)]
     ]).
+
+%% #{Fmt => codec} of a section's a=rtpmap lines
+rtpmaps(Lines) ->
+    maps:map(fun(_Fmt, Enc) -> encoding(Enc) end, written(Lines)).
 
 encoding(Enc) ->
     case binary:split(string:lowercase(string:trim(Enc)), <<"/">>, [global]) of
@@ -449,18 +461,53 @@ encoding(Enc) ->
         Parts -> iolist_to_binary(lists:join(<<"/">>, Parts))
     end.
 
-%% a format's codec: its a=rtpmap, else its static payload type's
+%% a format's codec, to compare by: its a=rtpmap, else its static payload
+%% type's
 codec(Fmt, Maps) ->
-    case Maps of
-        #{Fmt := Codec} -> Codec;
-        #{} -> static(Fmt)
+    case {Maps, static(Fmt)} of
+        {#{Fmt := Codec}, _} -> Codec;
+        {#{}, undefined} -> {pt, Fmt};
+        {#{}, Name} -> encoding(<<Name/binary, "/8000">>)
     end.
 
-static(<<"0">>) -> <<"pcmu/8000">>;
-static(<<"3">>) -> <<"gsm/8000">>;
-static(<<"4">>) -> <<"g723/8000">>;
-static(<<"8">>) -> <<"pcma/8000">>;
-static(<<"9">>) -> <<"g722/8000">>;
-static(<<"13">>) -> <<"cn/8000">>;
-static(<<"18">>) -> <<"g729/8000">>;
-static(Fmt) -> {pt, Fmt}.
+%% RFC 3551 6: the codecs of the static audio payload types, all at
+%% 8000, by the names rtpengine gives them
+static(<<"0">>) -> <<"PCMU">>;
+static(<<"3">>) -> <<"GSM">>;
+static(<<"4">>) -> <<"G723">>;
+static(<<"8">>) -> <<"PCMA">>;
+static(<<"9">>) -> <<"G722">>;
+static(<<"13">>) -> <<"CN">>;
+static(<<"18">>) -> <<"G729">>;
+static(_Fmt) -> undefined.
+
+%% The codecs the live (port not 0) RTP media lines of Kind (<<"audio">>)
+%% of Sdp offer, in rtpengine's form: a format's a=rtpmap as written
+%% (opus/48000/2, telephone-event/8000), or the name of a static payload
+%% type without one (PCMU, G722). Each codec comes once, as first written
+%% (case and a channel count of 1 aside, as answered/2 compares them); a
+%% dynamic type without a=rtpmap names none.
+-spec codecs(iodata(), binary()) -> [binary()].
+codecs(Sdp, Kind) ->
+    {_, Sections} = sections(Sdp),
+    MLine = <<"m=", Kind/binary>>,
+    Named = lists:append([
+        section_codecs(Fmts, Lines)
+     || [M | Lines] <- Sections,
+        [K, Port, Proto | Fmts] <- [words(M)],
+        K =:= MLine,
+        Port =/= <<"0">>,
+        rtp(Proto)
+    ]),
+    [Name || {_Codec, Name} <- lists:uniq(fun({C, _}) -> C end, Named)].
+
+%% {codec, name} of each format of a section that names one
+section_codecs(Fmts, Lines) ->
+    Written = written(Lines),
+    Maps = rtpmaps(Lines),
+    [
+        {codec(F, Maps), Name}
+     || F <- Fmts,
+        Name <- [maps:get(F, Written, static(F))],
+        Name =/= undefined
+    ].
