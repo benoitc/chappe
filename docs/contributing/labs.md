@@ -210,7 +210,12 @@ ACK on a Mac, where its own address is the docker VM's.
 To check a path for wideband audio, keep the clock at 16 kHz
 (`-r 16000`), which is the rate the band check reads:
 
-1. Write the band probe from an Erlang shell:
+1. Write the band probe from an Erlang shell that has the test modules,
+   which `rebar3 ct` (or `rebar3 as test compile`) builds:
+
+   ```sh
+   erl -pa _build/default/lib/*/ebin _build/test/lib/chappe_mix/test
+   ```
 
    ```erlang
    Probe = chappe_mix_test_tone:band_probe(8000),
