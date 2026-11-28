@@ -155,15 +155,15 @@ the phones themselves (`hd.sh -A`).
 | `direct_g722` | `media => direct`: G.722 both ways, no rtpengine call |
 | `anchored_g722` | anchored G.722 both ways; a passthrough fork of A's stream carries payload type 9, `G722/8000`, timestamps 160 apart for 20 ms: the 8000 RTP clock, apart from the 16 kHz audio |
 | `anchored_opus`, `anchored_pcmu` | Opus both ways; PCMU, the 8 kHz control |
-| `opus_to_g722_conversion` | A on Opus only, B on G.722 only, `transcode` toward B: rtpengine converts, both ways wideband |
+| `opus_to_g722_conversion` | A on Opus only, B on G.722 only, `transcode` toward B: rtpengine converts; B hears A wideband, A hears B narrowband only (rtpengine 26.3 converts G.722 to Opus narrowband, the case holds that limit) |
 | `hd_to_pcmu_phone` | A offers G.722 and PCMU, B takes PCMU: both narrowband |
 | `hold_resume_g722`, `_opus`, `_pcmu` | A holds and resumes, then B: the four events, each phone on its codec, the band before and after |
-| `ivr_bridge_g722_phone`, `ivr_bridge_pcmu_phone` | the IVR bridges the caller to a phone: the FreeSWITCH channel goes, the caller keeps G.722 (no re-INVITE, no other payload type), rtpengine converts for the PCMU phone |
+| `ivr_bridge_g722_phone`, `ivr_bridge_pcmu_phone` | the IVR bridges the caller to a phone: the FreeSWITCH channel hangs up within 3 s, the caller keeps G.722 (no re-INVITE, no other payload type), rtpengine converts for the PCMU phone |
 | `endpoint_bridge_hd` | a caller moved onto a `create_endpoint/1` endpoint hears its 16 kHz prompt in wideband |
 | `move_codec_order` | A offers PCMU then G.722, answered G.722; `replace_b/3` to a phone that takes both: A stays G.722, both wideband |
 | `transfer_keeps_hd` | B transfers A to C by a blind REFER: A keeps G.722, A and C wideband |
 | `room_hold_keeps_codec` | a caller moved into a native 16 kHz room holds and resumes, each re-INVITE listing speex/8000 first: it is answered G.722 each time and stays wideband |
-| `webrtc_style_opus` | an ICE and DTLS-SRTP Opus phone (`hd.sh -W`) and a plain G.722 one: each leg keeps its profile, both wideband |
+| `webrtc_style_opus` | an ICE and DTLS-SRTP Opus phone (`hd.sh -W`) and a plain Opus one: no conversion, each leg keeps its profile, both wideband |
 
 - Each case ends with rtpengine's calls and the FreeSWITCH channels as they
   were before it.

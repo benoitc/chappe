@@ -194,7 +194,7 @@ each move stays wideband, and that a narrowband phone still works.
 1. Set alice and bob to G.722 or Opus first (PCMU may stay after them).
    Call `2000` from alice and press 1. You hear the menu in HD, then bob's
    phone rings. Once he answers you hear each other in HD, and
-   FreeSWITCH has left the call:
+   FreeSWITCH has hung up its channel:
 
    ```sh
    for n in fs1 fs2; do
@@ -203,7 +203,8 @@ each move stays wideband, and that a narrowband phone still works.
    done
    ```
 
-   Both nodes show `0 total.`
+   The channel is listed for 30 s more, while the IVR's endpoint keeps
+   its event socket, then both nodes show `0 total.`
 2. Set bob to PCMU only and do it again. You hear each other, at 8 kHz.
    alice's call info still shows G.722: she was answered G.722 by the
    IVR, and rtpengine converts between her and bob.

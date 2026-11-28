@@ -8,8 +8,10 @@
 %% hears. G.722 and Opus phones hear each other with the whole band, PCMU
 %% ones at 1000 and 2500 Hz; the G.722 stream rtpengine receives runs on
 %% the 8000 RTP clock of RFC 3551 though its audio is 16 kHz. rtpengine
-%% converts Opus to G.722, an HD phone talks to a PCMU-only one, a
-%% WebRTC-style leg (ICE, DTLS-SRTP, Opus) to a plain G.722 phone. Holds
+%% converts Opus to G.722 with the whole band (G.722 to Opus only
+%% narrowband, a limit of rtpengine 26.3), an HD phone talks to a
+%% PCMU-only one, a WebRTC-style leg (ICE, DTLS-SRTP, Opus) to a plain
+%% Opus phone. Holds
 %% and resumes from either side (hd.sh -A) leave each phone on its codec
 %% and its band. A caller moved to another party (the IVR's bridge to a
 %% phone or onto a FreeSWITCH endpoint, replace_b/3, a blind transfer by
@@ -153,7 +155,12 @@ anchored_pcmu(Config) ->
 
 %% A offers Opus only, B takes G.722 only: with transcode toward B in the
 %% call's anchor_params, rtpengine offers B G.722 too and converts both
-%% ways. Each phone stays on its own codec, and both hear the whole band.
+%% ways, each phone on its own codec. B hears A's whole band. A hears B
+%% narrowband only: rtpengine 26.3 opens the Opus encoder it feeds from
+%% G.722 at G.722's RTP clock, 8000 Hz (its log: "Encoder created with
+%% clockrate 8000"), and codec set => opus/48000/2/32000 toward either
+%% side does not change it. The case holds that limit: A hears B's
+%% 1000 and 2500 Hz.
 opus_to_g722_conversion(Config) ->
     R = run(
         Config,
@@ -164,7 +171,11 @@ opus_to_g722_conversion(Config) ->
         }),
         fun nothing/1
     ),
-    both_ways(R, fun early/2),
+    #{a := #{rec := RecA}} = R,
+    check([
+        hears(R, a, b, fun early/2),
+        {{b, a}, ?PIN:judge(8000, ?RATE, early(RecA, ?RATE))}
+    ]),
     same_codec(R, [a], <<"OPUS">>),
     same_codec(R, [b], <<"G722">>).
 
@@ -219,7 +230,7 @@ hold_resume(Config, Phone, Codec) ->
 
 %% The IVR (connect_caller/3, the caller on fs1) hands the caller to a
 %% G.722 phone (chappe_mrf:bridge/3): both hear each other's band, the
-%% FreeSWITCH channel is gone once the phone answered, and the caller
+%% FreeSWITCH channel hangs up once the phone answered, and the caller
 %% kept its codec with no re-INVITE.
 %% req: MRF-33
 ivr_bridge_g722_phone(Config) ->
@@ -255,27 +266,21 @@ ivr_bridge(Config, Phone) ->
                     {ep_hangup, T} -> T - T0
                 after 3000 -> none
                 end,
-            Gone = gone(fs1, Before - 1, T0, 40000),
-            #{
-                channels => Before,
-                hangup => Hangup,
-                gone => Gone,
-                codecs => Codecs
-            }
+            #{channels => Before, hangup => Hangup, codecs => Codecs}
         end
     ),
-    #{during := #{channels := Before, codecs := Codecs} = D} = R,
+    #{during := #{channels := Before, hangup := Hangup, codecs := Codecs}} = R,
     ct:log(
         "fs1: ~b channels before the bridge; the endpoint heard its "
-        "channel's hangup ~p ms after it, and fs1 dropped the channel ~p "
-        "ms after it",
-        [Before, maps:get(hangup, D), maps:get(gone, D)]
+        "channel's hangup ~p ms after it",
+        [Before, Hangup]
     ),
     both_ways(R, fun tail/2),
     ok = ?PIN:kept_codec(log(R, a), #{answered => <<"G722">>}, Codecs),
-    %% the BYE reached the node at once, and the node let the channel go
-    ?assertMatch(#{hangup := H} when is_integer(H) andalso H < 3000, D),
-    ?assertMatch(#{gone := G} when is_integer(G) andalso G < 10000, D).
+    %% the BYE reached the node at once and its channel hung up; the
+    %% endpoint keeps the socket 30 s more (its linger), and the node lists
+    %% the channel until then
+    ?assert(is_integer(Hangup) andalso Hangup < 3000, {hangup, Hangup}).
 
 %% A G.722 caller on the IVR is moved onto an endpoint of
 %% create_endpoint/1 (answered PCMU and PCMA, inactive, before it had a
@@ -408,17 +413,14 @@ room_hold_keeps_codec(Config) ->
     same_codec(R, [a], <<"G722">>).
 
 %% A WebRTC-style phone (hd.sh -W: ICE, DTLS-SRTP, rtcp-mux) on Opus
-%% calls a plain G.722 phone, with transcode toward it: A's leg stays
-%% UDP/TLS/RTP/SAVP, B's plain RTP, and both hear each other's band
-%% through rtpengine's conversion.
+%% calls a plain Opus phone: rtpengine bridges A's UDP/TLS/RTP/SAVP leg
+%% to B's plain RTP with no codec conversion, and both hear each other's
+%% band.
 webrtc_style_opus(Config) ->
     R = run(
         Config,
-        two(opus(#{webrtc => true}), g722()),
-        b2b(#{
-            media => anchor,
-            anchor_params => #{a => host(), b => transcode(<<"G722">>)}
-        }),
+        two(opus(#{webrtc => true}), opus()),
+        b2b(anchor()),
         fun nothing/1
     ),
     Profiles = fun(N) ->
@@ -431,8 +433,7 @@ webrtc_style_opus(Config) ->
     ?assertEqual([<<"UDP/TLS/RTP/SAVP">>], Profiles(a)),
     ?assertEqual([<<"RTP/AVP">>], Profiles(b)),
     both_ways(R, fun early/2),
-    same_codec(R, [a], <<"OPUS">>),
-    same_codec(R, [b], <<"G722">>).
+    same_codec(R, [a, b], <<"OPUS">>).
 
 %% ---- the calls ----
 
@@ -665,19 +666,6 @@ left(_Base, Now, 0) ->
 left(Base, _Now, N) ->
     timer:sleep(500),
     left(Base, lab(), N - 1).
-
-%% the ms from T0 until Node runs Want channels, or none after Ms
-gone(Node, Want, T0, Ms) ->
-    Now = erlang:monotonic_time(millisecond) - T0,
-    case ?PIN:channels(Node) of
-        Want ->
-            Now;
-        _ when Now > Ms ->
-            none;
-        _ ->
-            timer:sleep(250),
-            gone(Node, Want, T0, Ms)
-    end.
 
 %% the codec rtpengine receives from each side of its calls
 codecs() ->

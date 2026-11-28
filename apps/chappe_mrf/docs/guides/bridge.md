@@ -116,9 +116,11 @@ Notes:
 - Converting needs rtpengine with transcoding (the stock packages and the
   labs have it). Without it, a bridge to a party that takes none of the
   caller's current codecs is refused, and the caller stays where it was.
-- rtpengine 26.3 converts G.722 to Opus narrowband: the Opus side hears
-  the G.722 side as it would a G.711 phone, while Opus to G.722 keeps
-  the whole band. Give both sides the same HD codec when you can.
+- rtpengine 26.3's G.722 to Opus conversion is narrowband: it feeds the
+  Opus encoder at G.722's 8000 Hz RTP clock, so the Opus side hears the
+  G.722 side as it would a G.711 phone. Opus to G.722 keeps the whole
+  band. No codec flag changes it (`set` with an Opus bitrate does not):
+  give both sides the same HD codec when you can.
 - No upgrade: a caller answered PCMU stays PCMU when you bridge it to an
   HD phone. Upgrading it would mean re-INVITEing the caller, which the
   bridge is designed not to do.
@@ -131,6 +133,11 @@ Notes:
   `{error, not_anchored}` otherwise.
 - rtpengine keeps the caller's ports across the swap (port latching on the
   answer), since the caller never hears of the new offer.
+- The endpoint's FreeSWITCH channel hangs up as soon as the new party
+  answers, and its owner gets `{chappe_mrf, Ep, {hangup, Cause}}`. The
+  endpoint keeps its event socket 30 s more (for a recording still to
+  adopt, or a late `node_down`), so `show channels` lists the channel until
+  then, or until the endpoint's owner exits.
 
 ## Where it lives
 
