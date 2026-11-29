@@ -153,9 +153,13 @@
         </condition>
       </extension>
       <!-- socket-<port>: hand the channel to the chappe_esl listener of
-           the test host (the dialplan socket application, outbound). -->
+           the test host (the dialplan socket application, outbound).
+           send_silence_when_idle before it: the socket parks the channel,
+           and a parked channel writes frames (which hold/2's displace
+           replaces with the music) only when it is set when park starts -->
       <extension name="socket">
         <condition field="destination_number" expression="^socket-([0-9]+)$">
+          <action application="set" data="send_silence_when_idle=-1"/>
           <action application="socket"
                   data="host.docker.internal:$1 async full"/>
         </condition>

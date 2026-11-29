@@ -11,6 +11,23 @@ says how apps are released.
 - A session recording can be made in stereo: the caller on the left and
   what FreeSWITCH plays on the right, instead of both mixed into one
   channel. Without the option a recording is made as before.
+- A playback can be given the keys that stop it, and tells which key
+  did; a new call stops what the channel plays from your code, or the
+  prompt you sent that has not started yet, and can stop a list of
+  prompts as a whole.
+- Music on hold: a call can play music to the caller, the configured
+  music or a file of yours, until you take it off hold. FreeSWITCH's own
+  hold sends the caller nothing on such a channel. A music FreeSWITCH
+  cannot open is refused at once. Nothing waits behind the music: a
+  command sent during the hold ends it first, a hangup goes out at once,
+  and you are told how each hold ended. The channel must be set up to
+  send audio while idle (one dialplan line, shown in the guide).
+- A session recording can be stopped at once, whatever the call is
+  running.
+- A recording can play a beep first, end on the keys you give and be
+  written at the rate you ask, for a voicemail.
+- These options go with that one playback or recording: nothing is left
+  changed on the channel, and without them the commands are as before.
 
 ## [0.2.0] - 2026-11-23
 

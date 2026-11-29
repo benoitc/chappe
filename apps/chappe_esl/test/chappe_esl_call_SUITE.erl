@@ -35,6 +35,24 @@
     dtmf_and_hangup/1,
     helpers/1,
     record_session_stereo/1,
+    playback_terminators/1,
+    break_commands/1,
+    hold_music/1,
+    hold_music_fails/1,
+    hold_ends_for_commands/1,
+    break_queued_playback/1,
+    break_targets_request/1,
+    break_waits_for_nothing/1,
+    break_targets_media/1,
+    break_dropped_when_done/1,
+    break_all_flushes/1,
+    break_count_refuses/1,
+    hold_starts_in_order/1,
+    hold_break_all_and_hangup/1,
+    hold_end_reasons/1,
+    record_session_stop_now/1,
+    record_beep_opts/1,
+    record_options/1,
     audio_stream_commands/1,
     owner_death_cleanup/1,
     owner_death_after_hangup/1,
@@ -87,6 +105,24 @@ all() ->
         dtmf_and_hangup,
         helpers,
         record_session_stereo,
+        playback_terminators,
+        break_commands,
+        hold_music,
+        hold_music_fails,
+        hold_ends_for_commands,
+        break_queued_playback,
+        break_targets_request,
+        break_waits_for_nothing,
+        break_targets_media,
+        break_dropped_when_done,
+        break_all_flushes,
+        break_count_refuses,
+        hold_starts_in_order,
+        hold_break_all_and_hangup,
+        hold_end_reasons,
+        record_session_stop_now,
+        record_beep_opts,
+        record_options,
         audio_stream_commands,
         owner_death_cleanup,
         owner_death_after_hangup,
@@ -841,6 +877,597 @@ record_session_stereo(_Config) ->
     ),
     no_app(300).
 
+%% terminators go with that one playback: %[playback_terminators=Keys]
+%% before the file makes them variables of that application only, and the
+%% completion's playback_terminator_used says which key stopped it.
+%% Without them the command is as before, limit_secs and offset included.
+%% req: ESL-40
+playback_terminators(_Config) ->
+    Used = [{<<"variable_playback_terminator_used">>, <<"#">>}],
+    {Call, _Fake} = outbound(#{apps => #{<<"playback">> => #{vars => Used}}}),
+    {ok, Ev} = chappe_esl_call:playback(Call, "/m/a.wav", #{
+        terminators => <<"#*">>
+    }),
+    ?assertEqual(
+        {<<"playback">>, <<"%[playback_terminators=#*]/m/a.wav">>}, next_app()
+    ),
+    ?assertEqual(<<"#">>, hdr(<<"variable_playback_terminator_used">>, Ev)),
+    {ok, _} = chappe_esl_call:playback(Call, "/m/b c.wav", #{
+        terminators => <<"0123456789ABCD">>, offset => 800
+    }),
+    ?assertEqual(
+        {<<"playback">>,
+            <<"%[playback_terminators=0123456789ABCD]/m/b c.wav@@800">>},
+        next_app()
+    ),
+    {ok, _} = chappe_esl_call:playback(Call, "/m/d.wav", #{
+        terminators => <<"#">>, limit_secs => 3
+    }),
+    expect_app(
+        <<"multiset">>,
+        <<"playback_timeout_sec=3 playback_timeout_as_success=true">>
+    ),
+    ?assertEqual(
+        {<<"playback">>, <<"%[playback_terminators=#]/m/d.wav">>}, next_app()
+    ),
+    expect_app(<<"unset">>, <<"playback_timeout_sec">>),
+    {ok, _} = chappe_esl_call:playback(Call, "/m/e.wav"),
+    ?assertEqual({<<"playback">>, <<"/m/e.wav">>}, next_app()),
+    {ok, _} = chappe_esl_call:playback(Call, "/m/f.wav", #{offset => 8}),
+    ?assertEqual({<<"playback">>, <<"/m/f.wav@@8">>}, next_app()),
+    [
+        ?assertEqual(
+            {error, {bad_option, terminators}},
+            chappe_esl_call:playback(Call, "/m/g.wav", #{terminators => T})
+        )
+     || T <- [<<>>, <<"#,1">>, <<"1]">>, <<"x">>, <<"any">>, 5, "#"]
+    ],
+    no_app(300).
+
+%% break/1,2 stop what the channel plays (uuid_break), or that and what
+%% is queued behind it (uuid_break all).
+%% req: ESL-40
+break_commands(_Config) ->
+    {Call, _Fake} = outbound(#{}),
+    ok = chappe_esl_call:break(Call),
+    ?assertEqual(
+        <<"api uuid_break fake-uuid-1">>, block_with(<<"uuid_break">>)
+    ),
+    ok = chappe_esl_call:break(Call, current),
+    ?assertEqual(
+        <<"api uuid_break fake-uuid-1">>, block_with(<<"uuid_break">>)
+    ),
+    ok = chappe_esl_call:break(Call, all),
+    ?assertEqual(
+        <<"api uuid_break fake-uuid-1 all">>, block_with(<<"uuid_break">>)
+    ),
+    ?assertEqual(
+        {error, {bad_option, scope}}, chappe_esl_call:break(Call, both)
+    ).
+
+%% hold/2 displaces what the channel sends with the music, an api and no
+%% application (uuid_displace <uuid> start <music> 0 l: looped), until
+%% unhold/1 stops it (uuid_displace <uuid> stop <music>). Without music it
+%% plays the channel's hold_music, silence without one. It needs
+%% send_silence_when_idle on the channel (an idle channel writes no frame
+%% to displace otherwise). Nothing is set on the channel.
+%% req: ESL-41
+hold_music(_Config) ->
+    Idle = <<"uuid_getvar fake-uuid-1 send_silence_when_idle">>,
+    Var = <<"uuid_getvar fake-uuid-1 hold_music">>,
+    {Call, Fake} = outbound(#{
+        api => #{Idle => <<"-1">>, Var => <<"local_stream://moh">>}
+    }),
+    ok = chappe_esl_call:hold(Call, #{}),
+    ?assertEqual(
+        <<"api uuid_displace fake-uuid-1 start local_stream://moh 0 l">>,
+        block_with(<<"uuid_displace">>)
+    ),
+    ?assertEqual({error, already_held}, chappe_esl_call:hold(Call, #{})),
+    ok = chappe_esl_call:unhold(Call),
+    ?assertEqual(
+        <<"api uuid_displace fake-uuid-1 stop local_stream://moh">>,
+        block_with(<<"uuid_displace">>)
+    ),
+    ?assertEqual({error, not_held}, chappe_esl_call:unhold(Call)),
+    ok = chappe_esl_call:hold(Call, #{music => <<"/m/moh 1.wav">>}),
+    ?assertEqual(
+        <<"api uuid_displace fake-uuid-1 start '/m/moh 1.wav' 0 l">>,
+        block_with(<<"uuid_displace">>)
+    ),
+    ok = chappe_esl_call:unhold(Call),
+    ?assertEqual(
+        <<"api uuid_displace fake-uuid-1 stop '/m/moh 1.wav'">>,
+        block_with(<<"uuid_displace">>)
+    ),
+    ok = chappe_esl_fake_server:set_api(Fake, Var, <<"_undef_">>),
+    ok = chappe_esl_call:hold(Call, #{}),
+    ?assertEqual(
+        <<"api uuid_displace fake-uuid-1 start silence_stream://-1 0 l">>,
+        block_with(<<"uuid_displace">>)
+    ),
+    ok = chappe_esl_call:unhold(Call),
+    _ = block_with(<<"uuid_displace">>),
+    [
+        ?assertEqual(
+            {error, {bad_option, music}},
+            chappe_esl_call:hold(Call, #{music => M})
+        )
+     || M <- [
+            <<>>,
+            <<"/m/${x}.wav">>,
+            <<"/m/a\nb.wav">>,
+            <<"moh.wav">>,
+            <<"/m/noext">>,
+            5
+        ]
+    ],
+    ok = chappe_esl_fake_server:set_api(Fake, Var, <<"/m/${x}.wav">>),
+    ?assertEqual(
+        {error, {bad_option, hold_music}}, chappe_esl_call:hold(Call, #{})
+    ),
+    %% the idle frames are asked once: a channel that does not set them
+    {Call2, _Fake2} = outbound(#{api => #{Idle => <<"_undef_">>}}),
+    ?assertEqual(
+        {error, {not_set, send_silence_when_idle}},
+        chappe_esl_call:hold(Call2, #{music => <<"/m/x.wav">>})
+    ),
+    ?assertEqual({error, not_held}, chappe_esl_call:unhold(Call2)),
+    no_app(200),
+    no_displace(100),
+    receive
+        {fake_server, _, <<"api uuid_setvar", _/binary>> = Set} ->
+            ct:fail({channel_changed, Set})
+    after 0 -> ok
+    end,
+    ok = chappe_esl_fake_server:set_api(Fake, Idle, <<"-1">>),
+    ok = chappe_esl_fake_server:hangup(Fake, <<"NORMAL_CLEARING">>),
+    ?assertEqual({hangup, <<"NORMAL_CLEARING">>}, owner_msg_skip_events(Call)),
+    ?assertEqual(
+        {error, hangup}, chappe_esl_call:hold(Call, #{music => <<"/m/x.wav">>})
+    ).
+
+%% A music FreeSWITCH cannot open is refused at hold/2, with its reason,
+%% and the next hold plays.
+%% req: ESL-41
+hold_music_fails(_Config) ->
+    Idle = <<"uuid_getvar fake-uuid-1 send_silence_when_idle">>,
+    Start = <<"uuid_displace fake-uuid-1 start /m/missing.wav 0 l">>,
+    {Call, _Fake} = outbound(#{
+        api => #{
+            Idle => <<"-1">>, Start => <<"-ERR Cannot displace session!\n">>
+        }
+    }),
+    ?assertEqual(
+        {error, {music, <<"-ERR Cannot displace session!">>}},
+        chappe_esl_call:hold(Call, #{music => <<"/m/missing.wav">>})
+    ),
+    ?assertEqual({error, not_held}, chappe_esl_call:unhold(Call)),
+    ok = chappe_esl_call:hold(Call, #{music => <<"/m/song.wav">>}),
+    ok = chappe_esl_call:unhold(Call),
+    no_unheld(Call, 100).
+
+%% No command waits behind the music: an application sent during a hold
+%% (a prompt, a hangup) stops the music first, its displace stop on the
+%% wire before the application, and the owner gets {unheld, {exec, App}};
+%% stop_play during a hold is an unhold, told as {unheld, stopped}, and
+%% breaks nothing. The next hold plays.
+%% req: ESL-41
+hold_ends_for_commands(_Config) ->
+    Idle = <<"uuid_getvar fake-uuid-1 send_silence_when_idle">>,
+    Apps = #{<<"playback">> => #{delay => silent}},
+    {Call, _Fake} = outbound(#{apps => Apps, api => #{Idle => <<"-1">>}}),
+    Music = <<"/m/song.wav">>,
+    Stop = <<"api uuid_displace fake-uuid-1 stop /m/song.wav">>,
+    ok = chappe_esl_call:hold(Call, #{music => Music}),
+    _ = block_with(<<"uuid_displace fake-uuid-1 start">>),
+    Self = self(),
+    spawn(fun() -> Self ! {pb, chappe_esl_call:playback(Call, "/m/p.wav")} end),
+    ?assertEqual(Stop, next_block_with([<<"uuid_displace">>, <<"sendmsg">>])),
+    ?assertEqual({<<"playback">>, <<"/m/p.wav">>}, next_app()),
+    ?assertEqual({unheld, {exec, <<"playback">>}}, owner_unheld(Call)),
+    ?assertEqual({error, not_held}, chappe_esl_call:unhold(Call)),
+    ok = chappe_esl_call:hold(Call, #{music => Music}),
+    _ = block_with(<<"uuid_displace fake-uuid-1 start">>),
+    ok = chappe_esl_call:break(Call),
+    ?assertEqual(Stop, block_with(<<"uuid_displace">>)),
+    ?assertEqual({unheld, stopped}, owner_unheld(Call)),
+    no_break(300),
+    ok = chappe_esl_call:hold(Call, #{music => Music}),
+    _ = block_with(<<"uuid_displace fake-uuid-1 start">>),
+    %% a hangup goes out at once, with no stop: the music goes with the
+    %% channel
+    spawn(fun() -> Self ! {hu, chappe_esl_call:hangup(Call)} end),
+    ?assertMatch(
+        <<"sendmsg", _/binary>>,
+        next_block_with([<<"uuid_displace">>, <<"sendmsg">>])
+    ),
+    ?assertEqual({unheld, hangup}, owner_unheld(Call)),
+    no_displace(300).
+
+%% stop_play while the playback it should stop is still queued (sent, not
+%% started) breaks it once it starts, not whatever ran before.
+%% req: ESL-40
+break_queued_playback(_Config) ->
+    Spec = #{execute_delay => 400, delay => 600, response => <<"FILE PLAYED">>},
+    {Call, _Fake} = outbound(#{apps => #{<<"playback">> => Spec}}),
+    Self = self(),
+    spawn(fun() -> Self ! {pb, chappe_esl_call:playback(Call, "/m/q.wav")} end),
+    _ = block_with(<<"execute-app-name: playback">>),
+    ok = chappe_esl_call:break(Call),
+    no_break(250),
+    ?assertEqual(
+        <<"api uuid_break fake-uuid-1">>, block_with(<<"uuid_break">>)
+    ),
+    receive
+        {pb, {ok, _}} -> ok
+    after 5000 -> ct:fail(no_playback_result)
+    end,
+    no_break(300).
+
+%% A deferred break is for the request that runs next: a timed out one
+%% queued ahead of it, broken when it starts as a cancelled application,
+%% does not take it, and the next request is broken too.
+%% req: ESL-40
+break_targets_request(_Config) ->
+    Spec = #{execute_delay => 600, delay => 900, response => <<"FILE PLAYED">>},
+    {Call, _Fake} = outbound(#{apps => #{<<"playback">> => Spec}}),
+    Self = self(),
+    spawn(fun() ->
+        Self !
+            {p0, chappe_esl_call:playback(Call, "/m/p0.wav", #{timeout => 150})}
+    end),
+    _ = block_with(<<"/m/p0.wav">>),
+    spawn(fun() -> Self ! {p1, chappe_esl_call:playback(Call, "/m/p1.wav")} end),
+    _ = block_with(<<"/m/p1.wav">>),
+    receive
+        {p0, {error, timeout}} -> ok
+    after 2000 -> ct:fail(no_p0_timeout)
+    end,
+    ok = chappe_esl_call:break(Call),
+    _ = block_with(<<"uuid_break">>),
+    _ = block_with(<<"uuid_break">>),
+    receive
+        {p1, {ok, _}} -> ok
+    after 5000 -> ct:fail(no_p1_result)
+    end,
+    no_break(400).
+
+%% A break that waits for a request to start waits for nothing once no
+%% request is left (it completed first, timed out or was refused): it
+%% never hits an application that starts later.
+%% req: ESL-40
+break_waits_for_nothing(_Config) ->
+    Spec = #{execute_delay => 600, delay => 200, response => <<"FILE PLAYED">>},
+    {Call, _Fake} = outbound(#{apps => #{<<"playback">> => Spec}}),
+    Self = self(),
+    spawn(fun() -> Self ! {pb, chappe_esl_call:playback(Call, "/m/q.wav")} end),
+    _ = block_with(<<"execute-app-name: playback">>),
+    ok = chappe_esl_call:break(Call),
+    receive
+        {pb, {ok, _}} -> ok
+    after 5000 -> ct:fail(no_playback_result)
+    end,
+    no_break(900).
+
+%% A deferred break is for the oldest waiting media request (a playback,
+%% a recording, a prompt that collects digits), not for a set queued
+%% before it.
+%% req: ESL-40
+break_targets_media(_Config) ->
+    Apps = #{
+        <<"set">> => #{execute_delay => 300, delay => 350},
+        <<"playback">> => #{
+            execute_delay => 700, delay => 900, response => <<"FILE PLAYED">>
+        }
+    },
+    {Call, _Fake} = outbound(#{apps => Apps}),
+    Self = self(),
+    spawn(fun() -> Self ! {set, chappe_esl_call:set(Call, "a", "1")} end),
+    _ = block_with(<<"execute-app-name: set">>),
+    spawn(fun() -> Self ! {pb, chappe_esl_call:playback(Call, "/m/p.wav")} end),
+    _ = block_with(<<"execute-app-name: playback">>),
+    ok = chappe_esl_call:break(Call),
+    no_break(500),
+    _ = block_with(<<"uuid_break">>),
+    no_break(300).
+
+%% A deferred break whose target has already ended when its start is seen
+%% (its completion is queued behind it) is dropped: it would stop the
+%% application after it.
+%% req: ESL-40
+break_dropped_when_done(_Config) ->
+    Spec = #{execute_delay => 300, delay => 300, response => <<"FILE PLAYED">>},
+    {Call, _Fake} = outbound(#{apps => #{<<"playback">> => Spec}}),
+    Self = self(),
+    spawn(fun() ->
+        Self ! {pb, chappe_esl_call:playback(Call, "/m/short.wav")}
+    end),
+    _ = block_with(<<"execute-app-name: playback">>),
+    ok = chappe_esl_call:break(Call),
+    ok = sys:suspend(Call),
+    timer:sleep(600),
+    ok = sys:resume(Call),
+    receive
+        {pb, {ok, _}} -> ok
+    after 5000 -> ct:fail(no_playback_result)
+    end,
+    no_break(400).
+
+%% break(all) flushes what is queued: those requests are answered
+%% {error, flushed} at once, and a later deferred break is for the next
+%% request, not for one of them. A request sent with wait => false is a
+%% target too.
+%% req: ESL-40
+break_all_flushes(_Config) ->
+    Apps = #{
+        <<"playback">> => #{execute_delay => 400, delay => 700},
+        <<"park">> => #{execute_delay => 10000, delay => silent}
+    },
+    {Call, _Fake} = outbound(#{apps => Apps}),
+    Self = self(),
+    spawn(fun() ->
+        Self !
+            {p0, chappe_esl_call:exec(Call, "park", "", #{timeout => infinity})}
+    end),
+    _ = block_with(<<"execute-app-name: park">>),
+    ok = chappe_esl_call:break(Call, all),
+    ?assertEqual(
+        <<"api uuid_break fake-uuid-1 all">>, block_with(<<"uuid_break">>)
+    ),
+    receive
+        {p0, {error, flushed}} -> ok
+    after 2000 -> ct:fail(no_flushed_reply)
+    end,
+    {ok, _} = chappe_esl_call:exec(Call, "playback", "/m/w.wav", #{
+        wait => false
+    }),
+    _ = block_with(<<"/m/w.wav">>),
+    ok = chappe_esl_call:break(Call),
+    no_break(250),
+    ?assertEqual(
+        <<"api uuid_break fake-uuid-1">>, block_with(<<"uuid_break">>)
+    ).
+
+%% A playback given the break count it started with is refused, sent
+%% nowhere, once a break came since: play/3 on a list stops there.
+%% req: ESL-40
+break_count_refuses(_Config) ->
+    {Call, _Fake} = outbound(#{}),
+    N = chappe_esl_call:break_count(Call),
+    {ok, _} = chappe_esl_call:playback(Call, "/m/a.wav", #{break_count => N}),
+    ?assertEqual({<<"playback">>, <<"/m/a.wav">>}, next_app()),
+    ok = chappe_esl_call:break(Call),
+    ?assertEqual(N + 1, chappe_esl_call:break_count(Call)),
+    ?assertEqual(
+        {error, stopped},
+        chappe_esl_call:playback(Call, "/m/b.wav", #{break_count => N})
+    ),
+    no_app(300).
+
+%% Each hold's start is its own: an unhold and a new hold of the same
+%% music while the first start is still out go on the wire in order
+%% (start, stop, start), and the first start's reply (here a refusal)
+%% does not touch the second hold.
+%% req: ESL-41
+hold_starts_in_order(_Config) ->
+    Idle = <<"uuid_getvar fake-uuid-1 send_silence_when_idle">>,
+    Start = <<"uuid_displace fake-uuid-1 start /m/song.wav 0 l">>,
+    Refused = <<"-ERR Cannot displace session!\n">>,
+    {Call, Fake} = outbound(#{
+        api => #{Idle => <<"-1">>, Start => {hold, Refused}}
+    }),
+    Self = self(),
+    spawn(fun() ->
+        Self ! {h1, chappe_esl_call:hold(Call, #{music => <<"/m/song.wav">>})}
+    end),
+    ?assertEqual(<<"api ", Start/binary>>, block_with(<<"uuid_displace">>)),
+    ok = chappe_esl_fake_server:set_api(Fake, Start, <<"+OK Success\n">>),
+    Unhold = spawn_call(fun() -> chappe_esl_call:unhold(Call) end),
+    timer:sleep(100),
+    Hold2 = spawn_call(fun() ->
+        chappe_esl_call:hold(Call, #{music => <<"/m/song.wav">>})
+    end),
+    timer:sleep(100),
+    ok = chappe_esl_fake_server:release_api(Fake),
+    ?assertEqual(
+        <<"api uuid_displace fake-uuid-1 stop /m/song.wav">>,
+        block_with(<<"uuid_displace">>)
+    ),
+    ?assertEqual(<<"api ", Start/binary>>, block_with(<<"uuid_displace">>)),
+    ?assertEqual(ok, result(Unhold)),
+    ?assertEqual(ok, result(Hold2)),
+    receive
+        {h1, H1} ->
+            ?assertEqual(
+                {error, {music, <<"-ERR Cannot displace session!">>}}, H1
+            )
+    after 3000 -> ct:fail(no_first_hold_reply)
+    end,
+    ?assertEqual(
+        {error, already_held},
+        chappe_esl_call:hold(Call, #{music => <<"/m/song.wav">>})
+    ),
+    ok = chappe_esl_call:unhold(Call),
+    ?assertEqual(
+        <<"api uuid_displace fake-uuid-1 stop /m/song.wav">>,
+        block_with(<<"uuid_displace">>)
+    ).
+
+%% break(all) during a hold stops the music and breaks everything else
+%% (uuid_break all). A hangup during a hold goes out at once, even while
+%% the music's start is still out, and nothing follows it; the owner gets
+%% {unheld, hangup}, and unhold/1 then returns hangup.
+%% req: ESL-41
+hold_break_all_and_hangup(_Config) ->
+    Idle = <<"uuid_getvar fake-uuid-1 send_silence_when_idle">>,
+    Start = <<"uuid_displace fake-uuid-1 start /m/song.wav 0 l">>,
+    {Call, Fake} = outbound(#{api => #{Idle => <<"-1">>}}),
+    ok = chappe_esl_call:hold(Call, #{music => <<"/m/song.wav">>}),
+    _ = block_with(<<"start /m/song.wav">>),
+    ok = chappe_esl_call:break(Call, all),
+    ?assertEqual(
+        [
+            <<"api uuid_break fake-uuid-1 all">>,
+            <<"api uuid_displace fake-uuid-1 stop /m/song.wav">>
+        ],
+        lists:sort([
+            next_block_with([<<"uuid_displace">>, <<"uuid_break">>])
+         || _ <- [1, 2]
+        ])
+    ),
+    ?assertEqual({unheld, stopped}, owner_unheld(Call)),
+    ok = chappe_esl_fake_server:set_api(Fake, Start, {hold, <<"+OK\n">>}),
+    spawn(fun() -> chappe_esl_call:hold(Call, #{music => <<"/m/song.wav">>}) end),
+    _ = block_with(<<"start /m/song.wav">>),
+    T0 = erlang:monotonic_time(millisecond),
+    spawn(fun() -> chappe_esl_call:hangup(Call) end),
+    _ = block_with(<<"execute-app-name: hangup">>),
+    ?assert(erlang:monotonic_time(millisecond) - T0 < 1000),
+    ?assertEqual({unheld, hangup}, owner_unheld(Call)),
+    ok = chappe_esl_fake_server:hangup(Fake, <<"NORMAL_CLEARING">>),
+    receive
+        {chappe_esl_call, Call, {hangup, _}} -> ok
+    after 5000 -> ct:fail(no_hangup)
+    end,
+    ?assertEqual({error, hangup}, chappe_esl_call:unhold(Call)),
+    no_displace(1000).
+
+%% The owner hears a hold end once the music's stop ran, with what it
+%% found: a music FreeSWITCH no longer had (removed elsewhere) is {unheld,
+%% ended}, not the command that came; a far end hanging up while held is
+%% {unheld, hangup}.
+%% req: ESL-41
+hold_end_reasons(_Config) ->
+    Idle = <<"uuid_getvar fake-uuid-1 send_silence_when_idle">>,
+    Stop = <<"uuid_displace fake-uuid-1 stop /m/song.wav">>,
+    {Call, Fake} = outbound(#{
+        api => #{
+            Idle => <<"-1">>, Stop => <<"-ERR Cannot stop displace session!\n">>
+        }
+    }),
+    ok = chappe_esl_call:hold(Call, #{music => <<"/m/song.wav">>}),
+    {ok, _} = chappe_esl_call:playback(Call, "/m/p.wav"),
+    ?assertEqual({unheld, ended}, owner_unheld(Call)),
+    ok = chappe_esl_call:hold(Call, #{music => <<"/m/song.wav">>}),
+    ok = chappe_esl_fake_server:hangup(Fake, <<"NORMAL_CLEARING">>),
+    ?assertEqual({unheld, hangup}, owner_unheld(Call)),
+    ?assertEqual({error, hangup}, chappe_esl_call:unhold(Call)).
+
+spawn_call(Fun) ->
+    Self = self(),
+    Ref = make_ref(),
+    spawn(fun() -> Self ! {Ref, Fun()} end),
+    Ref.
+
+result(Ref) ->
+    receive
+        {Ref, R} -> R
+    after 5000 -> ct:fail(no_result)
+    end.
+
+%% record_session_stop/3 with now => true stops a session recording with
+%% the api (uuid_record stop), at once whatever the channel runs, and the
+%% recording is no longer stopped again at the owner's death.
+%% req: ESL-39
+record_session_stop_now(_Config) ->
+    Owner = spawn(fun() -> receive
+        after infinity -> ok
+        end end),
+    {Call, _Fake} = outbound(#{}, Owner),
+    ok = chappe_esl_call:record_session(Call, "/r/s 1.wav"),
+    _ = block_with(<<"execute-app-name: record_session">>),
+    ok = chappe_esl_call:record_session_stop(Call, "/r/s 1.wav", #{now => true}),
+    ?assertEqual(
+        <<"api uuid_record fake-uuid-1 stop '/r/s 1.wav'">>,
+        block_with(<<"uuid_record">>)
+    ),
+    no_app(200),
+    exit(Owner, kill),
+    ?assertEqual(
+        <<"api uuid_kill fake-uuid-1">>, block_with(<<"api uuid_">>)
+    ).
+
+%% The beep runs with the record's timeout and lock; terminators need
+%% event-lock, so nothing nests in the playback that reports the key.
+%% req: ESL-42
+record_beep_opts(_Config) ->
+    {Call, _Fake} = outbound(#{apps => #{<<"playback">> => #{delay => silent}}}),
+    ?assertEqual(
+        {error, timeout},
+        chappe_esl_call:record(Call, "/r/x.wav", #{
+            beep => true, timeout => 200, lock => false
+        })
+    ),
+    Beep = block_with(<<"execute-app-name: playback">>),
+    ?assertNot(contains(Beep, <<"event-lock">>)),
+    no_app(300),
+    ?assertEqual(
+        {error, {bad_option, lock}},
+        chappe_esl_call:playback(Call, "/m/a.wav", #{
+            terminators => <<"#">>, lock => false
+        })
+    ).
+
+%% record/3 takes terminators (the keys that end it) and rate (the file's
+%% rate), both for that recording only (%[...] before the path), and beep:
+%% true plays a short tone first, a file plays that file. Without them the
+%% command is as before.
+%% req: ESL-42
+record_options(_Config) ->
+    {Call, _Fake} = outbound(#{
+        apps => #{<<"playback">> => #{response => <<"FILE PLAYED">>}}
+    }),
+    {ok, _} = chappe_esl_call:record(Call, "/r/m.wav", #{
+        max_secs => 30, terminators => <<"#">>, rate => 16000
+    }),
+    ?assertEqual(
+        {<<"record">>,
+            <<"%[playback_terminators=#,record_sample_rate=16000]/r/m.wav 30">>},
+        next_app()
+    ),
+    {ok, _} = chappe_esl_call:record(Call, "/r/b 1.wav", #{beep => true}),
+    ?assertEqual(
+        {<<"playback">>, <<"tone_stream://%(500,0,1000)">>}, next_app()
+    ),
+    ?assertEqual({<<"record">>, <<"'/r/b 1.wav'">>}, next_app()),
+    {ok, _} = chappe_esl_call:record(Call, "/r/c.wav", #{
+        beep => <<"/s/beep.wav">>, rate => 48000, max_secs => 5
+    }),
+    ?assertEqual({<<"playback">>, <<"/s/beep.wav">>}, next_app()),
+    ?assertEqual(
+        {<<"record">>, <<"%[record_sample_rate=48000]/r/c.wav 5">>},
+        next_app()
+    ),
+    {ok, _} = chappe_esl_call:record(Call, "/r/d.wav", #{
+        max_secs => 5, beep => false
+    }),
+    ?assertEqual({<<"record">>, <<"/r/d.wav 5">>}, next_app()),
+    [
+        ?assertEqual(
+            {error, {bad_option, K}},
+            chappe_esl_call:record(Call, "/r/e.wav", #{beep => true, K => V})
+        )
+     || {K, V} <- [
+            {terminators, <<"x">>},
+            {terminators, <<>>},
+            {rate, 9000},
+            {rate, <<"16000">>},
+            {beep, <<"/s/${x}.wav">>},
+            {beep, 1}
+        ]
+    ],
+    no_app(300),
+    {Call2, _Fake2} = outbound(#{
+        apps => #{<<"playback">> => #{response => <<"FILE NOT FOUND">>}}
+    }),
+    ?assertEqual(
+        {error, {beep, <<"FILE NOT FOUND">>}},
+        chappe_esl_call:record(Call2, "/r/f.wav", #{beep => <<"/s/no.wav">>})
+    ),
+    ?assertEqual({<<"playback">>, <<"/s/no.wav">>}, next_app()),
+    no_app(300).
+
 %% module => audio_stream speaks mod_audio_stream: 8000 and 16000 as 8k and
 %% 16k, metadata right after the rate, and its own stop. module =>
 %% audio_fork is the default grammar; another module is refused.
@@ -1449,6 +2076,44 @@ expect_app(App, Arg) ->
     ?assert(contains(Block, <<"execute-app-arg: ", Arg/binary>>)),
     ?assert(contains(Block, <<"Event-UUID: ">>)),
     ?assert(contains(Block, <<"event-lock: true">>)).
+
+%% The next {unheld, Why} the owner gets, skipping events and digits.
+owner_unheld(Call) ->
+    receive
+        {chappe_esl_call, Call, {unheld, _} = Msg} -> Msg
+    after 5000 ->
+        ct:fail(no_unheld)
+    end.
+
+no_unheld(Call, Ms) ->
+    receive
+        {chappe_esl_call, Call, {unheld, _} = Msg} -> ct:fail({unheld, Msg})
+    after Ms -> ok
+    end.
+
+%% No uuid_displace reaches the fake within Ms.
+no_displace(Ms) ->
+    receive
+        {fake_server, _, <<"api uuid_displace", _/binary>> = B} ->
+            ct:fail({unexpected_displace, B})
+    after Ms -> ok
+    end.
+
+%% The next block holding one of Needles, skipping the others.
+next_block_with(Needles) ->
+    Block = next_block(),
+    case lists:any(fun(N) -> contains(Block, N) end, Needles) of
+        true -> Block;
+        false -> next_block_with(Needles)
+    end.
+
+%% No uuid_break reaches the fake within Ms.
+no_break(Ms) ->
+    receive
+        {fake_server, _, <<"api uuid_break", _/binary>> = B} ->
+            ct:fail({unexpected_break, B})
+    after Ms -> ok
+    end.
 
 %% No completion reaches the owner within Ms.
 no_completion(Call, Ms) ->
