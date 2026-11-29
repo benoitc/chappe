@@ -115,10 +115,11 @@ recorded(Ep, Path, Opts) ->
 record_session(Call, Ep, Path, Opts) ->
     P = iolist_to_binary(Path),
     maybe
+        {ok, RecOpts} ?= session_opts(Opts),
         ok ?= shared(Opts, P),
         %% the file is adopted when FreeSWITCH says it is closed
         ok ?= record_stop_events(Call, Opts),
-        ok ?= chappe_esl_call:record_session(Call, P),
+        ok ?= chappe_esl_call:record_session(Call, P, RecOpts),
         case wanted(Opts) of
             true ->
                 chappe_mrf_endpoint:track_recording(Ep, P, ref(Ep, Opts), Opts);
@@ -133,6 +134,14 @@ record_session(Call, Ep, Path, Opts) ->
 -spec record_session_stop(pid(), pid(), iodata()) -> ok | {error, term()}.
 record_session_stop(Call, _Ep, Path) ->
     chappe_esl_call:record_session_stop(Call, iolist_to_binary(Path)).
+
+%% The options of the recording itself (chappe_esl_call:record_session/3),
+%% checked before anything reaches FreeSWITCH.
+-spec session_opts(map()) ->
+    {ok, chappe_esl_call:record_opts()} | {error, {bad_option, stereo}}.
+session_opts(#{stereo := S}) when is_boolean(S) -> {ok, #{stereo => S}};
+session_opts(#{stereo := _}) -> {error, {bad_option, stereo}};
+session_opts(_) -> {ok, #{}}.
 
 record_stop_events(Call, Opts) ->
     case wanted(Opts) of

@@ -113,6 +113,15 @@ ok = chappe_esl_call:record_session(Call, "/recordings/call.wav"),
 ok = chappe_esl_call:record_session_stop(Call, "/recordings/call.wav").
 ```
 
+To record the caller on the left and what FreeSWITCH plays on the right,
+pass `stereo => true`. `RECORD_STEREO` goes with this recording only
+(`record_session <path> {RECORD_STEREO=true}`): the channel's variables
+are left alone, and another recording on the channel is not affected:
+
+```erlang
+ok = chappe_esl_call:record_session(Call, "/recordings/call.wav", #{stereo => true}).
+```
+
 ## Other helpers
 
 ```erlang

@@ -6,6 +6,14 @@ says how apps are released.
 
 ## [Unreleased]
 
+### Breaking
+
+- A fork stream opened without a format now expects 16000 Hz mono, the
+  rate chappe_esl forks at by default, instead of 8000 Hz. Before, a fork
+  started with both defaults was stored as 8 kHz audio and played at half
+  speed. An app that starts an 8 kHz fork without declaring its format
+  must now declare a rate of 8000.
+
 ## [0.1.0] - 2026-11-23
 
 ### New

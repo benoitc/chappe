@@ -581,7 +581,9 @@ fs_conf(B2b, CallId) ->
     end.
 
 %% 8: fork the caller's audio into chappe_audio for 10 s: a process
-%% prints its level twice a second, and the stream is written to the store
+%% prints its level twice a second, and the stream is written to the
+%% store. The fork and the stream both default to 16 kHz mono, so the
+%% stored file plays at the right speed.
 fork(Ep, CallId) ->
     Ref = call_ref(Ep),
     Printer = spawn(fun() -> levels(CallId, Ref, 0, []) end),
@@ -592,11 +594,7 @@ fork(Ep, CallId) ->
     ),
     _ = chappe_mrf:play(Ep, prompt(speak)),
     Meta = iolist_to_binary(["{\"call\":\"", Ref, "\"}"]),
-    case
-        chappe_mrf:fork_audio_start(Ep, Url, #{
-            mix => mono, rate => 8000, metadata => Meta
-        })
-    of
+    case chappe_mrf:fork_audio_start(Ep, Url, #{metadata => Meta}) of
         ok ->
             log("call ~s: forking to ~s", [
                 CallId, hd(binary:split(Url, <<"?">>))
@@ -645,16 +643,23 @@ call_ref(Ep) ->
 
 %% 9: record up to 10 s (or until silence), play it back, then adopt it
 %% into the store under the call's call_ref (record/3 with store =>
-%% default does both at once; the demo plays the file before moving it)
+%% default does both at once; the demo plays the file before moving it).
+%% The whole exchange is recorded too, in stereo: you on the left, the
+%% prompt and the playback on the right, at 16 kHz from an HD phone.
 record(Ep, CallId) ->
     Id = binary:encode_hex(crypto:hash(md5, CallId), lowercase),
     File = <<"/media/msg-", Id/binary, ".wav">>,
+    Session = <<"/media/session-", Id/binary, ".wav">>,
+    Stereo = chappe_mrf:record_session(Ep, Session, #{
+        stereo => true, store => default
+    }),
     _ = chappe_mrf:play(Ep, prompt(record)),
     _ = chappe_mrf:record(Ep, File, #{
         max_secs => 10, silence_thresh => 200, silence_hits => 3
     }),
     log("call ~s: recorded ~s", [CallId, File]),
     _ = chappe_mrf:play(Ep, File),
+    session_stored(Ep, CallId, Session, Stereo),
     Ref = call_ref(Ep),
     case chappe_mrf_store:adopt(File, Ref, #{}) of
         {ok, Rec} ->
@@ -664,6 +669,21 @@ record(Ep, CallId) ->
         {error, Why} ->
             log("call ~s: message not stored: ~p", [CallId, Why])
     end.
+
+%% The stereo session recording stops; the endpoint adopts it once
+%% FreeSWITCH has closed the file, and says so with {recorded, Id}.
+session_stored(Ep, CallId, Session, ok) ->
+    _ = chappe_mrf:record_session_stop(Ep, Session),
+    receive
+        {chappe_mrf, Ep, {recorded, Rec}} ->
+            log("call ~s: the session, in stereo, in the store: ~s", [
+                CallId, Rec
+            ])
+    after 5000 ->
+        log("call ~s: the session recording was not stored", [CallId])
+    end;
+session_stored(_Ep, CallId, _Session, {error, Why}) ->
+    log("call ~s: no session recording: ~p", [CallId, Why]).
 
 %% the call runs in its own process; this one waits for its end
 wait_end({_, Ref}, CallId) ->

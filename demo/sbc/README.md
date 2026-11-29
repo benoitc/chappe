@@ -148,7 +148,7 @@ and waits for a digit:
 | 3 | you join `demo-native`, a conference on chappe_mix behind rtpengine |
 | 4 | you enter the PIN `1234` and join `demo-fs`, a mod_conference room |
 | 8 | you speak for 10 s while the demo prints your level, from a fork into chappe_audio |
-| 9 | you record a message after the prompt; it plays back, then the menu again |
+| 9 | you record a message after the prompt; it plays back, then the menu again. The whole exchange is also recorded in stereo: you on the left, the prompt and the playback on the right |
 
 The prompts are spoken by macOS `say` when it is there (a tone each
 otherwise), written at 16 kHz to `_build/demo-media`, which is `/media`
@@ -429,10 +429,21 @@ demo: call 5c1f...@...:  -71.0 dBFS
 demo: call 5c1f...@...: fork closed (peer_closed); recordings: [#{id => ..., source => <<"fork">>, ...}]
 ```
 
-The fork is also written to the recording store, and the message you
-record with 9 is adopted into it once it has played back. Both land in
-`demo/sbc/recordings/YYYY/MM/DD/<call_ref>/`, each `.wav` with its `.json`
-next to it. Find them by the call's ref from `make demo-shell`:
+The fork is also written to the recording store, at 16 kHz mono. With 9,
+the message you record is adopted into the store once it has played
+back, and so is the stereo recording of the whole exchange, once
+FreeSWITCH has closed it (16 kHz from an HD phone, 8 kHz from a G.711
+one):
+
+```
+demo: call 5c1f...@...: recorded /media/msg-0b6e....wav
+demo: call 5c1f...@...: the session, in stereo, in the store: 20261114-...
+demo: call 5c1f...@...: message 20261114-... in the store: [...]
+```
+
+They land in `demo/sbc/recordings/YYYY/MM/DD/<call_ref>/`, each `.wav`
+with its `.json` next to it. Find them by the call's ref from `make
+demo-shell`:
 
 ```erlang
 demo_sbc:recordings(<<"75a5294a0517ae328579">>).

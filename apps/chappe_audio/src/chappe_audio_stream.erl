@@ -47,6 +47,9 @@
 -define(CLOSE_TIMEOUT, 5000).
 %% the bytes waiting at the owner past which a frame is dropped
 -define(MAX_BYTES, 8388608).
+%% a stream opened without a format: 16000 Hz mono, the rate chappe_esl
+%% forks at by default (chappe_esl_call:audio_fork_start/3)
+-define(FORMAT, #{rate => 16000, channels => 1}).
 
 -record(state, {
     id :: binary(),
@@ -157,7 +160,9 @@ init({#{id := Id, token_hash := Hash, owner := Owner} = Opts, Cfg}) ->
     _ =
         Ref =/= undefined andalso
             chappe_audio_pg:join({chappe_audio, Ref}, self()),
-    Format = maps:get(format, Opts, #{}),
+    #{rate := Rate, channels := Channels} = maps:merge(
+        ?FORMAT, maps:get(format, Opts, #{})
+    ),
     Timer = erlang:start_timer(
         maps:get(connect_timeout, Opts, 30000), self(), connect
     ),
@@ -166,8 +171,8 @@ init({#{id := Id, token_hash := Hash, owner := Owner} = Opts, Cfg}) ->
         owner = Owner,
         owner_mon = monitor(process, Owner),
         ref = Ref,
-        rate = maps:get(rate, Format, 8000),
-        channels = maps:get(channels, Format, 1),
+        rate = Rate,
+        channels = Channels,
         max_queue = maps:get(max_queue, Opts, 500),
         max_bytes = maps:get(max_queue_bytes, Opts, ?MAX_BYTES),
         store = maps:get(store, Opts, none),

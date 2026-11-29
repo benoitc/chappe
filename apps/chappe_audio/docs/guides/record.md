@@ -54,7 +54,11 @@ never listed.
 ok = chappe_mrf:fork_audio_start(Ep, Url, #{mix => stereo, rate => 16000}).
 ```
 
-The owner still gets the frames.
+The owner still gets the frames. The stream and the fork both default to
+16000 Hz mono: you can leave `format` out for a fork started without
+`mix` or `rate`, and you must declare it for any other fork (`#{rate =>
+8000}` for an 8 kHz one). The file's header takes the declared format, so
+a wrong one makes the recording play at the wrong speed.
 
 ## Record on FreeSWITCH
 
@@ -73,6 +77,17 @@ ok = chappe_mrf:record_session(Ep, <<"/media/call.wav">>, #{store => default}),
 ok = chappe_mrf:record_session_stop(Ep, <<"/media/call.wav">>),
 receive {chappe_mrf, Ep, {recorded, Id2}} -> Id2 end.
 ```
+
+To keep the two directions apart, record the session in stereo, the
+caller on the left and what FreeSWITCH plays on the right:
+
+```erlang
+ok = chappe_mrf:record_session(Ep, <<"/media/call.wav">>, #{stereo => true, store => default}).
+```
+
+The file is at the rate of the channel's codec: 16000 Hz for a G.722
+caller, 8000 Hz for G.711. The store reads the rate and the channels from
+its header.
 
 A session recording is adopted once FreeSWITCH has closed the file (its
 RECORD_STOP, after `record_session_stop/2` or the hangup), and the

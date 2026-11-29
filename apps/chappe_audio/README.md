@@ -15,14 +15,15 @@ recordings land. It is a leaf app: it depends on erlang_ws and nothing SIP.
 {ok, L} = chappe_audio:listen(#{ip => {0, 0, 0, 0}, port => 8090,
                                 url => <<"ws://10.0.0.5:8090">>}),
 {ok, Stream, Url} = chappe_audio:open(L, #{ref => CallRef}),
-ok = chappe_mrf:fork_audio_start(Ep, Url, #{mix => mono, rate => 8000}),
+ok = chappe_mrf:fork_audio_start(Ep, Url, #{}),
 receive
     {chappe_audio, Stream, {frame, Pcm}} -> handle(Pcm)
 end.
 ```
 
 Each stream has its own path and token in `Url`; a fork with another path
-or token is refused before the upgrade.
+or token is refused before the upgrade. The stream and the fork both
+default to 16000 Hz mono; give the stream a `format` for any other fork.
 
 ## Keep a recording
 

@@ -20,8 +20,18 @@
 
 -compile([export_all, nowarn_export_all]).
 
+%% an 8 kHz fork's format: the listener's default is the fork's, 16 kHz
+-define(NARROW, #{rate => 8000, channels => 1}).
+
 all() ->
-    [fork_mono, fork_stereo, stream_module, wrong_token, fork_to_store].
+    [
+        fork_mono,
+        fork_stereo,
+        stream_module,
+        wrong_token,
+        fork_to_store,
+        fork_defaults_to_store
+    ].
 
 init_per_suite(Config) ->
     case {os:getenv("FS_HOST"), code:ensure_loaded(chappe_esl)} of
@@ -67,7 +77,9 @@ end_per_testcase(_Case, Config) ->
 %% frames (320 bytes) carrying the tone; stop closes it.
 fork_mono(Config) ->
     Ref = <<"live-mono">>,
-    {ok, S, Url} = chappe_audio:open(?config(listener, Config), #{ref => Ref}),
+    {ok, S, Url} = chappe_audio:open(?config(listener, Config), #{
+        ref => Ref, format => ?NARROW
+    }),
     fork(Config, [Url, " mixed 8000 audio_fork {\"call\":\"lab\"}"]),
     {connected, #{subprotocol := <<"audio.drachtio.org">>}} = event(S),
     ?assertEqual({text, <<"{\"call\":\"lab\"}">>}, event(S)),
@@ -109,7 +121,7 @@ fork_stereo(Config) ->
 %% right after the rate.
 stream_module(Config) ->
     {ok, S, Url} = chappe_audio:open(?config(listener, Config), #{
-        ref => <<"live-stream">>
+        ref => <<"live-stream">>, format => ?NARROW
     }),
     api(Config, [
         "uuid_audio_stream ",
@@ -128,7 +140,7 @@ stream_module(Config) ->
 %% keeps waiting for its own fork.
 wrong_token(Config) ->
     {ok, S, Url} = chappe_audio:open(?config(listener, Config), #{
-        ref => <<"live-token">>
+        ref => <<"live-token">>, format => ?NARROW
     }),
     [Base, _] = binary:split(Url, <<"?token=">>),
     fork(Config, [Base, "?token=nope mono 8000"]),
@@ -137,13 +149,13 @@ wrong_token(Config) ->
     chappe_audio:close(S).
 
 %% store => default: the fork is written to the store under its ref,
-%% found by it once the fork stops.
+%% found by it once the fork stops. An 8 kHz fork declares its format.
 fork_to_store(Config) ->
     Dir = filename:join(?config(priv_dir, Config), "recordings"),
     ok = chappe_audio_store:configure(#{dir => Dir}),
     Ref = <<"live-store">>,
     {ok, S, Url} = chappe_audio:open(?config(listener, Config), #{
-        ref => Ref, store => default
+        ref => Ref, store => default, format => ?NARROW
     }),
     fork(Config, [Url, " mixed 8000"]),
     {connected, _} = event(S),
@@ -155,6 +167,35 @@ fork_to_store(Config) ->
     ?assert(Ms >= 900),
     {ok, Bin} = file:read_file(Path),
     {ok, #{rate := 8000, channels := 1}} = chappe_audio_wav:info(Bin).
+
+%% A fork with both defaults (chappe_esl_call:audio_fork_start/3 without
+%% mix or rate, a stream opened without a format) is stored as 16000 Hz
+%% mono, and the file lasts as long as the fork ran: its header and its
+%% audio agree, so it plays at the right speed.
+fork_defaults_to_store(Config) ->
+    Dir = filename:join(?config(priv_dir, Config), "recordings"),
+    ok = chappe_audio_store:configure(#{dir => Dir}),
+    Ref = <<"live-defaults">>,
+    {ok, S, Url} = chappe_audio:open(?config(listener, Config), #{
+        ref => Ref, store => default
+    }),
+    {ok, Conn} = chappe_esl:connect(?config(fs, Config)),
+    {ok, Call} = chappe_esl_call:start(Conn, #{
+        uuid => ?config(uuid, Config), cleanup => false
+    }),
+    ok = chappe_esl_call:audio_fork_start(Call, Url, #{}),
+    {connected, _} = event(S),
+    T0 = erlang:monotonic_time(millisecond),
+    _ = frames(S, 50),
+    ok = chappe_esl_call:audio_fork_stop(Call),
+    Ran = erlang:monotonic_time(millisecond) - T0,
+    closed = event_until_closed(S),
+    chappe_esl_call:stop(Call),
+    [#{duration_ms := Ms, path := Path}] = chappe_audio_store:find(Ref),
+    ct:pal("stored ~p ms of a fork that ran ~p ms", [Ms, Ran]),
+    {ok, Bin} = file:read_file(Path),
+    {ok, #{rate := 16000, channels := 1}} = chappe_audio_wav:info(Bin),
+    ?assert(abs(Ms - Ran) < Ran div 3).
 
 %% ---- helpers ----
 

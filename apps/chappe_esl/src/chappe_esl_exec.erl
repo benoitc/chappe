@@ -9,6 +9,7 @@
 
 -export([expands/1, event_word/1, event_names/1]).
 -export([exec/5, send/6, break/3, app_uuid/0, arg/1, channel_uuid/1]).
+-export([record_session_arg/2]).
 -export([fork_key/1, fork_start_cmd/4, fork_ctl_cmd/4, cleanup_cmds/3]).
 
 -define(EXEC_TIMEOUT, 60000).
@@ -228,6 +229,22 @@ arg(Arg0) ->
     of
         true -> <<"'", Escaped/binary, "'">>;
         false -> Escaped
+    end.
+
+%% The argument of record_session: Path as arg/1 quotes it, then, with
+%% stereo => true, the recording's own variables. mod_dptools'
+%% record_session takes `<path> [+<limit>] [{var=value,...}]', and the
+%% recording reads a variable there before the channel's
+%% (recording_var_true in switch_ivr_async.c), so the channel is left
+%% alone. Without stereo the argument is the path alone.
+-spec record_session_arg(iodata(), chappe_esl_call:record_opts()) ->
+    {ok, binary()} | {error, {bad_option, path | stereo}}.
+record_session_arg(Path, Opts) ->
+    case {expands(Path), maps:get(stereo, Opts, false)} of
+        {true, _} -> {error, {bad_option, path}};
+        {false, false} -> {ok, arg(Path)};
+        {false, true} -> {ok, <<(arg(Path))/binary, " {RECORD_STEREO=true}">>};
+        {false, _} -> {error, {bad_option, stereo}}
     end.
 
 %% The fork an audio_fork_start names: its module (audio_fork, the default,
