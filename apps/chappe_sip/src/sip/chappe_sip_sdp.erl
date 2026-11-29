@@ -18,7 +18,8 @@
 -export([origin/1, same_version/2, on_hold/1, webrtc/1, connection/1]).
 -export([sections/1, join/2, refused/1]).
 -export([hold/2, next_version/1]).
--export([set_direction/2, answered/2, codecs/2]).
+-export([set_direction/2, set_directions/3, inactive_audio/1]).
+-export([answered/2, codecs/2]).
 -export([formats/1, split_codec/1]).
 
 -export_type([media/0]).
@@ -174,15 +175,13 @@ parse(Sdp) ->
     SessDir = session_dir(Lines),
     {Sess, [maps:merge(#{dir => SessDir}, M) || M <- lists:reverse(Rev)]}.
 
-session_dir([<<"m=", _/binary>> | _]) ->
-    sendrecv;
-session_dir([L | Ls]) ->
-    case dir_attr(L) of
-        undefined -> session_dir(Ls);
-        Dir -> Dir
-    end;
-session_dir([]) ->
-    sendrecv.
+%% the last direction before the first m= line, as hold/2 reads it
+session_dir(Lines) ->
+    {Sess, _} = lists:splitwith(fun not_m/1, Lines),
+    case [D || L <- Sess, D <- [dir_attr(L)], D =/= undefined] of
+        [] -> sendrecv;
+        Dirs -> lists:last(Dirs)
+    end.
 
 dir_attr(<<"a=sendrecv">>) -> sendrecv;
 dir_attr(<<"a=sendonly">>) -> sendonly;
@@ -367,6 +366,41 @@ set_direction(Lines, Dir) ->
         false ->
             Lines ++ [Attr]
     end.
+
+%% The live audio m-lines of an SDP (a port other than 0) that are
+%% inactive, a session-level direction counted, numbered from 1 as
+%% sections/1 (and set_directions/3) number them: an m= line too short to
+%% parse still counts.
+-spec inactive_audio(iodata()) -> [pos_integer()].
+inactive_audio(Sdp) ->
+    {Sess, Media} = sections(Sdp),
+    SessDir = sdp_direction(Sess, <<"sendrecv">>),
+    [
+        N
+     || {N, [M | _] = Section} <- lists:enumerate(Media),
+        live_audio(M),
+        sdp_direction(Section, SessDir) =:= <<"inactive">>
+    ].
+
+live_audio(<<"m=", Rest/binary>>) ->
+    case words(Rest) of
+        [<<"audio">>, Port | _] -> port(Port) =/= 0;
+        _ -> false
+    end.
+
+%% The SDP with its m-lines Ns (numbered from 1) given direction Dir
+%% (set_direction/2), the others and the session lines as they were;
+%% CRLF line ends.
+-spec set_directions(iodata(), [pos_integer()], binary()) -> binary().
+set_directions(Sdp, Ns, Dir) ->
+    {Sess, Media} = sections(Sdp),
+    join(Sess, [
+        case lists:member(N, Ns) of
+            true -> set_direction(Section, Dir);
+            false -> Section
+        end
+     || {N, Section} <- lists:enumerate(Media)
+    ]).
 
 %% the line end an SDP uses: CRLF, or LF when it has no CRLF
 eol(Sdp) ->
