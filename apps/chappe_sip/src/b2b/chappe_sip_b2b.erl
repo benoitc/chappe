@@ -60,7 +60,7 @@
 -export([timer_c/1, remote_tag/1, remote_sdp/1, local_sdp/1]).
 -export([destroy_quietly/2]).
 -export([offers/4, offers/5, dest_bopts/2]).
--export([parties/1]).
+-export([parties/1, codecs/1]).
 
 -export_type([b2b/0, legs/0, target/0, dest/0, branch_opts/0, winner/0]).
 
@@ -1054,8 +1054,12 @@ set_media(B2b, Mode) when Mode =:= direct; Mode =:= anchor ->
 %% call_id := binary(), session := chappe_sip_media:session() | undefined,
 %% pending := boolean(), winner := winner() | undefined, call_ref :=
 %% binary() | undefined, related := binary() | undefined, parties :=
-%% #{a, b => binary() | undefined}}. parties names who is on each leg: A's
-%% From and B's To, as name-addrs with their tags. winner is the
+%% #{a, b => binary() | undefined}, codecs := #{a, b => [binary()]}}.
+%% parties names who is on each leg: A's From and B's To, as name-addrs
+%% with their tags. codecs names the audio codecs each leg agreed on
+%% (chappe_sip_sdp:codecs/2 of what the party last sent, cut to what the
+%% relay last sent it, chappe_sip_sdp:answered/2; after a move, the new
+%% party's), [] for a leg gone. winner is the
 %% destination leg B is now: the one that answered create_b2bua/4 or a
 %% replace_b/3 fork (undefined for legs made another way, or after
 %% replace_b/3 to a URI or a dialog).
@@ -1192,6 +1196,24 @@ local_sdp(Dlg) ->
     #{a := binary() | undefined, b := binary() | undefined}.
 parties(#{a := A, b := B}) ->
     #{a => remote_addr(A), b => remote_addr(B)}.
+
+%% The audio codecs each leg of the relay state S agreed on, for info/1:
+%% what the party last sent, cut to what the relay last sent it
+%% (chappe_sip_sdp:answered/2), whichever side offered, so a re-offer that
+%% lists every codec (a hold, a resume) does not count as used; what the
+%% party sent when the two share none; [] for a leg gone.
+-spec codecs(#{
+    a := chappe_sip_dialog:dialog(), b := chappe_sip_dialog:dialog(), _ => _
+}) ->
+    #{a := [binary()], b := [binary()]}.
+codecs(#{a := A, b := B}) ->
+    #{a => agreed(A), b => agreed(B)}.
+
+agreed(Leg) ->
+    Sent = remote_sdp(Leg),
+    chappe_sip_sdp:codecs(
+        chappe_sip_sdp:answered(Sent, local_sdp(Leg)), <<"audio">>
+    ).
 
 remote_addr(Dlg) ->
     try

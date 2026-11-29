@@ -21,6 +21,12 @@
 %% Each stream also sends rtpengine RTCP receiver reports (RFC 7866
 %% 8.1.1), SRTCP on the SRTP call; the case checks one went out on each.
 %%
+%% hd_call_recorded and l16_call_recorded record a wideband call: the
+%% client asks rtpengine for L16/16000 and PCMU (transcode), chappe's SRS
+%% takes L16 and its receivers decode 16 kHz audio. The G.722 call is
+%% converted by rtpengine (each 20 ms packet 320 samples); the L16 call's
+%% parties send known samples, which each stream must carry alone.
+%%
 %% Gated on RTPENGINE_HOST and RTPENGINE_MEDIA_IP (make interop sets them).
 -module(chappe_sip_siprec_live_SUITE).
 
@@ -29,6 +35,7 @@
 
 -export([all/0, init_per_suite/1, end_per_suite/1, end_per_testcase/2]).
 -export([both_parties_recorded/1, srtp_call_recorded/1]).
+-export([hd_call_recorded/1, l16_call_recorded/1]).
 
 -define(UA, chappe_sip_test_ua).
 -define(NODE, chappe_sip_siprec_live).
@@ -36,7 +43,13 @@
 -define(A_BYTE, 16#20).
 -define(B_BYTE, 16#10).
 
-all() -> [both_parties_recorded, srtp_call_recorded].
+all() ->
+    [
+        both_parties_recorded,
+        srtp_call_recorded,
+        hd_call_recorded,
+        l16_call_recorded
+    ].
 
 init_per_suite(Config) ->
     case {os:getenv("RTPENGINE_HOST"), os:getenv("RTPENGINE_MEDIA_IP")} of
@@ -223,6 +236,209 @@ record(Config, Mode) ->
     ok = chappe_sip_siprec:stop(Rec),
     {stopped, #{reason := stopped}} = event(Rec),
     ok = chappe_sip_b2b:hangup(B2b, #{}).
+
+%% An HD call on G.722: chappe's client offers L16/16000 and PCMU for
+%% each party, rtpengine accepts it and converts the party's G.722 to L16,
+%% and chappe's server decodes 16 kHz audio on both streams.
+hd_call_recorded(Config) ->
+    record_hd(Config, g722).
+
+%% An HD call on L16/16000: each stream carries its party's samples alone,
+%% decoded from network order.
+l16_call_recorded(Config) ->
+    record_hd(Config, l16).
+
+record_hd(Config, Codec) ->
+    MediaIp = ?config(media_ip, Config),
+    RtpeIp = ?config(rtpe_ip, Config),
+    Test = self(),
+    EP = ?UA:pick(),
+    CP = ?UA:pick(),
+    ok = chappe_sip:start(#{
+        contact => <<"sip:127.0.0.1:", (integer_to_binary(EP))/binary>>
+    }),
+    ok = chappe_sip:handle(
+        <<"INVITE">>,
+        fun(Req, Res) ->
+            case chappe_sip_req:uri(Req) of
+                <<"sip:srs@", _/binary>> ->
+                    {ok, #{streams := Streams, answer := Answer} = Srs} =
+                        chappe_sip_siprec_srs:serve(Req, Res, #{
+                            sink => Test,
+                            codecs => [l16, pcmu],
+                            ip => {0, 0, 0, 0},
+                            advertise => MediaIp,
+                            keys_over_tls => false,
+                            rtp_source => learn
+                        }),
+                    Test ! {srs_streams, Streams},
+                    Test ! {srs_offer, chappe_sip_req:body(Req)},
+                    Test ! {srs_answer, Answer},
+                    chappe_sip_siprec_srs:run(Srs);
+                _ ->
+                    Callee =
+                        <<"sip:callee@127.0.0.1:",
+                            (integer_to_binary(CP))/binary>>,
+                    {ok, Legs} = chappe_sip:create_b2bua(
+                        Req, Res, Callee, #{media => anchor}
+                    ),
+                    Test ! {legs, Legs},
+                    chappe_sip_b2b:relay(Legs)
+            end
+        end,
+        #{option_tags => [<<"siprec">>]}
+    ),
+    {MA, PA} = media_socket(),
+    {MB, PB} = media_socket(),
+    ?UA:peer(CP, fun(Sock) ->
+        {Inv, Src} = ?UA:recv_req(Sock, <<"INVITE">>),
+        Test ! {b_offer, ?UA:body(Inv)},
+        ?UA:send(
+            Sock,
+            Src,
+            ?UA:resp(
+                Inv,
+                200,
+                <<"OK">>,
+                ?UA:tag(),
+                [{<<"Contact">>, contact(Sock)}],
+                hd_sdp(MediaIp, PB, Codec)
+            )
+        ),
+        {_, _} = ?UA:recv_req(Sock, <<"ACK">>),
+        timer:sleep(infinity)
+    end),
+    ?UA:peer(0, fun(Sock) ->
+        Inv = ?UA:invite(Sock, EP, #{
+            call_id => ?UA:callid(),
+            from_tag => ?UA:tag(),
+            body => hd_sdp(MediaIp, PA, Codec)
+        }),
+        ?UA:send(Sock, EP, Inv),
+        R = ?UA:recv_status(Sock, 200),
+        ?UA:ack(?UA:dialog_from_2xx(Sock, Inv, R), EP),
+        Test ! {a_answer, ?UA:body(R)},
+        timer:sleep(infinity)
+    end),
+    #{b2b := B2b, call_ref := Ref} = got(legs),
+    AAnswer = got(a_answer),
+    BOffer = got(b_offer),
+    ct:log("A's answer:~n~s~nB's offer:~n~s", [AAnswer, BOffer]),
+    ToA = audio_port(AAnswer),
+    ToB = audio_port(BOffer),
+    {ok, Rec} = chappe_sip_siprec:start(
+        B2b, <<"sip:srs@127.0.0.1:", (integer_to_binary(EP))/binary>>, #{}
+    ),
+    {started, #{call_ref := Ref}} = event(Rec),
+    [#{pid := S1, label := <<"1">>}, #{pid := S2, label := <<"2">>}] = got(
+        srs_streams
+    ),
+    Offer = got(srs_offer),
+    Answer = got(srs_answer),
+    ct:log("SRS offer:~n~s~nSRS answer:~n~s", [Offer, Answer]),
+    %% the client offered L16/16000 for each party, the server took it
+    {_, OfferMedia} = chappe_sip_sdp:sections(sdp_part(Offer)),
+    ?assertEqual(2, length(OfferMedia)),
+    ?assert(lists:all(fun(M) -> has_l16(M) end, OfferMedia)),
+    {_, AnswerMedia} = chappe_sip_sdp:sections(Answer),
+    ?assert(lists:all(fun(M) -> has_l16(M) end, AnswerMedia)),
+    %% both parties talk at once, 1.5 s
+    lists:foreach(
+        fun(Seq) ->
+            ok = gen_udp:send(MA, RtpeIp, ToA, hd_rtp(Codec, 16#A, Seq, a)),
+            ok = gen_udp:send(MB, RtpeIp, ToB, hd_rtp(Codec, 16#B, Seq, b)),
+            timer:sleep(20)
+        end,
+        lists:seq(1, 75)
+    ),
+    timer:sleep(500),
+    {F1, Frames1} = frames(S1),
+    {F2, Frames2} = frames(S2),
+    Sizes = fun(Fs) -> lists:usort([byte_size(F) || F <- Fs]) end,
+    ct:log("stream 1: ~p, ~b frames of ~p bytes; stream 2: ~p, ~b of ~p", [
+        F1, length(Frames1), Sizes(Frames1), F2, length(Frames2), Sizes(Frames2)
+    ]),
+    %% each stream is told 16 kHz before its audio, and carries 20 ms
+    %% packets of 320 samples
+    ?assertEqual({format, #{rate => 16000, channels => 1}}, F1),
+    ?assertEqual({format, #{rate => 16000, channels => 1}}, F2),
+    ?assert(length(Frames1) > 30 andalso length(Frames2) > 30),
+    ?assertEqual([640], Sizes(Frames1)),
+    ?assertEqual([640], Sizes(Frames2)),
+    hd_levels(Codec, Frames1, Frames2),
+    ok = chappe_sip_siprec:stop(Rec),
+    {stopped, #{reason := stopped}} = event(Rec),
+    ok = chappe_sip_b2b:hangup(B2b, #{}).
+
+%% a party's SDP: G.722, or L16/16000, with PCMU second
+hd_sdp(Ip, Port, g722) ->
+    <<"v=0\r\no=- 1 1 IN IP4 ", Ip/binary, "\r\ns=-\r\nc=IN IP4 ", Ip/binary,
+        "\r\nt=0 0\r\nm=audio ", (integer_to_binary(Port))/binary,
+        " RTP/AVP 9 0\r\na=rtpmap:9 G722/8000\r\na=rtpmap:0 PCMU/8000\r\n"
+        "a=sendrecv\r\n">>;
+hd_sdp(Ip, Port, l16) ->
+    <<"v=0\r\no=- 1 1 IN IP4 ", Ip/binary, "\r\ns=-\r\nc=IN IP4 ", Ip/binary,
+        "\r\nt=0 0\r\nm=audio ", (integer_to_binary(Port))/binary,
+        " RTP/AVP 96 0\r\na=rtpmap:96 L16/16000\r\na=rtpmap:0 PCMU/8000\r\n"
+        "a=sendrecv\r\n">>.
+
+%% 20 ms of a party's audio: G.722 bytes (160, an 8000 clock), or 320
+%% samples of its own level in network order (a 16000 clock)
+hd_rtp(g722, Ssrc, Seq, _Party) ->
+    Payload = crypto:strong_rand_bytes(160),
+    <<2:2, 0:6, 0:1, 9:7, Seq:16, (Seq * 160):32, Ssrc:32, Payload/binary>>;
+hd_rtp(l16, Ssrc, Seq, Party) ->
+    Payload = binary:copy(<<(hd_level(Party)):16/big-signed>>, 320),
+    <<2:2, 0:6, 0:1, 96:7, Seq:16, (Seq * 320):32, Ssrc:32, Payload/binary>>.
+
+hd_level(a) -> 1000;
+hd_level(b) -> -2000.
+
+%% the samples each stream carried: its party's level alone (L16), or
+%% audio that is not silence (G.722 converted)
+hd_levels(l16, Frames1, Frames2) ->
+    ?assertEqual([hd_level(a)], samples(Frames1) -- [0]),
+    ?assertEqual([hd_level(b)], samples(Frames2) -- [0]);
+hd_levels(g722, Frames1, Frames2) ->
+    ?assertNotEqual([0], samples(Frames1)),
+    ?assertNotEqual([0], samples(Frames2)).
+
+samples(Frames) ->
+    lists:usort([V || F <- Frames, <<V:16/little-signed>> <= F]).
+
+%% what a stream sent the sink: the first message (its format), then the
+%% audio frames
+frames(Stream) ->
+    receive
+        {chappe_sip_siprec_rtp, Stream, {format, _} = F} ->
+            {F, audio_frames(Stream, [])};
+        {chappe_sip_siprec_rtp, Stream, {audio, _} = A} ->
+            {A, audio_frames(Stream, [])}
+    after 2000 -> {none, []}
+    end.
+
+audio_frames(Stream, Acc) ->
+    receive
+        {chappe_sip_siprec_rtp, Stream, {audio, Pcm}} ->
+            audio_frames(Stream, [Pcm | Acc])
+    after 0 -> lists:reverse(Acc)
+    end.
+
+has_l16(Section) ->
+    lists:any(
+        fun(L) -> binary:match(L, <<" L16/16000">>) =/= nomatch end,
+        [L || <<"a=rtpmap:", _/binary>> = L <- Section]
+    ).
+
+%% the SDP of the RS INVITE's multipart body
+sdp_part(Body) ->
+    case binary:match(Body, <<"v=0">>) of
+        {Pos, _} ->
+            Rest = binary:part(Body, Pos, byte_size(Body) - Pos),
+            hd(binary:split(Rest, <<"\r\n--">>));
+        nomatch ->
+            Body
+    end.
 
 %% ---- helpers ----
 

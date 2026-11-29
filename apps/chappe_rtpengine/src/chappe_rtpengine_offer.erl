@@ -156,11 +156,14 @@ inject_from_tag(unsubscribe) -> false;
 inject_from_tag(_Command) -> true.
 
 %% party => caller | callee | all sugar on auxiliary commands. The
-%% wire form differs by command: subscriptions select with the
-%% from-tags list; block/silence media need from-tag plus the
-%% directional flag (rtpengine ignores a bare from-tag there); play
-%% media targets with a plain from-tag. Media control commands with
-%% no target at all default to the whole call (all flag).
+%% wire form differs by command: a subscription selects one party with
+%% the from-tag string and several with the from-tags list (a one-item
+%% list is sent as the string: rtpengine 26.3 turns "--" into "=" in the
+%% items of the list, so a tag holding "--" is not found there);
+%% block/silence media need from-tag plus the directional flag
+%% (rtpengine ignores a bare from-tag there); play media targets with a
+%% plain from-tag. Media control commands with no target at all default
+%% to the whole call (all flag).
 -spec resolve_party(atom(), map(), tag(), tag()) ->
     {ok, map()} | {error, term()}.
 resolve_party(Command, Params, FromTag, ToTag) ->
@@ -180,6 +183,8 @@ resolve_party(Command, Params, FromTag, ToTag) ->
             {error, {bad_party, Other}}
     end.
 
+default_target(subscribe_request, #{from_tags := [Tag]} = Params) ->
+    (maps:remove(from_tags, Params))#{from_tag => Tag};
 default_target(Command, Params) ->
     case media_control(Command) andalso not targeted(Params) of
         true -> add_flag(all, Params);
@@ -189,7 +194,8 @@ default_target(Command, Params) ->
 tag_target(_Command, undefined, _Params) ->
     {error, no_from_tag};
 tag_target(subscribe_request, Tag, Params) ->
-    {ok, Params#{from_tags => [Tag]}};
+    %% the party names the one tapped, whatever list came with it
+    {ok, (maps:remove(from_tags, Params))#{from_tag => Tag}};
 tag_target(Command, Tag, Params) ->
     case media_control(Command) of
         true -> {ok, add_flag(directional, Params#{from_tag => Tag})};

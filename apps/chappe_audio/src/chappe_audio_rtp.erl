@@ -2,10 +2,22 @@
 %% SPDX-License-Identifier: Apache-2.0
 
 %% @doc One received RTP stream: a UDP socket that takes the stream's RTP
-%% (RFC 3550), decodes its G.711 (PCMU or PCMA, RFC 3551) to 16-bit linear
-%% PCM (chappe_audio_pcm) and hands it to its sink: a recording of the
-%% store, or a process. A SIPREC recording server (chappe_sip_siprec_srs)
-%% runs one per recorded stream; start one with chappe_audio:rtp_receiver/1.
+%% (RFC 3550), decodes its G.711 (PCMU or PCMA, RFC 3551) or its L16 (RFC
+%% 3551 4.5.11: 16-bit samples in network byte order) to 16-bit
+%% little-endian linear PCM (chappe_audio_pcm) and hands it to its sink: a
+%% recording of the store, or a process. A SIPREC recording server
+%% (chappe_sip_siprec_srs) runs one per recorded stream; start one with
+%% chappe_audio:rtp_receiver/1.
+%%
+%% Formats: rtpmap => #{PT => pcmu | pcma | {l16, Rate}} names the payload
+%% types the stream decodes and their codec, as the SDP's a=rtpmap lines
+%% give them (L16 mono, at Rate); rtpmap/2 changes it while the stream
+%% runs. Without it the stream takes PCMU (0) and PCMA (8). A process sink
+%% of a stream started with an rtpmap gets {Tag, Stream, {format, #{rate
+%% := Rate, channels := 1}}} before its first audio, and again before the
+%% audio of another rate; a store sink was opened with its format, so its
+%% rtpmap holds one rate, kept by rtpmap/2. An L16 payload of an odd
+%% number of bytes holds no whole sample and is dropped.
 %%
 %% One process per stream, under chappe_audio_rtp_sup, owned by the
 %% process that started it: it stops when the owner exits or on stop/1,
@@ -65,7 +77,7 @@
 -behaviour(gen_server).
 
 -export([start/1, start_link/1, stop/1, port/1, rtcp_port/1, stats/1]).
--export([rekey/2, rekey/3, remote/2]).
+-export([rekey/2, rekey/3, remote/2, rtpmap/2]).
 -export([
     init/1,
     handle_call/3,
@@ -78,6 +90,10 @@
 -include_lib("kernel/include/logger.hrl").
 
 -type addr() :: {inet:ip_address(), inet:port_number()}.
+-type codec() :: pcmu | pcma | {l16, pos_integer()}.
+-type rtpmap() :: #{0..127 => codec()}.
+
+-export_type([rtpmap/0]).
 
 -record(state, {
     sock :: gen_udp:socket(),
@@ -87,6 +103,11 @@
     tag :: atom(),
     max_queue :: pos_integer(),
     label :: binary(),
+    %% the payload types decoded; whether a process sink is told the
+    %% format, and the rate it was told last
+    rtpmap :: rtpmap(),
+    report = false :: boolean(),
+    rate :: pos_integer() | undefined,
     %% the client's address as its SDP gave it, the source latched, and
     %% the one latched before the sender moved (remote/2), not taken again
     %% until the monotonic time (ms) it holds
@@ -115,6 +136,8 @@
 -type state() :: #state{}.
 
 -define(ACTIVE, 50).
+%% the static G.711 payload types (RFC 3551 6), taken without an rtpmap
+-define(G711, #{0 => pcmu, 8 => pcma}).
 %% tries at an even port and the one above it, with no range
 -define(PAIR_TRIES, 32).
 
@@ -124,13 +147,16 @@
 %% undefined, srtp => chappe_audio_srtp:ctx() | undefined, ports =>
 %% {Min, Max} | undefined, tag => atom(), rtcp => none | mux | port,
 %% rtcp_remote => {inet:ip_address(), inet:port_number()} | undefined,
-%% cname => binary(), srtcp_out => chappe_audio_srtp:ctx() | undefined}.
+%% cname => binary(), srtcp_out => chappe_audio_srtp:ctx() | undefined,
+%% rtpmap => rtpmap()}.
 %%
 %% ports: the socket binds a free port of the range, trying each once from
 %% a random offset and skipping those in use; with rtcp => port an even
 %% port whose next one is free too; none free is {error, no_port}.
 %% undefined (the default) binds any port. A bad rtcp is {error,
-%% {bad_option, rtcp}}.
+%% {bad_option, rtcp}}, a bad rtpmap (an empty map, a payload type past
+%% 127, another codec, two rates for a store sink) {error, {bad_option,
+%% rtpmap}}.
 -spec start(map()) -> {ok, pid()} | {error, term()}.
 start(Args) ->
     supervisor:start_child(chappe_audio_rtp_sup, [Args]).
@@ -187,6 +213,15 @@ rekey(Pid, Ctx) ->
 rekey(Pid, Ctx, Out) ->
     gen_server:call(Pid, {rekey, Ctx, Out}).
 
+%% The payload types the stream decodes from now on (a re-offer that
+%% renumbers them, or changes the codec): a process sink is told the
+%% format before the audio of another rate. A bad map, or one that changes
+%% a store recording's rate, is {error, {bad_option, rtpmap}} and changes
+%% nothing.
+-spec rtpmap(pid(), rtpmap()) -> ok | {error, {bad_option, rtpmap}}.
+rtpmap(Pid, Map) ->
+    gen_server:call(Pid, {rtpmap, Map}).
+
 %% The sender moved (a new address or port in its SDP): the stream learns
 %% its source again as at its start, the first one at the new address on
 %% any port (a NAT may change it; undefined: the first source), and drops
@@ -198,41 +233,90 @@ remote(Pid, Remote) ->
     gen_server:call(Pid, {remote, Remote}).
 
 -spec init(map()) -> {ok, state()} | {stop, term()} | {error, no_port}.
-init(#{owner := Owner, ip := Ip, label := Label, sink := Sink0} = Args) ->
+init(#{owner := _, ip := Ip, label := _, sink := _} = Args) ->
     Mode = maps:get(rtcp, Args, none),
+    Map = maps:get(rtpmap, Args, ?G711),
     case
-        is_mode(Mode) andalso open(Ip, maps:get(ports, Args, undefined), Mode)
+        {is_mode(Mode), is_rtpmap(Map) andalso fits(Map, maps:get(sink, Args))}
     of
-        false ->
+        {false, _} ->
             {stop, {bad_option, rtcp}};
-        {ok, Sock, RtcpSock} ->
-            {ok, Port} = inet:port(Sock),
-            case open_sink(Sink0) of
-                {ok, Sink} ->
-                    S = #state{
-                        sock = Sock,
-                        port = Port,
-                        owner_mon = erlang:monitor(process, Owner),
-                        sink = Sink,
-                        tag = maps:get(tag, Args, ?MODULE),
-                        max_queue = maps:get(max_queue, Args, 500),
-                        label = Label,
-                        remote = maps:get(remote, Args, undefined),
-                        srtp = maps:get(srtp, Args, undefined),
-                        rtcp = session(Mode, Args),
-                        rtcp_sock = RtcpSock,
-                        srtcp_out = maps:get(srtcp_out, Args, undefined)
-                    },
-                    {ok, schedule(S)};
-                {error, Why} ->
-                    close(Sock, RtcpSock),
-                    {stop, Why}
-            end;
-        {error, no_port} ->
-            {error, no_port};
-        {error, Why} ->
-            {stop, Why}
+        {true, false} ->
+            {stop, {bad_option, rtpmap}};
+        {true, true} ->
+            opened(
+                open(Ip, maps:get(ports, Args, undefined), Mode),
+                Mode,
+                Map,
+                Args
+            )
     end.
+
+opened({ok, Sock, RtcpSock}, Mode, Map, Args) ->
+    #{owner := Owner, label := Label, sink := Sink0} = Args,
+    {ok, Port} = inet:port(Sock),
+    case open_sink(Sink0) of
+        {ok, Sink} ->
+            S = #state{
+                sock = Sock,
+                port = Port,
+                owner_mon = erlang:monitor(process, Owner),
+                sink = Sink,
+                tag = maps:get(tag, Args, ?MODULE),
+                max_queue = maps:get(max_queue, Args, 500),
+                label = Label,
+                rtpmap = Map,
+                report = maps:is_key(rtpmap, Args),
+                remote = maps:get(remote, Args, undefined),
+                srtp = maps:get(srtp, Args, undefined),
+                rtcp = session(Mode, Args),
+                rtcp_sock = RtcpSock,
+                srtcp_out = maps:get(srtcp_out, Args, undefined)
+            },
+            {ok, schedule(S)};
+        {error, Why} ->
+            close(Sock, RtcpSock),
+            {stop, Why}
+    end;
+opened({error, no_port}, _Mode, _Map, _Args) ->
+    {error, no_port};
+opened({error, Why}, _Mode, _Map, _Args) ->
+    {stop, Why}.
+
+%% a map of payload types (0 to 127) to the codecs the stream decodes
+is_rtpmap(Map) when is_map(Map), map_size(Map) > 0 ->
+    lists:all(
+        fun({Pt, Codec}) ->
+            is_integer(Pt) andalso Pt >= 0 andalso Pt =< 127 andalso
+                is_codec(Codec)
+        end,
+        maps:to_list(Map)
+    );
+is_rtpmap(_) ->
+    false.
+
+%% a store recording is of one rate, its header's: its map has one
+fits(Map, {store, _, _}) -> one_rate(rates(Map));
+fits(_Map, {pid, _}) -> true.
+
+rates(Map) -> lists:usort([rate(C) || C <- maps:values(Map)]).
+
+one_rate([_]) -> true;
+one_rate(_Rates) -> false.
+
+rate({l16, Rate}) -> Rate;
+rate(_G711) -> 8000.
+
+%% a new map keeps a store recording's rate
+rates(Map, #state{sink = {store, _, _}, rtpmap = Old}) ->
+    rates(Map) =:= rates(Old);
+rates(_Map, #state{}) ->
+    true.
+
+is_codec(pcmu) -> true;
+is_codec(pcma) -> true;
+is_codec({l16, Rate}) -> is_integer(Rate) andalso Rate > 0;
+is_codec(_) -> false.
 
 is_mode(none) -> true;
 is_mode(mux) -> true;
@@ -366,12 +450,24 @@ handle_call({rekey, Ctx, Out}, _From, #state{srtp = Old} = S) ->
         srtp = chappe_audio_srtp:rekey(Old, Ctx),
         srtcp_out = rekey_out(S#state.srtcp_out, Out)
     }};
+handle_call({rtpmap, Map}, _From, #state{sink = Sink} = S) ->
+    case is_rtpmap(Map) andalso fits(Map, Sink) andalso rates(Map, S) of
+        %% a sink told no format yet is told it before the next audio
+        true ->
+            {reply, ok, S#state{rtpmap = Map, report = true, rate = told(S)}};
+        false ->
+            {reply, {error, {bad_option, rtpmap}}, S}
+    end;
 handle_call({remote, Remote}, _From, S) ->
     {reply, ok, S#state{
         remote = Remote, latched = undefined, moved_from = moved_from(S)
     }};
 handle_call(stop, _From, S) ->
     {stop, normal, close_sink(S), S#state{sink = {pid, self()}}}.
+
+%% the rate a process sink was told: none while the stream reported nothing
+told(#state{report = true, rate = Rate}) -> Rate;
+told(#state{report = false}) -> undefined.
 
 rekey_out(undefined, Out) -> Out;
 rekey_out(Old, Out) -> chappe_audio_srtp:rekey(Old, Out).
@@ -504,11 +600,25 @@ rtcp_port_in(Packet, From, #state{srtp = Ctx} = S) ->
 rtcp_in(Packet, From, #state{rtcp = R} = S) ->
     S#state{rtcp = chappe_audio_rtp_rtcp:input(R, Packet, From)}.
 
-%% an RTP packet: in its source's statistics with RTCP on, then decoded
+%% an RTP packet: in its source's statistics with RTCP on, at its codec's
+%% clock, then decoded
 rtp(Rtp, #state{rtcp = undefined} = S) ->
     packet(Rtp, S);
 rtp(Rtp, #state{rtcp = R} = S) ->
-    packet(Rtp, S#state{rtcp = chappe_audio_rtp_rtcp:rtp(R, Rtp)}).
+    Rtcp = chappe_audio_rtp_rtcp:rtp(
+        R, Rtp, erlang:monotonic_time(microsecond), clock(Rtp, S)
+    ),
+    packet(Rtp, S#state{rtcp = Rtcp}).
+
+%% the RTP clock of a packet's payload type (RFC 3551 4.5.11: L16's is
+%% its sampling rate), G.711's 8000 for one the stream does not decode
+clock(<<_:9, PT:7, _/binary>>, #state{rtpmap = Map}) ->
+    case Map of
+        #{PT := {l16, Rate}} -> Rate;
+        #{} -> 8000
+    end;
+clock(_Rtp, _S) ->
+    8000.
 
 %% RFC 3711 3.3 step 5: a replayed or forged packet is discarded and the
 %% event SHOULD be logged; once per window, so a flood costs one line
@@ -609,27 +719,50 @@ rtcp_out_sock(#state{rtcp_sock = Sock}) -> Sock.
 
 %% ---- RTP ----
 
-%% RTP v2 (RFC 3550 5.1) with PCMU (0) or PCMA (8): the payload past the
-%% CSRCs and any header extension, padding removed
+%% RTP v2 (RFC 3550 5.1) of a payload type of the rtpmap: the payload past
+%% the CSRCs and any header extension, padding removed, decoded
 packet(
     <<2:2, P:1, X:1, CC:4, _M:1, PT:7, _Seq:16, _Ts:32, _Ssrc:32, Rest/binary>>,
-    S
+    #state{rtpmap = Map} = S
 ) when
-    PT =:= 0; PT =:= 8
+    is_map_key(PT, Map)
 ->
     case payload(P, X, CC, Rest) of
         {ok, Payload} ->
-            sink(chappe_audio_pcm:decode(law(PT), Payload), S#state{
-                packets = S#state.packets + 1
-            });
+            case decode(map_get(PT, Map), Payload) of
+                {ok, Rate, Pcm} ->
+                    sink(
+                        Pcm,
+                        format(Rate, S#state{packets = S#state.packets + 1})
+                    );
+                error ->
+                    S
+            end;
         error ->
             S
     end;
 packet(_Other, S) ->
     S.
 
-law(0) -> ulaw;
-law(8) -> alaw.
+%% a payload to 16-bit little-endian PCM, with its rate
+decode(pcmu, Payload) ->
+    {ok, 8000, chappe_audio_pcm:decode(ulaw, Payload)};
+decode(pcma, Payload) ->
+    {ok, 8000, chappe_audio_pcm:decode(alaw, Payload)};
+decode({l16, Rate}, Payload) when byte_size(Payload) rem 2 =:= 0 ->
+    {ok, Rate, <<<<V:16/little-signed>> || <<V:16/big-signed>> <= Payload>>};
+decode({l16, _Rate}, _Payload) ->
+    error.
+
+%% a process sink hears the format before the first audio of a rate,
+%% whatever its queue holds
+format(Rate, #state{rate = Rate} = S) ->
+    S;
+format(Rate, #state{report = true, sink = {pid, Pid}, tag = Tag} = S) ->
+    Pid ! {Tag, self(), {format, #{rate => Rate, channels => 1}}},
+    S#state{rate = Rate};
+format(Rate, S) ->
+    S#state{rate = Rate}.
 
 payload(P, X, CC, Bin) ->
     Skip = CC * 4,

@@ -84,9 +84,14 @@ reply(#{<<"command">> := <<"offer">>, <<"sdp">> := Sdp} = Cmd) ->
 reply(#{<<"command">> := <<"answer">>, <<"sdp">> := Sdp} = Cmd) ->
     ok(via(Sdp, Cmd), <<"answer">>, maps:get(<<"to-tag">>, Cmd, <<>>));
 reply(#{<<"command">> := <<"subscribe request">>} = Cmd) ->
-    %% one sendonly PCMU m-line per tapped party, at a port of its own,
-    %% marked with the party's tag
-    Tags = maps:get(<<"from-tags">>, Cmd, [<<"all">>]),
+    %% one sendonly PCMU m-line per tapped party (its from-tag, or each of
+    %% its from-tags), at a port of its own, marked with the party's tag
+    Tags =
+        case Cmd of
+            #{<<"from-tags">> := Ts} -> Ts;
+            #{<<"from-tag">> := T} -> [T];
+            #{} -> [<<"all">>]
+        end,
     N = erlang:unique_integer([positive]),
     Media = [
         [

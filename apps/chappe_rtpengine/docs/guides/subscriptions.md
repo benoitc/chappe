@@ -19,7 +19,7 @@ OfferedSDP = chappe_rtpengine_ng:sdp(Sub),
 {ok, _} = chappe_rtpengine_cmd:unsubscribe(Sess, #{to_tag => SubTag}).
 ```
 
-Pass `party => caller | callee` (or `from_tags => [Tag]`) instead of `flags => [all]` to tap a single participant.
+Pass `party => caller | callee` (or `from_tags => [Tag]`) instead of `flags => [all]` to tap a single participant. The session sends one party as rtpengine's `from-tag` string and several as the `from-tags` list: rtpengine 26.3 changes `--` to `=` in the items of that list, so a tag holding `--` is not found there.
 
 Pass `holder => pid()` to make the subscription that process's: the session monitors it and unsubscribes when it exits, however it exits, so a consumer that crashes leaves no fork running. `unsubscribe/2` of the to-tag still releases it early:
 

@@ -23,6 +23,9 @@ What chappe_mix does today, and what is planned.
   byte for byte (a seeded digest pins it). Compared with a FreeSWITCH
   16 kHz room on speech clips in [QUALITY.md](https://github.com/benoitc/chappe/blob/main/apps/chappe_mix/test/audit/QUALITY.md).
   [Conference guide](guides/conference.md#run-a-16-khz-hd-room)
+- SIPREC of a 16 kHz room: the recording's leg takes the room's L16 at
+  16 kHz to a recording server that takes L16 (chappe_sip's SIPREC
+  guide).
 - Gain control on what each leg hears: a room that does not clip is
   mixed byte for byte as before; when a listener's frame would clip, its
   gain drops at once to fit the frame's peak, then comes back by 0.2 dB a
@@ -96,7 +99,6 @@ What chappe_mix does today, and what is planned.
 
 - A room whose rate changes while it runs, and 48 kHz rooms (decision
   [0017](https://github.com/benoitc/chappe/blob/main/docs/decisions/0017-chappe-mix-16khz-l16.md)).
-- SIPREC of a 16 kHz room.
 - The SDES (CNAME, NAME) of the sources behind a cascaded mixer's CSRCs.
 - A prefill that shrinks back after a burst without costing underruns.
   `prefill_shrink` (off by default) takes a grown prefill back after 10 s

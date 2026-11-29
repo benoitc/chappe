@@ -24,7 +24,7 @@
 %% the others read the clock.
 -module(chappe_audio_rtp_rtcp).
 
--export([new/3, mode/1, rtp/2, rtp/3, input/3, input/4, interval/1]).
+-export([new/3, mode/1, rtp/2, rtp/3, rtp/4, input/3, input/4, interval/1]).
 -export([report/2, report/3, sent/2]).
 -export([has_sent/1, dest/3, stats/1]).
 
@@ -78,22 +78,28 @@ rtp(S, Packet) ->
 
 -spec rtp(session(), binary(), integer()) -> session().
 rtp(S, Packet, Now) ->
+    rtp(S, Packet, Now, 8000).
+
+%% rtp/3 for a payload on a clock of Rate Hz (L16/16000: 16000), so the
+%% jitter is in its timestamp units (RFC 3550 6.4.1).
+-spec rtp(session(), binary(), integer(), pos_integer()) -> session().
+rtp(S, Packet, Now, Rate) ->
     %% RFC 5761 4: SR to XR and the feedback types are RTCP, never RTP
     case chappe_audio_rtcp:is_rtcp(Packet) of
         true -> S;
-        false -> rtp_stats(S, Packet, Now)
+        false -> rtp_stats(S, Packet, Now, Rate)
     end.
 
 rtp_stats(
-    S, <<2:2, _:6, _M:1, _PT:7, Seq:16, Ts:32, Ssrc:32, _/binary>>, Now
+    S, <<2:2, _:6, _M:1, _PT:7, Seq:16, Ts:32, Ssrc:32, _/binary>>, Now, Rate
 ) ->
-    Arrival = Now * 8 div 1000,
+    Arrival = Now * Rate div 1000000,
     with_source(
         Ssrc,
         fun(Src) -> chappe_audio_rtcp:src_rtp(Src, Seq, Ts, Arrival) end,
         collision(Ssrc, resume(Ssrc, Seq, expire(Ssrc, Now, S)))
     );
-rtp_stats(S, _Packet, _Now) ->
+rtp_stats(S, _Packet, _Now, _Rate) ->
     S.
 
 %% A compound packet of the source, plain, from From: SR, SDES CNAME and

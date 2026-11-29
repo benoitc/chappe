@@ -218,8 +218,8 @@ publish_anchor(_Config) ->
     ),
     %% the tap follows the publish with no answer in between
     ?assertEqual(
-        [<<"ft-1">>],
-        tag_of(<<"subscribe request">>, <<"from-tags">>, Cmds)
+        <<"ft-1">>,
+        tag_of(<<"subscribe request">>, <<"from-tag">>, Cmds)
     ).
 
 play_and_dtmf(_Config) ->
@@ -287,10 +287,10 @@ subscribe_tap(_Config) ->
     ),
     ?assertEqual(ok, chappe_sip_media:unsubscribe(S, #{to_tag => <<"sub-1">>})),
     Cmds = drain_cmds(),
-    %% caller tap: the stored from-tag goes out as from-tags
+    %% caller tap: the stored from-tag goes out as the from-tag string
     ?assertEqual(
-        [<<"ft-1">>],
-        tag_of(<<"subscribe request">>, <<"from-tags">>, Cmds)
+        <<"ft-1">>,
+        tag_of(<<"subscribe request">>, <<"from-tag">>, Cmds)
     ),
     ?assertEqual(
         <<"sub-1">>,

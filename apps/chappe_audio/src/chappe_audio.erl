@@ -117,7 +117,10 @@
 %% CNAME of its reports (default random, RFC 7022); srtcp_out, a
 %% chappe_audio_srtp context of the receiver's own key (its answer's
 %% a=crypto) that protects its reports on an SRTP stream, which sends
-%% none without it.
+%% none without it; rtpmap, the payload types it decodes, #{PT => pcmu |
+%% pcma | {l16, Rate}} (default PCMU on 0 and PCMA on 8; with one, a
+%% process sink gets {Tag, Receiver, {format, #{rate, channels}}} before
+%% its audio).
 -type rtp_opts() :: #{
     owner := pid(),
     ip := inet:ip_address(),
@@ -131,7 +134,8 @@
     rtcp => none | mux | port,
     rtcp_remote => {inet:ip_address(), inet:port_number()} | undefined,
     cname => binary(),
-    srtcp_out => chappe_audio_srtp:ctx() | undefined
+    srtcp_out => chappe_audio_srtp:ctx() | undefined,
+    rtpmap => chappe_audio_rtp:rtpmap()
 }.
 
 -spec listen(listen_opts()) -> {ok, listener()} | {error, term()}.

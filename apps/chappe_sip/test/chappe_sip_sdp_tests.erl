@@ -323,3 +323,31 @@ codecs_live_rtp_only_test() ->
     ]),
     ?assertEqual([<<"PCMA">>], chappe_sip_sdp:codecs(Sdp, <<"audio">>)),
     ?assertEqual([], chappe_sip_sdp:codecs(<<>>, <<"audio">>)).
+
+%% A section's formats with their codec, in its order: the a=rtpmap's, a
+%% static payload type's at 8000, none for a dynamic type without one.
+formats_test() ->
+    ?assertEqual(
+        [
+            {<<"9">>, {<<"g722">>, 8000, 1}},
+            {<<"96">>, {<<"l16">>, 16000, 1}},
+            {<<"0">>, {<<"pcmu">>, 8000, 1}},
+            {<<"111">>, {<<"opus">>, 48000, 2}}
+        ],
+        chappe_sip_sdp:formats([
+            <<"m=audio 4000 RTP/AVP 9 96 0 111 97">>,
+            <<"a=rtpmap:96 L16/16000">>,
+            <<"a=rtpmap:111 opus/48000/2">>
+        ])
+    ),
+    ?assertEqual([], chappe_sip_sdp:formats([])).
+
+split_codec_test() ->
+    ?assertEqual({<<"pcmu">>, 8000, 1}, chappe_sip_sdp:split_codec(<<"PCMU">>)),
+    ?assertEqual(
+        {<<"l16">>, 16000, 1}, chappe_sip_sdp:split_codec(<<" L16/16000/1">>)
+    ),
+    ?assertEqual(
+        {<<"opus">>, 48000, 2}, chappe_sip_sdp:split_codec(<<"opus/48000/2">>)
+    ),
+    ?assertEqual({<<"x">>, 0, 1}, chappe_sip_sdp:split_codec(<<"x/y">>)).

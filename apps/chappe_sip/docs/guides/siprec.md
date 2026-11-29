@@ -52,6 +52,35 @@ A recorder built on RFC 7866 alone may only know the media type
 {ok, Rec} = chappe_sip_siprec:start(B2b, Srs, #{legacy_content_type => true}).
 ```
 
+## Record in HD
+
+You need nothing to turn it on. For each party, the recording looks at the
+first codec its leg agreed on (`codecs` in `chappe_sip_b2b:info/1`: what
+the party last sent, cut to what it was sent, so a hold that re-offers
+every codec changes nothing), telephone-event and comfort noise aside:
+
+- **A wideband party** (G.722, or a clock of 16000 or more: Opus,
+  L16/16000) is offered to the recording server as L16 at 16 kHz and
+  PCMU. A server that takes L16 records it at 16 kHz; one that takes
+  G.711 alone answers PCMU and records it at 8 kHz, as before.
+- **Any other party** is offered PCMU alone, so a PCMU call is never
+  stored as 16 kHz audio of an 8 kHz call.
+- **A party change decides again** for the new party: a caller moved into
+  a 16 kHz room has the room side offered as L16 from then on.
+
+rtpengine converts each party's codec to what the server answered, so the
+taps need an rtpengine with L16 (tested with 26.3.1.4). One without it
+(11.5) skips L16 in the tap's transcode list and offers PCMU, so the
+party is recorded at 8 kHz as before. Give your own
+`codec` to choose the tap's codecs yourself; it always wins:
+
+```erlang
+%% 8 kHz for every party, whatever its codec
+{ok, Rec} = chappe_sip_siprec:start(B2b, Srs, #{
+    codec => #{transcode => [<<"PCMU">>]}
+}).
+```
+
 ## Pause, resume, stop
 
 ```erlang
@@ -105,6 +134,13 @@ creates it, and that leg does not keep the room up. When the last party
 leaves (or the room's owner exits) the room ends, and the recording ends
 with it: a BYE to the SRS and `stopped` with reason `room_ended`.
 
+The leg offers the room's own format: G.711 for an 8 kHz room, L16/16000
+for a 16 kHz room (`rate => 16000`). chappe's own recording server takes
+L16 and stores the mix at 16 kHz. A server that takes G.711 alone has no
+stream it can take and refuses the session (chappe's: 488 and
+`{error, no_streams}`), so the owner gets `stopped` with
+`{rejected, 488}`. The room and its parties go on.
+
 ## Be the recording server
 
 On a route that takes `siprec`, `chappe_sip_siprec_srs:serve/3` answers
@@ -127,7 +163,47 @@ app, which must run on this node (a stream it cannot open is refused with
 port 0); find the recordings with `chappe_audio_store:find(CallRef)`. Any
 module with its `open/2`, `write/2` and `close/2` works. To take
 the audio yourself, give `sink => Pid` instead: the process gets
-`{chappe_sip_siprec_rtp, Stream, {audio, Pcm}}`, 16-bit PCM at 8 kHz.
+`{chappe_sip_siprec_rtp, Stream, {audio, Pcm}}`, 16-bit little-endian PCM.
+
+### Choose the codecs
+
+`codecs` lists what the server takes, in order of preference: `l16`,
+`pcmu`, `pcma`. Each stream is answered with the first of them that it
+offers: L16 alone (mono, at the rate of its `a=rtpmap`, 16 kHz for an HD
+call), or G.711 with each law of `codecs` it offers. The recording is at
+the stream's rate.
+
+| Sink | Default `codecs` | What you get |
+|---|---|---|
+| `store => _` | `[l16, pcmu, pcma]` | 16 kHz files for an HD call, 8 kHz for a G.711 one |
+| `sink => Pid` | `[pcmu, pcma]` | 8 kHz G.711, as before, unless you ask for `l16` |
+
+Keep a store at 8 kHz for every call:
+
+```erlang
+{ok, Srs} = chappe_sip_siprec_srs:serve(Req, Res, #{
+    store => default,
+    codecs => [pcmu, pcma]
+}),
+chappe_sip_siprec_srs:run(Srs).
+```
+
+A process that takes L16 hears each stream's format before its audio,
+G.711 streams and streams that start over included:
+
+```erlang
+{ok, Srs} = chappe_sip_siprec_srs:serve(Req, Res, #{
+    sink => self(),
+    codecs => [l16, pcmu, pcma]
+}),
+receive
+    {chappe_sip_siprec_rtp, Stream, {format, #{rate := Rate, channels := 1}}} ->
+        Rate
+end.
+```
+
+A codec it does not know (`g722`, an empty list) is `{error, badarg}`, and
+the INVITE gets 500.
 
 The server's RTP receivers run under the chappe_audio application, an
 optional dependency of chappe_sip: without it running on the node, every
@@ -171,9 +247,19 @@ changes, and what the server does:
   was.
 - **The sender moves** (another address or port). The receiver learns the
   new source as at the start, and drops packets from the old one for 1 s.
+  With `rtp_source => learn` too: a party change re-taps the party in
+  rtpengine, which then sends from another port.
+- **Another codec at the same rate** (G.711 laws, L16 on another payload
+  type). The stream keeps its receiver and its recording, and the answer
+  follows the offer's formats in its order.
+- **A codec of another rate** (L16/16000 to PCMU). The stream closes its
+  recording and opens a new one on a new receiver. With `notify => Pid`,
+  that process gets
+  `{chappe_sip_siprec_srs, Dialog, {restarted, #{label, pid, format}}}`;
+  a sink alone is not told.
+- **No codec of `codecs` left.** The stream stops (port 0).
 - **RTP to SRTP, or back** (RTP/AVP to RTP/SAVP). The stream starts over as
-  a new one. A stream left without PCMU or PCMA stops (port 0); otherwise
-  the answer follows the offer's G.711 formats in its order.
+  a new one, with a new recording.
 - **SRTP in a re-offer.** Keys are taken only when the request that carries
   them came over TLS or WSS, judged per request, not on the INVITE's
   transport; otherwise the stream stops (port 0), even when the key is
@@ -235,7 +321,8 @@ server loses.
   server key, and the reports follow it.
 - A re-INVITE that adds or drops `a=rtcp-mux`, or moves `a=rtcp`, on a
   stream restarts that stream's receiver on a new port, as a change of
-  profile does; its recording starts again.
+  profile does; its recording starts again, and a `notify` process gets
+  `restarted`.
 
 Read what a stream heard from its source:
 
@@ -359,8 +446,13 @@ called from any node with the call's `b2b` handle (from
 - RFC 7866 6.1.2 asks the SRC to tell the parties they are recorded.
   chappe sends no `a=record`: play a prompt (chappe_mrf, rtpengine play) or
   rely on an agreement.
-- Each tap is transcoded to PCMU by rtpengine unless `codec` says
-  otherwise, which needs an rtpengine built with transcoding.
+- Each tap is transcoded by rtpengine (to PCMU, or L16 and PCMU for a
+  wideband party) unless `codec` says otherwise, which needs an rtpengine
+  built with transcoding, and with L16 for HD (26.3.1.4 has it; 11.5, the
+  Ubuntu 24.04 package, has none).
+- A one-party tap names its party with rtpengine's `from-tag` string, not a
+  one-item `from-tags` list: rtpengine 26.3 changes `--` to `=` in the
+  items of that list, so a tag holding `--` is not found there.
 
 ## Where it lives
 
@@ -372,9 +464,15 @@ called from any node with the call's `b2b` handle (from
   RTCP reports), `chappe_audio_srtp` (SRTP decryption, in chappe_audio),
   `chappe_sip_sdes` (`a=crypto` lines), `chappe_sip_multipart`.
 - Tests: `chappe_sip_siprec_SUITE` (the RTCP cases are `server_rtcp_mux`,
-  `server_rtcp_port` and `server_srtcp_report`), `chappe_sip_siprec_meta_tests`,
-  `chappe_audio_srtp_tests`, `chappe_audio_rtp_SUITE`, `chappe_sip_sdes_tests`,
-  `chappe_sip_siprec_live_SUITE` (`make interop`).
+  `server_rtcp_port` and `server_srtcp_report`; HD: `server_takes_l16`,
+  `server_codecs`, `server_sink_gets_format`, `server_reoffer_changes_rate`,
+  `hd_party_offered_l16`, `retap_after_move_offers_l16`,
+  `room_16khz_recorded`), `chappe_sip_siprec_meta_tests`,
+  `chappe_sip_siprec_tap_tests`, `chappe_audio_srtp_tests`,
+  `chappe_audio_rtp_SUITE`, `chappe_audio_rtp_tests` (L16),
+  `chappe_sip_sdes_tests`, `chappe_sip_siprec_live_SUITE` (`make interop`;
+  HD: `hd_call_recorded`, `l16_call_recorded`).
 - Specs: RFC 7866 (updated by RFC 9806), RFC 7865, RFC 6341, RFC 3711,
-  RFC 4568, RFC 3550, RFC 5761, RFC 3605, RFC 7022. Why chappe decrypts SRTP itself here:
+  RFC 4568, RFC 3550, RFC 5761, RFC 3605, RFC 7022, RFC 3551 (L16). Why a
+  16 kHz room is recorded as L16: [decision 0017](https://github.com/benoitc/chappe/blob/main/docs/decisions/0017-chappe-mix-16khz-l16.md). Why chappe decrypts SRTP itself here:
   [decision 0009](https://github.com/benoitc/chappe/blob/main/docs/decisions/0009-srtp-in-erlang.md).

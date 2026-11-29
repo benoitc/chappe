@@ -46,8 +46,10 @@
 %% {room, Room} records a chappe_mix room of this node (a native
 %% conference, chappe_sip_media:conference/3) as one participant: a
 %% sendonly leg of the room hears the whole mix and sends it to the SRS as
-%% one stream. The room must be up ({error, no_room} in stopped
-%% otherwise). Its leg does not keep the room up: when the last party
+%% one stream, in the room's format (G.711 for an 8 kHz room, L16/16000
+%% for a 16 kHz one: an SRS that takes G.711 alone refuses that one). The
+%% room must be up ({error, no_room} in stopped otherwise). Its leg does
+%% not keep the room up: when the last party
 %% leaves, or the room's owner exits, the room ends and so does the
 %% recording, with reason room_ended; stop/1, its owner exiting or the SRS
 %% end it sooner. The room's participant
@@ -64,7 +66,14 @@
 %%                     chappe_sip_uac:start/2
 %%   codec, ptime   => the subscription's (chappe_sip_media:subscribe/2):
 %%                     codec => #{mask => [all], transcode => ['PCMU']}
-%%                     gives the SRS one plain codec
+%%                     gives the SRS one plain codec. Without codec, a
+%%                     party on a wideband codec (its first, past
+%%                     telephone-event and CN, G.722 or of a clock of
+%%                     16000 or more: G.722, Opus, L16/16000) is offered
+%%                     L16/16000 and PCMU, so an SRS that takes L16 records
+%%                     it at 16 kHz and one that takes G.711 alone at
+%%                     8 kHz as before; any other party PCMU alone. A
+%%                     party change decides again for the new party
 %%   participants   => #{a | b => #{aor := binary(), name => binary()}}:
 %%                     who the party is in the metadata, instead of the
 %%                     leg's From (a) or To (b)
@@ -136,7 +145,7 @@ start_source({Pid, Ref} = B2b, Srs, Opts) when is_pid(Pid), is_reference(Ref) ->
             session := S,
             call_ref := CallRef,
             parties := Parties
-        } when
+        } = Info when
             is_binary(CallRef)
         ->
             Args = #{
@@ -144,6 +153,7 @@ start_source({Pid, Ref} = B2b, Srs, Opts) when is_pid(Pid), is_reference(Ref) ->
                 session => S,
                 call_ref => CallRef,
                 parties => Parties,
+                codecs => maps:get(codecs, Info, #{}),
                 srs => Srs,
                 opts => Opts,
                 owner => maps:get(owner, Opts, self())
@@ -275,6 +285,8 @@ new_state(
         participants => [],
         streams => [],
         parties0 => maps:get(parties, Args),
+        %% the codecs each leg was answered with, for its tap
+        codecs => maps:get(codecs, Args, #{}),
         state => inviting,
         paused => false,
         version => 1,
@@ -479,19 +491,23 @@ party_change(From, #{source := {room, _}} = St) ->
     {noreply, St};
 party_change(From, #{source := {b2b, B2b}} = St) ->
     case chappe_sip_b2b:info(B2b) of
-        #{parties := Parties} ->
+        #{parties := Parties} = Info ->
             case changed(Parties, St) of
                 [] ->
                     reply(From, ok),
                     {noreply, St};
                 Legs ->
+                    %% the new party is tapped in its own codec's band
+                    St1 = St#{
+                        codecs := maps:get(codecs, Info, maps:get(codecs, St))
+                    },
                     retap(
                         From,
                         lists:foldl(
                             fun(Leg, Acc) ->
                                 replace_party(Leg, Parties, Acc)
                             end,
-                            St,
+                            St1,
                             Legs
                         )
                     )

@@ -337,8 +337,9 @@ is `#{}` at 8000.
   mixer takes packets of 10, 30 or any other number of ms up to 200 and
   sends 20 ms ones; put rtpengine in front for anything else.
 - A room's rate is fixed by the join that creates it. A PCMU offer to a
-  16 kHz room is refused with `{error, no_common_codec}`; a SIPREC
-  recording of a 16 kHz room with `{error, {unsupported, {rate, 16000}}}`.
+  16 kHz room is refused with `{error, no_common_codec}`. A SIPREC
+  recording of a 16 kHz room offers L16/16000, so it needs a recording
+  server that takes L16 ([SIPREC](siprec.md#record-a-conference-room)).
 - One codec per leg, fixed when the leg opens. An answer in another law is
   refused with `{error, {law_mismatch, Law}}`, and an answer putting L16
   on another payload type than the mixer's offer with

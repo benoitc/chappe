@@ -169,9 +169,49 @@ resolve_party_test_() ->
             {ok, #{from_tag => <<"b">>, flags => [directional]}},
             R(silence_media, #{party => callee}, <<"a">>, <<"b">>)
         ),
+        %% one party is tapped with the from-tag string: rtpengine 26.3
+        %% turns "--" into "=" in the items of a from-tags list
         ?_assertEqual(
-            {ok, #{from_tags => [<<"b">>]}},
+            {ok, #{from_tag => <<"b">>}},
             R(subscribe_request, #{party => callee}, <<"a">>, <<"b">>)
+        ),
+        ?_assertEqual(
+            {ok, #{from_tag => <<"a--1">>}},
+            R(subscribe_request, #{party => caller}, <<"a--1">>, <<"b">>)
+        ),
+        ?_assertEqual(
+            {ok, #{from_tag => <<"t--1">>, flags => [siprec]}},
+            R(
+                subscribe_request,
+                #{from_tags => [<<"t--1">>], flags => [siprec]},
+                <<"a">>,
+                <<"b">>
+            )
+        ),
+        %% party wins over a from_tags list given with it
+        ?_assertEqual(
+            {ok, #{from_tag => <<"b">>}},
+            R(
+                subscribe_request,
+                #{party => callee, from_tags => [<<"x">>, <<"y">>]},
+                <<"a">>,
+                <<"b">>
+            )
+        ),
+        %% several parties keep the list
+        ?_assertEqual(
+            {ok, #{from_tags => [<<"a">>, <<"b">>]}},
+            R(
+                subscribe_request,
+                #{from_tags => [<<"a">>, <<"b">>]},
+                <<"a">>,
+                <<"b">>
+            )
+        ),
+        %% a from-tag list elsewhere is left as it is
+        ?_assertEqual(
+            {ok, #{from_tags => [<<"a">>]}},
+            R(unsubscribe, #{from_tags => [<<"a">>]}, <<"a">>, <<"b">>)
         ),
         ?_assertEqual(
             {error, no_to_tag},

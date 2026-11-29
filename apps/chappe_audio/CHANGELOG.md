@@ -14,6 +14,14 @@ says how apps are released.
   speed. An app that starts an 8 kHz fork without declaring its format
   must now declare a rate of 8000.
 
+### New
+
+- The RTP receiver decodes 16-bit linear audio (L16) at the rate its SDP
+  gives, 16 kHz for an HD call, besides PCMU and PCMA. A process that takes
+  its audio is told the rate before the first frame, and a payload that
+  holds half a sample is dropped. Its RTCP reports give the jitter of a
+  16 kHz stream in that stream's own clock.
+
 ## [0.1.0] - 2026-11-23
 
 ### New

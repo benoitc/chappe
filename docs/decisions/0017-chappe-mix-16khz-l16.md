@@ -7,8 +7,9 @@ and an `fs` room for HD callers.
 
 ## Status
 
-Accepted (the maintainer's decision, 2026-10-02 and 2026-11-24). Amends
-[0005](0005-chappe-mix.md), whose mixer was G.711 only.
+Accepted (the maintainer's decision, 2026-10-02 and 2026-11-24; SIPREC of
+a 16 kHz room, 2026-11-29). Amends [0005](0005-chappe-mix.md), whose mixer
+was G.711 only.
 
 ## Context
 
@@ -49,6 +50,11 @@ Accepted (the maintainer's decision, 2026-10-02 and 2026-11-24). Amends
   <<"wideband">>`).
 - A 16 kHz room needs an rtpengine with L16: tested on mr26.3.1.4;
   11.5.1.18 has none; upstream tags have it from mr13.4.1.1 (not tested).
+- SIPREC of a 16 kHz room sends the room's own format, L16/16000, to the
+  recording server: the recording's leg joins at the room's rate, with no
+  rtpengine in front of it. chappe's own recording server
+  (`chappe_sip_siprec_srs`) takes L16 and stores the mix at 16 kHz. No
+  transcode back to 8 kHz is made.
 
 ## Consequences
 
@@ -71,13 +77,14 @@ Accepted (the maintainer's decision, 2026-10-02 and 2026-11-24). Amends
   the prompt garbled.
 - A leg moves only between rooms of one rate.
 - telephone-event runs at the room's clock: 8000 at 8 kHz, 16000 at 16 kHz.
-- SIPREC of a 16 kHz room is refused for now (`{error, {unsupported,
-  {rate, 16000}}}`).
+- A 16 kHz room is recorded at 16 kHz. A recording server that takes
+  G.711 alone has no stream it can take and refuses the session (chappe's
+  answers 488, `{error, no_streams}`); the room goes on unrecorded. A
+  G.711 recording of a 16 kHz room would put rtpengine in front of the
+  recording's leg, and needs its own plan if asked.
 
 ## Open questions
 
-- SIPREC of a 16 kHz room: L16 toward the recording server, or a transcode
-  back to 8 kHz in rtpengine.
 - Changing a room's rate while it runs (a room that starts at 8 kHz and
   moves up when the second HD caller joins).
 - 48 kHz rooms (Opus fullband).
