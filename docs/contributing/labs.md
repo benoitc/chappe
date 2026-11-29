@@ -84,7 +84,7 @@ plain `rebar3 ct` stays green with no docker.
 | `make interop-ref` | `chappe_mix_ref_SUITE` against FreeSWITCH mod_conference | the mixer against its reference, same tones, same judge | `FREESWITCH_HOST` | `KEEP=1` |
 | `make interop-esl` | `chappe_esl_live_SUITE` against two FreeSWITCH nodes, then `chappe_audio_live_SUITE` | auth, api, bgapi, events, outbound sockets, the node registry, a node stopped and restarted; FreeSWITCH audio forks (mod_audio_fork, mod_audio_stream) into a chappe_audio listener and its store | `FS_HOST`; `FS_REQUIRED=1` turns a failed connect into a failure; the audio suite also needs chappe_esl on the code path (`AUDIO_PORT`, default 18085) | none: see [the lab README](../../apps/chappe_esl/interop/README.md) |
 | `make demo-esl` | two FreeSWITCH nodes and a shell with chappe_esl monitoring them | the node registry by hand: nodes up and down, load, drain, selection | none | the shell keeps it up; `q().` stops the nodes, see [the example README](../../apps/chappe_esl/examples/README.md) |
-| `make interop-mrf` | `chappe_mrf_live_SUITE`, then `chappe_mrf_hd_live_SUITE`, `chappe_mrf_pin_live_SUITE` and `chappe_mrf_call_hd_live_SUITE` with pjsua phones, against rtpengine and two FreeSWITCH nodes | IVR, bridging, recording, native and FreeSWITCH conferences, owner death, node failover; HD rooms and prompts; PIN entry and the move into a native room; HD on two-party calls, holds, bridges, moves and transfers | `MRF=1` | `MRF_KEEP=1` |
+| `make interop-mrf` | `chappe_mrf_live_SUITE`, then `chappe_mrf_hd_live_SUITE`, `chappe_mrf_pin_live_SUITE`, `chappe_mrf_call_hd_live_SUITE` and `chappe_mrf_record_hd_live_SUITE` with pjsua phones, against rtpengine and two FreeSWITCH nodes | IVR, bridging, recording, native and FreeSWITCH conferences, owner death, node failover; HD rooms and prompts; PIN entry and the move into a native room; HD on two-party calls, holds, bridges, moves and transfers; HD SIPREC recordings of calls and rooms, across a move, taps, FreeSWITCH stereo recordings and forks | `MRF=1` | `MRF_KEEP=1` |
 | `make interop-conformance` | `chappe_sip_conformance_SUITE`: SIPp, pjsua, dnsmasq, heplify-server | one RFC flow per case, exact headers, RFC 3263, HEP | `CONFORMANCE=1` | none: drive `lab.sh` by hand, see [the lab README](../../apps/chappe_sip/interop/conformance/README.md) |
 | `make interop-sbc` | `chappe_sip_sbc_interop_SUITE`: SIPp, FreeSWITCH, rtpengine, Kamailio | the B2BUA as an SBC: direct and anchored calls, hold, glare, `set_media`, `replace_b`, failover | `INTEROP=1` | `SBC_KEEP=1` |
 | `make interop-cluster` | three to five chappe_cluster nodes under a seeded schedule of partitions, kills, pauses, delays and clock skews, then `chappe_cluster_lab_checker` over every node's log | no key ever had two valid leases at once; every node claims again after the last heal | none; `SEED` replays a run, `DURATION` (5m), `NODES` (3 to 5), `MODE=proofs` runs each fault against `chappe_cluster_lab_fake` and expects a violation (about 20 minutes, by hand) | `KEEP=1`; logs in `_build/clb/logs/<seed>/`, see [the lab README](../../apps/chappe_cluster/interop/README.md) |
@@ -113,6 +113,16 @@ CONFORMANCE=1 rebar3 ct --suite apps/chappe_sip/test/chappe_sip_conformance_SUIT
     --case refer_notify
 ```
 
+Run one mrf suite, or some cases of one suite, with the lab brought up
+and torn down around it. `MRF_SUITES` takes a comma-separated list of
+suites, `MRF_CASES` the cases of the one suite it names:
+
+```sh
+MRF_SUITES=chappe_mrf_record_hd_live_SUITE make interop-mrf
+MRF_SUITES=chappe_mrf_record_hd_live_SUITE \
+    MRF_CASES=siprec_hd_call,siprec_across_move make interop-mrf
+```
+
 Keep the SBC lab up after the suite and read its logs:
 
 ```sh
@@ -129,7 +139,7 @@ Each lab takes a compose project name and its ports from the environment:
 |---|---|---|
 | rtpengine, mix | `RTPE_PROJECT` (interop), `RTPE_NAME` (rtpe-e2e) | `RTPE_NG_PORT`, `RTPE_TCP_PORT`, `RTPE_HTTP_PORT`, `RTPE_HTTPS_PORT`, `RTPE_RTP_MIN`, `RTPE_RTP_MAX` |
 | esl | `ESL_PROJECT` (chappe-esl) | `FS1_ESL_PORT`, `FS2_ESL_PORT`, `ESL_SOCKET_PORT` |
-| mrf | `MRF_PROJECT` (chappe-mrf) | `MRF_NG_PORT`, `MRF_RTP_MIN`, `MRF_RTP_MAX`, `MRF_FS1_SIP`, `MRF_FS2_SIP`, `MRF_FS1_ESL`, `MRF_FS2_ESL`, `MRF_SOCKET_PORT`, `MRF_SIP_PORT` |
+| mrf | `MRF_PROJECT` (chappe-mrf) | `MRF_NG_PORT`, `MRF_RTP_MIN`, `MRF_RTP_MAX`, `MRF_FS1_SIP`, `MRF_FS2_SIP`, `MRF_FS1_ESL`, `MRF_FS2_ESL`, `MRF_SOCKET_PORT`, `MRF_SIP_PORT`, `MRF_AUDIO_PORT` (the chappe_audio listener the forks reach, 17085); the pjsua phones `MRF_PJSUA_SIP`, `MRF_PJSUA_RTP` and their container names `MRF_PJSUA_NAME` |
 | sbc | `SBC_LAB` (chappe-sbc) | none published: everything is on 10.253.9.0/24 |
 | cluster | `CLB_PROJECT` (clb) | none published: the nodes are on the `clb_lab` network |
 | cluster demo | chappe-demo-cluster (`DEMO_CLUSTER_PROJECT` for the smoke test) | none published; `DEMO_CLUSTER_PREFIX` moves its /24 (172.29.18) |
@@ -197,7 +207,9 @@ apps/chappe_sip/interop/pjsua/hd.sh -c G722 -d 20 -A 6:hold -A 9:resume \
 ```
 
 `-W` makes the leg WebRTC-style: ICE, DTLS-SRTP (`UDP/TLS/RTP/SAVP`, over
-the lab's plain SIP) and rtcp-mux. The pjsua log shows the profile on
+the lab's plain SIP) and rtcp-mux. It offers one ICE host candidate: on a
+host with many docker bridge networks pjsua offered one on each, and one
+direction of the call stayed garbled. The pjsua log shows the profile on
 the `m=audio` lines and each change of the call's codec (`Audio updated,
 stream #0: G722`).
 

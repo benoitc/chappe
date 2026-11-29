@@ -477,8 +477,39 @@ demo_sbc:recordings(<<"5b0c...">>).
 %%  #{id => <<"20261114-...">>, source => <<"siprec">>, ...}]
 ```
 
-Each file is one party (16-bit, 8 kHz, mono; `afplay` plays it), with
-its JSON next to it naming the party.
+Each file is one party (16-bit, mono; `afplay` plays it), with its JSON
+next to it naming the party. Its rate follows the party's codec:
+
+1. Set alice to G.722 or Opus only, and call `3001`. The recording
+   client offers the recording server L16 at 16 kHz for her, and the
+   server takes it. Her stream is stored at 16 kHz; `find/1` shows the
+   format:
+
+   ```erlang
+   [maps:with([parties, format], R) || R <- chappe_audio_store:find(<<"5b0c...">>)].
+   %% [#{parties => [<<"sip:alice@chappe.demo">>],
+   %%    format => #{encoding => <<"L16">>, rate => 16000, channels => 1}},
+   %%  #{parties => [<<"sip:bob@chappe.demo">>], format => #{rate => ..., ...}}]
+   ```
+
+   bob's stream is 16 kHz too when his phone is on an HD codec.
+2. Set alice to PCMU only and call again. Her stream is 8 kHz: no L16 is
+   offered for a narrowband party.
+
+Without a softphone for alice, call `3001` with `hd.sh` playing the band
+probe (see [Check the band with pjsua](#check-the-band-with-pjsua)); bob
+answers on his phone:
+
+```sh
+apps/chappe_sip/interop/pjsua/hd.sh -c G722 -r 16000 -p probe.wav \
+    -d 12 -o out/3001.wav sip:3001@127.0.0.1:5060
+```
+
+Judge the caller's stored stream, the `path` of the one naming the
+caller, from 2 s in, as the band check of
+[The HD peer](../../docs/contributing/labs.md#the-hd-peer) shows: it
+passes, the recording kept the whole band. The same call with `-c PCMU
+-r 8000` stores an 8 kHz stream.
 
 ## Put the call on hold
 

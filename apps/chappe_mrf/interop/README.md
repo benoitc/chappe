@@ -49,7 +49,8 @@ checks that the fakes tell the truth.
 | `fs1`, `fs2` | SIP `MRF_FS1_SIP`/`MRF_FS2_SIP` (17081, 17082/udp), ESL `MRF_FS1_ESL`/`MRF_FS2_ESL` (127.0.0.1:17031, 17032) | FreeSWITCH (`chappe-esl-fs:lab`, built from `apps/chappe_esl/interop/freeswitch`) with `conf/freeswitch.xml` (an `en` language on `/media/sounds`, the `chappe_700` tone descriptor, codecs OPUS, G722, PCMU, PCMA in that order, conference profiles `default` at 8 kHz and `wideband` at 16 kHz): the `mrf` extension hands the channel to the chappe_mrf listener at `host.docker.internal:MRF_SOCKET_PORT` |
 
 The chappe node listens for SIP on `MRF_SIP_PORT` (17060) and for outbound
-event sockets on `MRF_SOCKET_PORT` (17084). `MRF_MEDIA_DIR`
+event sockets on `MRF_SOCKET_PORT` (17084), and for the FreeSWITCH audio
+forks of the recording suite on `MRF_AUDIO_PORT` (17085). `MRF_MEDIA_DIR`
 (`_build/mrf-media`) is `/media` in all three containers. The ports stay below
 32768, out of Linux's ephemeral range.
 
@@ -61,8 +62,16 @@ make interop-mrf
 
 That runs `apps/chappe_mrf/test/e2e.sh`: it starts the lab and waits for the
 FreeSWITCH healthchecks, finds the address rtpengine reaches the host at, runs
-the suite with `MRF=1`, and tears the lab down. Without `MRF=1` the suite
-skips.
+the suites with `MRF=1`, and tears the lab down. Without `MRF=1` the suites
+skip.
+
+Run one suite, or some cases of one suite:
+
+```sh
+MRF_SUITES=chappe_mrf_record_hd_live_SUITE make interop-mrf
+MRF_SUITES=chappe_mrf_call_hd_live_SUITE MRF_CASES=webrtc_style_opus \
+    make interop-mrf
+```
 
 ## Keep it up
 
@@ -172,6 +181,59 @@ the phones themselves (`hd.sh -A`).
 - The phones put 127.0.0.1 in their Contact (`hd.sh -C`): the suite's SIP
   socket is bound to loopback, and reaches a phone of the host network
   only there.
+- `webrtc_style_opus` waits for A's SRTP: A hears nothing before its
+  DTLS-SRTP handshake ends, which its log stamps (`SRTP negotiation
+  completes`). A must hear B within 1.5 s of that, and B to A is judged
+  on the whole 3 s from 1 s after. `hd.sh -W` limits ICE to one host
+  candidate: on a host with many docker bridge networks pjsua offered
+  one on each, and one direction of the call stayed garbled.
+
+## HD recording
+
+`apps/chappe_mrf/test/chappe_mrf_record_hd_live_SUITE.erl` (run by
+`e2e.sh` last) records and taps the calls of the suites above. The
+recording server is chappe's own (`chappe_sip_siprec_srs`), in the suite's
+node, on `sip:srs@` for the taps rtpengine sends and `sip:srs-room@` for a
+room's leg. It writes each stream to the recording store.
+
+Each phone plays the band probe (its narrow band tones at 8 kHz) and a
+pilot tone of its own, its marker: A 700 Hz, B 1300 Hz, C 400 Hz, the IVR
+endpoint 1700 Hz. A stream's markers show whose audio it holds. An HD
+stream passes `band_shape`, a narrowband one has 1000 and 2500 Hz above
+-40 dBFS. A stream the server stored from a call passes `band_shape`
+with 6 dB of tolerance, as through a codec: Opus keeps 2500 Hz about
+3 dB down beside the party's marker. A marker is heard above -35 dBFS (its median over 200 ms
+windows), and another party's is absent when its median is below -45
+dBFS and no 500 ms window carries it above -35 dBFS. The suite wraps the
+store (its `open/2`, `write/2` and `close/2`) to time each write, so a
+stream's audio maps to the clock across a move.
+
+| Case | Proves |
+|---|---|
+| `siprec_hd_call` | an anchored G.722 call: the client offers L16/16000 and the server answers it; two 16 kHz files, stream 1 holds A's marker alone, stream 2 B's, each wideband; `chappe_sip_b2b:info/1` names G.722 for both legs |
+| `siprec_opus_call` | the same on Opus |
+| `siprec_pcmu_call` | a PCMU call: no L16 offered, two 8 kHz files with the right markers |
+| `siprec_narrowband_srs` | the client offers L16 for an HD call, a server with `codecs => [pcmu]` answers no L16 and records it at 8 kHz, both markers present |
+| `siprec_across_move` | a G.722 caller recorded on an IVR endpoint playing marker 1, then moved into a native 16 kHz room where b plays marker 2: one session, one file per stream; stream 1 is the caller's probe, wideband, with no silence over 200 ms and no audio lost at the move, and no window of it carries marker 1; stream 2 holds marker 1 then marker 2, each once, in that order on the clock, each wideband, and the caller's marker in none of its windows; the re-INVITE's metadata disassociates the endpoint and names the room as stream 2's sender; after the move B's leg is on the room's L16 |
+| `siprec_hd_room` | a native 16 kHz room with a G.722 and an Opus member is recorded at 16 kHz, its leg answered L16: A's marker, then B's, each wideband |
+| `siprec_8k_room` | an 8 kHz room is recorded at 8 kHz, both members' markers and narrow band present |
+| `tap_wideband_and_narrowband` | two subscriptions on the caller of an anchored G.722 call: L16/16000 into a `chappe_audio_rtp` receiver (told 16000 Hz, wideband) and the default PCMU one (narrowband); `replace_b/3` moves leg B to C, and both taps go on with no silence over 200 ms, no audio lost, and C's marker in none of their windows |
+| `play_into_hd_call` | `chappe_sip_media:play/2` of the 16 kHz probe reaches a G.722 caller wideband; `duck/2` silences the caller toward B for 3 s and `unduck/2` brings it back |
+| `fs_record_session_stereo_hd` | `record_session/3` with `stereo => true` on a G.722 caller: 16000 Hz, two channels, the caller's probe on the left, the endpoint's prompt on the right |
+| `fs_fork_hd` | a stereo fork into the store with the default rate: 16000 Hz, two channels, the caller on the left; the fork is open until the caller moves to a phone, and closes within 5 s of the move, with the FreeSWITCH channel |
+
+- Each case ends with rtpengine's calls and the FreeSWITCH channels as they
+  were, and every recording the server opened closed and in the store.
+- The recording server learns each stream's source (`rtp_source =>
+  learn`): on Linux rtpengine's RTP comes from its container's address,
+  not the 127.0.0.1 of its SDP.
+- The recording sessions the node sends itself are larger than sofia's
+  default UDP limit, so they would go over TCP to its own SIP port, and
+  stopping the stack would leave that port in TIME_WAIT, where the next
+  suite's stack cannot listen. The suite restarts the stack with
+  `udp_mtu => 8192` at its start: loopback carries them over UDP.
+- `MRF_AUDIO_PORT` (17085) is the chappe_audio listener `fs_fork_hd`
+  forks to, at `ws://host.docker.internal:MRF_AUDIO_PORT`.
 
 ## Add a case
 
