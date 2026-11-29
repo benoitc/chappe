@@ -97,23 +97,16 @@ new_media(A) ->
         #{}
     ).
 
-%% relay/2's own rewrite_sdp, notify and anchor_params win over the ones
-%% given to create_b2bua/4
+%% relay/2's own rewrite_sdp, notify, anchor_params and hold_music win
+%% over the ones given to create_b2bua/4
 with_opts(Opts, M) ->
-    M1 =
-        case maps:find(rewrite_sdp, Opts) of
-            {ok, F} -> M#{rewrite := chappe_sip_b2b_media:hook(F)};
-            error -> M
-        end,
-    M2 =
-        case maps:find(notify, Opts) of
-            {ok, Pid} -> M1#{notify := Pid};
-            error -> M1
-        end,
-    case maps:find(anchor_params, Opts) of
-        {ok, P} -> M2#{params := P};
-        error -> M2
-    end.
+    Own = maps:with([rewrite_sdp, notify, anchor_params, hold_music], Opts),
+    maps:fold(fun with_opt/3, M, Own).
+
+with_opt(rewrite_sdp, F, M) -> M#{rewrite := chappe_sip_b2b_media:hook(F)};
+with_opt(notify, Pid, M) -> M#{notify := Pid};
+with_opt(anchor_params, P, M) -> M#{params := P};
+with_opt(hold_music, File, M) -> M#{hold_music := File}.
 
 loop(#{a := A, b := B, refs := {RefA, RefB}, ref := Ref, pending := P} = S) ->
     HelperMon = helper_mon(P),
@@ -325,7 +318,8 @@ step({answer, X, Res}, {ok, Answer}, #{media := M} = S) ->
             S#{media := M1};
         {reject, Code} ->
             _ = chappe_sip_res:send(Res, Code, #{}),
-            S
+            %% the offer failed: a hold it made goes back
+            S#{media := chappe_sip_b2b_media:unanswered(M)}
     end;
 step({answer, X, Res}, Error, S) ->
     send_failure(Res, Error),
@@ -420,9 +414,14 @@ handle_call(From, info, #{media := M, pending := P} = S) ->
         pending => P =/= undefined,
         winner => maps:get(winner, S),
         parties => chappe_sip_b2b:parties(S),
-        codecs => chappe_sip_b2b:codecs(S)
+        codecs => chappe_sip_b2b:codecs(S),
+        music => chappe_sip_b2b_music:playing(M)
     }),
     S;
+handle_call(From, {music, Leg, What}, #{media := M} = S) ->
+    {Reply, M1} = chappe_sip_b2b_music:demand(Leg, What, M),
+    reply(From, Reply),
+    S#{media := M1};
 handle_call(From, {set_media, Mode}, #{media := #{mode := Mode}} = S) ->
     reply(From, ok),
     S;
@@ -470,7 +469,11 @@ replace(From, _Leg, _Target, _Opts, #{pending := P} = S) when
 replace(From, _Leg, {parallel, []}, _Opts, S) ->
     reply(From, {error, none_up}),
     S;
-replace(From, Leg, Target, Opts, S) ->
+replace(From, Leg, Target, Opts, #{media := M0} = S0) ->
+    %% the music stops while a party changes; what the hold still calls
+    %% for comes back once the call has its party, decided from its new
+    %% state (music_on/1)
+    S = S0#{media := chappe_sip_b2b_music:off(M0)},
     KeepSdp = chappe_sip_b2b:remote_sdp(maps:get(other(Leg), S)),
     case chappe_sip_b2b_replace:prepare(From, Leg, Target, KeepSdp, Opts, S) of
         {ok, Step, Fun, M1} ->
@@ -478,12 +481,15 @@ replace(From, Leg, Target, Opts, S) ->
         {reject, Code} ->
             %% nothing reached rtpengine
             reply(From, {error, {rejected, Code}}),
-            S;
+            music_on(S);
         {reject, Code, Old, M} ->
             %% some of the fork's offers went through
             reply(From, {error, {rejected, Code}}),
-            keep_old(Leg, {Old, true}, S#{media := M})
+            music_on(keep_old(Leg, {Old, true}, S#{media := M}))
     end.
+
+music_on(#{media := M} = S) ->
+    S#{media := chappe_sip_b2b_music:on(M)}.
 
 %% the new party answered and carries the call, or the old one keeps it
 %% and rtpengine gets the old party's SDP back as the answer
@@ -492,14 +498,14 @@ replaced(From, {Leg, Old, Moved, Keeper}, {ok, New, Answer, Won}, S) ->
         {ok, #{principal := Ps} = S1} ->
             reply(From, chappe_sip_b2b_replace:result(Won)),
             %% the new party is not who the app authenticated there
-            S1#{principal := maps:remove(Leg, Ps)};
+            music_on(S1#{principal := maps:remove(Leg, Ps)});
         Error ->
             reply(From, Error),
-            keep_old(Leg, {Old, Moved}, S)
+            music_on(keep_old(Leg, {Old, Moved}, S))
     end;
 replaced(From, {Leg, Old, Moved, _Keeper}, Error, S) ->
     reply(From, failure(Error)),
-    keep_old(Leg, {Old, Moved}, S).
+    music_on(keep_old(Leg, {Old, Moved}, S)).
 
 %% rtpengine gets the old party's SDP back; an offer that took other flags
 %% toward it moved its media with them (another interface, say), which
@@ -521,7 +527,8 @@ switched(#{session := Old}, #{media := #{mode := direct} = M} = S) when
 switched(_Old, S) ->
     S.
 
-%% back to the media the call had; a session the switch started goes
+%% back to the media the call had, its hold and its music as they are
+%% now (chappe_sip_b2b_media:revert/2); a session the switch started goes
 switch_failed(From, Old, Error, #{media := M} = S) ->
     _ =
         case
@@ -532,7 +539,7 @@ switch_failed(From, Old, Error, #{media := M} = S) ->
             false -> M
         end,
     reply(From, failure(Error)),
-    S#{media := Old}.
+    S#{media := chappe_sip_b2b_media:revert(Old, M)}.
 
 failure({error, _} = E) -> E;
 failure(Other) -> {error, Other}.

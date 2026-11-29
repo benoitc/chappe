@@ -16,11 +16,13 @@ All live in `src/api/` today (see finding M5 of the
 
 | Module | Owns |
 |---|---|
-| `chappe_sip_b2b` | The API: `create_b2bua/4` (set-up while B rings), `relay/1,2`, `relay_async/2`, `set_media/2`, `info/1`, `hangup/2`, `replace_b/3`, and `call/2,3`, the request channel to a running relay. |
+| `chappe_sip_b2b` | The API: `create_b2bua/4` (set-up while B rings), `relay/1,2`, `relay_async/2`, `set_media/2`, `info/1`, `hangup/2`, `replace_b/3`, `music/3`, and `call/2,3`, the request channel to a running relay. |
 | `chappe_sip_b2b_relay` | The relay loop: one offer at a time between the legs, in-dialog requests, hangup, replace, set_media. |
 | `chappe_sip_b2b_fork` | The B-leg branches while B rings: serial and `{parallel, Dests}` (a URI or `{Uri, BranchOpts}`), the winner and the `winner` the result reports, the best final (RFC 3261 16.7), `pass_failure`, failover on 408/503. |
 | `chappe_sip_b2b_early` | UPDATE between the early dialogs while B rings (RFC 3311 5.1). |
 | `chappe_sip_b2b_media` | The SDP path: the app's `rewrite_sdp` hook, then the rtpengine anchor, hold detection. |
+| `chappe_sip_b2b_hold` | The hold flags: a leg holds by its own offers, a failed offer puts its flag back, the hold events. |
+| `chappe_sip_b2b_music` | Music on hold (`hold_music`) and `music/3`: rtpengine's play and stop media toward a leg, the inactive hold sent as sendonly. |
 | `chappe_sip_b2b_replace` | `replace_b/3`: the new B, the swap in rtpengine, the abort. |
 | `chappe_sip_b2b_requests` | The in-dialog requests the call claims (`requests`, `relay_info`). |
 | `chappe_sip_b2b_async` | `relay_async/2`: moving the dialogs and the media session to a new process. |
@@ -178,6 +180,7 @@ exchange's.
 |---|---|
 | `chappe_sip_b2bua_SUITE` | set-up, CANCEL, Timer C, forking, `pass_failure` |
 | `chappe_sip_b2b_relay_SUITE` | the relay loop, anchoring, hold, set_media, early UPDATE, hangup, requests, replace_b, relay_async |
+| `chappe_sip_b2b_moh_SUITE` | music on hold: play and stop media toward the held party, the inactive rewrite, replaces, `music/3` |
 | `chappe_sip_forked_2xx_SUITE` | late 2xx of other forks |
 | `chappe_sip_webrtc_gateway_SUITE` | WS to UDP bridging |
 | `chappe_sip_sbc_interop_SUITE` | the SBC lab (`make interop-sbc`) |

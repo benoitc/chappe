@@ -5,7 +5,7 @@ the `%% req:` annotations in `test/*_SUITE.erl` and `test/*_tests.erl`, and
 the results of the newest Common Test run and EUnit reports. Do not edit
 by hand.
 
-1411 requirements: 834 pass, 0 fail, 307 untested, 247 n/a, 21 deviation, 2 spec defect
+1414 requirements: 837 pass, 0 fail, 307 untested, 247 n/a, 21 deviation, 2 spec defect
 
 What chappe does not meet on purpose, and why, is listed under
 [Deviations](#deviations).
@@ -51,7 +51,7 @@ What chappe does not meet on purpose, and why, is listed under
 | failover | 1 | 0 | 0 | 0 |
 | focus | 5 | 0 | 6 | 3 |
 | headers | 100 | 0 | 31 | 24 |
-| hold | 1 | 0 | 0 | 0 |
+| hold | 4 | 0 | 0 | 0 |
 | invite | 40 | 0 | 22 | 8 |
 | keepalive | 1 | 0 | 0 | 0 |
 | mwi | 10 | 0 | 5 | 7 |
@@ -1503,6 +1503,9 @@ What chappe does not meet on purpose, and why, is listed under
 | R5761-5.1.1-4 | desc | rtcp | platform | pass | chappe_sip_siprec_SUITE:server_rtcp_port | Instead, it should send and receive RTCP on a port allocated according to the usual port-selection rules (either the port pair, or a signalled port if the "a=rtcp:" attribute [10] is also included). |
 | R5761-7-1 | MUST | rtcp | platform | pass | chappe_sip_siprec_SUITE:server_srtcp_report | If the Secure Real-time Transport Protocol (SRTP) [13] is to be used in conjunction with multiplexed RTP and RTCP, then multiplexing MUST be done below the SRTP layer. |
 | R3605-2.1-1 | desc | rtcp | platform | pass | chappe_sip_siprec_SUITE:server_rtcp_port, chappe_sip_siprec_SUITE:server_rtcp_port_only | The RTCP attribute is used to document the RTCP port used for media stream, when that port is not the next higher (odd) port number following the RTP port described in the media line. |
+| B2B-03 | MUST | hold | demo | pass | chappe_sip_b2b_moh_SUITE:answer_never_holds, chappe_sip_b2b_moh_SUITE:app_music_over_hold, chappe_sip_b2b_moh_SUITE:bad_hold_music, chappe_sip_b2b_moh_SUITE:early_update_refused_rolls_back, chappe_sip_b2b_moh_SUITE:hangup_stops_music, chappe_sip_b2b_moh_SUITE:held_party_gets_no_music, chappe_sip_b2b_moh_SUITE:hold_and_resume, chappe_sip_b2b_moh_SUITE:hold_refresh_keeps_music, chappe_sip_b2b_moh_SUITE:refused_answer_rolls_back, chappe_sip_b2b_moh_SUITE:refused_file_tried_once, chappe_sip_b2b_moh_SUITE:refused_hold_rolls_back, chappe_sip_b2b_moh_SUITE:refused_hold_then_replace, chappe_sip_b2b_moh_SUITE:refused_play_still_holds, chappe_sip_b2b_moh_SUITE:refused_resume_keeps_music, chappe_sip_b2b_moh_SUITE:relay_turns_music_off, chappe_sip_b2b_moh_SUITE:replace_holder_stops_music, chappe_sip_b2b_moh_SUITE:replace_restarts_music, chappe_sip_b2b_moh_SUITE:retagged_party_gets_music, chappe_sip_b2b_moh_SUITE:rtpengine_refused_resume_keeps_music, chappe_sip_b2b_moh_SUITE:stop_failure_keeps_music, chappe_sip_b2b_moh_SUITE:stop_of_ended_file, chappe_sip_b2b_moh_SUITE:switch_to_direct_refused_keeps_music | With hold_music, while one party of an anchored call holds by its own offer and the other does not, rtpengine plays the file to the other party. |
+| B2B-04 | MUST | hold | demo | pass | chappe_sip_b2b_moh_SUITE:early_inactive_stays_inactive, chappe_sip_b2b_moh_SUITE:holder_answer_keeps_music, chappe_sip_b2b_moh_SUITE:inactive_hold_sent_sendonly, chappe_sip_b2b_moh_SUITE:no_hold_music_untouched, chappe_sip_b2b_moh_SUITE:refused_reoffer_keeps_holder_answer, chappe_sip_b2b_moh_SUITE:replace_restarts_music | With hold_music, a hold sent as a=inactive reaches the other party as a=sendonly; without it the SDP of a hold or a resume passes as rtpengine wrote it. |
+| B2B-05 | MUST | hold | demo | pass | chappe_sip_b2b_moh_SUITE:app_music_over_hold, chappe_sip_b2b_moh_SUITE:music_needs_anchor, chappe_sip_b2b_moh_SUITE:music_on_demand, chappe_sip_b2b_moh_SUITE:refused_app_music_brings_hold_back | chappe_sip_b2b:music/3 plays a file to the party on a leg of an anchored call, looped until it is stopped, and stops it. |
 | SIPREC-01 | MUST | siprec | demo | pass | chappe_sip_siprec_SUITE:hd_party_offered_l16, chappe_sip_siprec_SUITE:hold_resume_stays_narrowband, chappe_sip_siprec_SUITE:narrowband_party_offered_pcmu, chappe_sip_siprec_SUITE:retap_after_move_offers_l16, chappe_sip_siprec_tap_tests:wideband_test | A party on a wideband codec is offered to the recording server in 16 kHz linear audio as well as PCMU, and any other party in PCMU alone. |
 | SIPREC-02 | MUST | siprec | demo | pass | chappe_sip_siprec_SUITE:server_codecs, chappe_sip_siprec_SUITE:server_reoffer_changes_rate, chappe_sip_siprec_SUITE:server_restart_tells_notify_only, chappe_sip_siprec_SUITE:server_sink_gets_format, chappe_sip_siprec_SUITE:server_sink_restart_tells_format, chappe_sip_siprec_SUITE:server_takes_l16 | chappe's recording server takes 16 kHz linear audio (L16) when the client offers it, and records the stream at its rate. |
 | SIPREC-03 | MUST | siprec | demo | pass | chappe_sip_siprec_SUITE:room_16khz_recorded | A 16 kHz conference room is recorded at 16 kHz. |

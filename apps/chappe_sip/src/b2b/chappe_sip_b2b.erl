@@ -54,7 +54,7 @@
 -include("chappe_sip_uac.hrl").
 
 -export([create_b2bua/4, relay/1, relay/2, relay_async/2, set_media/2, info/1]).
--export([hangup/2, replace_b/3, replace_leg/4]).
+-export([hangup/2, replace_b/3, replace_leg/4, music/3]).
 -export([call/2, call/3, contact/0, contact/1]).
 %% helpers of the chappe_sip_b2b_* modules
 -export([timer_c/1, remote_tag/1, remote_sdp/1, local_sdp/1]).
@@ -233,6 +233,27 @@
 %%                            (or the older fun(Leg, Sdp) -> Sdp): every
 %%                            SDP from Leg before it goes on, as the leg
 %%                            sent it; relay/2 takes it over
+%%   hold_music            => binary() | undefined: a media file
+%%                            rtpengine can read (default undefined, no
+%%                            music; anything else than undefined or a
+%%                            non-empty binary is {error, {bad_option,
+%%                            hold_music}} and A gets 500). On an
+%%                            anchored call, while
+%%                            one party holds by its own offer and the
+%%                            other does not, rtpengine plays it to the
+%%                            other party, from its answer to the hold,
+%%                            looped; a hold sent as a=inactive reaches
+%%                            that party as a=sendonly. The music stops
+%%                            before the resume goes on, when the call
+%%                            ends and while a party changes (replace_b/3,
+%%                            replace_leg/4, a transfer), and follows the
+%%                            call again after the change. A refused hold
+%%                            or resume changes nothing. The notify
+%%                            process gets {music, Leg, on | off}, and
+%%                            {music_failed, Leg, Why} when rtpengine
+%%                            refuses the file; the hold goes through
+%%                            either way. Without it the SDP of a hold
+%%                            passes as before
 %%   notify                => pid(): gets {chappe_sip_b2b, Ref, Event}.
 %%                            While B rings it also gets, per branch:
 %%                            {b_request, #{call_id, uri, method, cseq,
@@ -277,8 +298,16 @@ create_b2bua(Req, Res, Uri, Opts) ->
             chappe_sip_call:valid_opts(Opts) andalso
             chappe_sip_b2b_transfer:valid(Opts)
     of
-        true -> check_privacy(Req, Res, Uri, with_call_ref(Req, Opts));
+        true -> check_music(Req, Res, Uri, Opts);
         false -> chappe_sip_b2b_fork:refuse(Res, badarg, Opts)
+    end.
+
+check_music(Req, Res, Uri, Opts) ->
+    case chappe_sip_b2b_music:valid(Opts) of
+        true ->
+            check_privacy(Req, Res, Uri, with_call_ref(Req, Opts));
+        false ->
+            chappe_sip_b2b_fork:refuse(Res, {bad_option, hold_music}, Opts)
     end.
 
 %% the call the B2BUA serves: the app's call_ref, else the request's
@@ -1014,18 +1043,64 @@ relay(Legs) ->
 %%                  answer coming from Leg before it goes to the other
 %%                  (default: the one given to create_b2bua/4, else none)
 %%   notify      => pid(): gets {chappe_sip_b2b, Ref, {hold | unhold, Leg}}
-%%                  when Leg's offer puts the call on hold or takes it off
-%%   anchor_params => as for create_b2bua/4
+%%                  when Leg's offer puts the call on hold or takes it off,
+%%                  and the reverse event when that offer fails (the
+%%                  other leg, rtpengine or the hook refuses it, or its
+%%                  answer): the call keeps its hold as it was
+%%   anchor_params, hold_music => as for create_b2bua/4 (hold_music =>
+%%                  undefined turns the call's music off); a hold_music
+%%                  that is neither undefined nor a non-empty binary ends
+%%                  the call (a BYE to each leg, the rtpengine session
+%%                  released) and relay/2 returns {error, {bad_option,
+%%                  hold_music}}
 %%   requests, relay_info => as for create_b2bua/4 (the default: the ones
 %%                  given to it)
--spec relay(legs(), map()) -> {done, a_bye | b_bye | hangup | term()}.
+-spec relay(legs(), map()) ->
+    {done, a_bye | b_bye | hangup | term()} | {error, {bad_option, hold_music}}.
 relay(Legs, Opts) ->
-    try
-        chappe_sip_b2b_relay:run(Legs, Opts)
-    after
-        %% the call is over: this process no longer serves it
-        chappe_sip_call:leave(maps:get(call_ref, Legs, undefined), b2b)
+    case chappe_sip_b2b_music:valid(Opts) of
+        true ->
+            try
+                chappe_sip_b2b_relay:run(Legs, Opts)
+            after
+                %% the call is over: this process no longer serves it
+                chappe_sip_call:leave(maps:get(call_ref, Legs, undefined), b2b)
+            end;
+        false ->
+            refuse_relay(Legs)
     end.
+
+%% relay/2 or relay_async/2 refused its options: the call it was to carry
+%% ends, so nothing of it stays up (a BYE to each leg, the rtpengine
+%% session released, the call left)
+refuse_relay(#{uas := A, uac := B} = Legs) ->
+    _ =
+        case Legs of
+            #{media := M} -> chappe_sip_b2b_media:stop(M);
+            #{} -> ok
+        end,
+    %% both BYEs at once, as hangup/2 sends them
+    Mons = [
+        element(2, spawn_monitor(fun() -> destroy_quietly(D, []) end))
+     || D <- [A, B]
+    ],
+    _ = [
+        receive
+            {'DOWN', Mon, process, _, _} -> ok
+        end
+     || Mon <- Mons
+    ],
+    %% this process owns the dialogs: each told it of its end before its
+    %% destroy returned
+    _ = [
+        receive
+            {chappe_sip_dialog, D, destroy, _} -> ok
+        after 0 -> ok
+        end
+     || D <- [A, B]
+    ],
+    chappe_sip_call:leave(maps:get(call_ref, Legs, undefined), b2b),
+    {error, {bad_option, hold_music}}.
 
 %% Carry the call in a process of its own, so the caller is free (to
 %% drive a media server on the call, say): relay/2 runs there with Opts,
@@ -1037,10 +1112,13 @@ relay(Legs, Opts) ->
 %% chappe_sip_b2b_sup; Opts' owner => pid() | none (default none) is
 %% monitored, and the call is hung up when it dies. If the
 %% relay process itself dies, its dialogs end the call: monitor the b2b()
-%% pid to hear of it.
+%% pid to hear of it. A bad hold_music ends the call as relay/2 does.
 -spec relay_async(legs(), map()) -> {ok, b2b()} | {error, term()}.
 relay_async(Legs, Opts) ->
-    chappe_sip_b2b_async:run(Legs, Opts).
+    case chappe_sip_b2b_music:valid(Opts) of
+        true -> chappe_sip_b2b_async:run(Legs, Opts);
+        false -> refuse_relay(Legs)
+    end.
 
 %% Switch a live call between direct and anchored media. It re-INVITEs A
 %% without an offer, sends A's new offer to B (through rtpengine when it
@@ -1054,7 +1132,9 @@ set_media(B2b, Mode) when Mode =:= direct; Mode =:= anchor ->
 %% call_id := binary(), session := chappe_sip_media:session() | undefined,
 %% pending := boolean(), winner := winner() | undefined, call_ref :=
 %% binary() | undefined, related := binary() | undefined, parties :=
-%% #{a, b => binary() | undefined}, codecs := #{a, b => [binary()]}}.
+%% #{a, b => binary() | undefined}, codecs := #{a, b => [binary()]},
+%% music := #{a | b => binary()}}. music names the file playing toward
+%% a leg (hold_music, music/3).
 %% parties names who is on each leg: A's From and B's To, as name-addrs
 %% with their tags. codecs names the audio codecs each leg agreed on
 %% (chappe_sip_sdp:codecs/2 of what the party last sent, cut to what the
@@ -1146,6 +1226,25 @@ replace_leg(B2b, a, Target, Opts) ->
         true -> call(B2b, {replace, a, Target, Opts}, timer_c(Opts) + 10000);
         false -> {error, badarg}
     end.
+
+%% Play File (a media file rtpengine can read) to the party on Leg of an
+%% anchored call, looped until you stop it, in place of what plays there;
+%% stop ends what plays there. The notify process gets {music, Leg, on |
+%% off}, or {music_failed, Leg, Why} with the error when rtpengine
+%% refuses the file. {error, not_anchored} on a direct call, {error,
+%% busy} while a party of the call changes, {error, badarg} for an empty
+%% file name. A hold or a resume leaves music started here playing, what
+%% the other party sends blocked meanwhile; the end of the call and a
+%% change of party stop it. Over the hold's music it plays in its place;
+%% once stopped, the hold's music comes back while the hold is on.
+-spec music(b2b(), a | b, binary() | stop) -> ok | {error, term()}.
+music(B2b, Leg, What) when
+    (Leg =:= a orelse Leg =:= b) andalso
+        (What =:= stop orelse (is_binary(What) andalso What =/= <<>>))
+->
+    call(B2b, {music, Leg, What});
+music(_B2b, _Leg, _What) ->
+    {error, badarg}.
 
 %% A request to the relay loop of a call.
 -spec call(b2b(), term()) -> term().

@@ -35,6 +35,7 @@
     answer/2, answer/3,
     publish/2, publish/3,
     play/2,
+    stop_play/2,
     record/2,
     stop_record/1,
     dtmf/2,
@@ -232,6 +233,15 @@ play(#media_session{backend = rtpengine, ref = R}, Media) ->
     chappe_sip_media_rtpengine:play(R, Media);
 play(_S, _Media) ->
     {error, {unsupported, play}}.
+
+%% Stop what play/2 plays, and leave the session up (stop/1 ends it).
+%% Media picks the party as play/2 does (party => caller | callee, or a
+%% from_tag); #{} stops the caller's. rtpengine only.
+-spec stop_play(session(), map()) -> ok | {error, term()}.
+stop_play(#media_session{backend = rtpengine, ref = R}, Media) ->
+    chappe_sip_media_rtpengine:stop_play(R, Media);
+stop_play(_S, _Media) ->
+    {error, {unsupported, stop_play}}.
 
 -spec record(session(), map()) -> ok | {error, term()}.
 record(#media_session{backend = rtpengine, ref = R}, Opts) ->

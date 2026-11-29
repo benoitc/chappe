@@ -116,7 +116,8 @@ answered_by_b(TxnH, Answer, #{media := M} = W) ->
             W#{media := M1};
         {reject, Code} ->
             respond_a(TxnH, Code, <<>>, <<>>),
-            W
+            %% the UPDATE failed: a hold it made goes back
+            W#{media := chappe_sip_b2b_media:unanswered(M)}
     end.
 
 %% An UPDATE in B's early dialog, for A.
@@ -196,7 +197,8 @@ answered_by_a(Answer, Res, #{media := M} = W) ->
             W#{media := M1};
         {reject, Code} ->
             _ = chappe_sip_res:send(Res, Code, #{}),
-            W
+            %% the UPDATE failed: a hold it made goes back
+            W#{media := chappe_sip_b2b_media:unanswered(M)}
     end.
 
 %% the refusing leg's last SDP back into rtpengine (chappe_sip_b2b_media)
