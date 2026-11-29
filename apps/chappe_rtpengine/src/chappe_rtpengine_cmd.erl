@@ -11,6 +11,7 @@
 -export([
     play_media/2,
     stop_media/1,
+    stop_media/2,
     play_dtmf/2,
     block_dtmf/1,
     unblock_dtmf/1,
@@ -44,6 +45,14 @@ play_media(Session, Params) ->
 -spec stop_media(pid()) -> chappe_rtpengine_ng:result() | {error, term()}.
 stop_media(Session) ->
     chappe_rtpengine_session:cmd(Session, stop_media, #{}).
+
+%% Stop what plays to one party: party => caller | callee | all picks it
+%% as for play_media/2 (stop_media/1 stops the from-tag party's); raw
+%% keys (from_tag, label) pass through and win.
+-spec stop_media(pid(), chappe_rtpengine_ng:params()) ->
+    chappe_rtpengine_ng:result() | {error, term()}.
+stop_media(Session, Params) ->
+    chappe_rtpengine_session:cmd(Session, stop_media, Params).
 
 %% Params: code (digit), and optionally duration, volume, pause.
 -spec play_dtmf(pid(), chappe_rtpengine_ng:params()) ->

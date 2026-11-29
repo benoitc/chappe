@@ -34,6 +34,7 @@
     forwarding/1,
     session_ref/1,
     play_media_blob/1,
+    stop_media_party/1,
     stop_while_offer_pending/1,
     owner_dies_while_offering/1,
     failed_reanswer_keeps_to_tag/1,
@@ -65,6 +66,7 @@ all() ->
         forwarding,
         session_ref,
         play_media_blob,
+        stop_media_party,
         stop_while_offer_pending,
         owner_dies_while_offering,
         failed_reanswer_keeps_to_tag,
@@ -740,6 +742,25 @@ play_media_blob(Config) ->
     %% party => callee targets the callee's tag, not the session's
     ?assertEqual(<<"tt-b">>, maps:get(<<"from-tag">>, Play)),
     ?assertEqual(2, maps:get(<<"repeat-times">>, Play)),
+    ok = chappe_rtpengine_session:stop(Sess),
+    wait_dead(Sess),
+    ok.
+
+%% stop_media/2 stops what plays to one party: party => callee names
+%% the callee's tag, as play media does; stop_media/1 keeps the session's
+%% from-tag.
+stop_media_party(Config) ->
+    Server = ?config(server, Config),
+    Sess = establish(<<"sess-stop">>, <<"ft-s">>, <<"tt-s">>),
+    {ok, _} = chappe_rtpengine_cmd:stop_media(Sess, #{party => callee}),
+    {ok, _} = chappe_rtpengine_cmd:stop_media(Sess),
+    [{_, Callee}, {_, Default}] = lists:nthtail(
+        2, chappe_rtpengine_fake_server:received(Server)
+    ),
+    ?assertEqual(<<"stop media">>, maps:get(<<"command">>, Callee)),
+    ?assertEqual(<<"tt-s">>, maps:get(<<"from-tag">>, Callee)),
+    ?assertEqual(<<"stop media">>, maps:get(<<"command">>, Default)),
+    ?assertEqual(<<"ft-s">>, maps:get(<<"from-tag">>, Default)),
     ok = chappe_rtpengine_session:stop(Sess),
     wait_dead(Sess),
     ok.

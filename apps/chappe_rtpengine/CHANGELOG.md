@@ -6,6 +6,12 @@ says how apps are released.
 
 ## [Unreleased]
 
+### New
+
+- Stopping a playback can now name the party it plays to, caller or
+  callee, as starting one could. Before, a stop always went to the
+  caller's playback.
+
 ### Fixed
 
 - Tapping one party of a call no longer fails on rtpengine 26.3 when the

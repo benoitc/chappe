@@ -17,7 +17,7 @@
 - Media session `gen_statem` per call: offer/answer lifecycle, automatic node selection and pinning, owner monitoring with delete on owner death, best-effort delete on any termination, re-INVITE with glare rejection (every competing offer while an exchange is open), `reoffer_rejected/1` rollback, failed answers keep the to-tag, repeated answers, `{error, stopped}` for requests in flight at stop or owner death
 - Callee-initiated re-INVITE (`initiator => callee`) with wire-level tag swap
 - Fork branch tracking: answers with distinct to-tags accumulate branches, `final => true` prunes losing branches with targeted deletes
-- Session media helpers: play_media (file, blob, blob64, db_id, repeat_times, party selection), stop_media, play_dtmf, block/unblock_dtmf, start/stop_recording, plus `chappe_rtpengine_session:cmd/3` for any NG command with the session identity injected
+- Session media helpers: play_media (file, blob, blob64, db_id, repeat_times, party selection), stop_media (per party with stop_media/2), play_dtmf, block/unblock_dtmf, start/stop_recording, plus `chappe_rtpengine_session:cmd/3` for any NG command with the session identity injected
 - Ducking: block/unblock_media and silence/unsilence_media with `party => caller | callee` (from-tag plus the `directional` flag on the wire) or whole-call default
 - STT forking: subscriptions with `party` selection, `codec` mask/transcode control and `ptime`; `allow_transcoding` answers accepted
 - Owner notifications: `{chappe_rtpengine_session, Pid, {node_down, Node}}` and `{node_restarted, Node}` (generation bump on recovery, or an "unknown call-id" reply on a live session)

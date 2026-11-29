@@ -20,6 +20,12 @@ Pick the leg with `party => caller | callee | all` (default is the caller). Prov
 }).
 ```
 
+The party you pick hears the media. Stop what plays to one party with the same selection:
+
+```erlang
+{ok, _} = chappe_rtpengine_cmd:stop_media(Sess, #{party => callee}).
+```
+
 Blobs travel inside the NG message. Over UDP that limits them to roughly one MTU; send larger clips through a node added with `transport => tcp`, or reference them by `file`/`db_id`.
 
 ## Duck a direction
