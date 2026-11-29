@@ -73,6 +73,7 @@ SIPREC recording server starts them).
 | `rtcp_remote` | `undefined` | With `rtcp => port`: where to send reports when the offer's `a=rtcp` names a port other than RTP + 1, until RTCP arrives from the source. |
 | `cname` | random | The CNAME in its reports (RFC 7022). Give the streams of one recording the same one to tie them together. |
 | `srtcp_out` | `undefined` | On an SRTP stream, a `chappe_audio_srtp` context of the receiver's own key, the one its SDP answer's `a=crypto` gives: it protects the reports as SRTCP. Without it an SRTP stream sends no report. |
+| `rtpmap` | PCMU on 0, PCMA on 8 | The payload types it decodes, as the SDP's `a=rtpmap` lines give them: `#{Pt => pcmu \| pcma \| {l16, Rate}}`, L16 mono at `Rate`. With one, a `{pid, Pid}` sink gets `{Tag, Receiver, {format, #{rate, channels}}}` before its first audio and again before audio of another rate. `chappe_audio_rtp:rtpmap/2` changes it while the stream runs. |
 
 ```erlang
 {ok, R} = chappe_audio:rtp_receiver(#{
@@ -82,6 +83,18 @@ SIPREC recording server starts them).
 }),
 Port = chappe_audio_rtp:port(R),          %% the m= port
 RtcpPort = chappe_audio_rtp:rtcp_port(R). %% the same with mux, Port + 1 with port
+```
+
+An HD stream, L16 at 16 kHz on the payload type its SDP gives:
+
+```erlang
+{ok, R} = chappe_audio:rtp_receiver(#{
+    owner => self(), ip => {10, 0, 0, 5}, label => <<"1">>,
+    sink => {pid, self()}, rtpmap => #{96 => {l16, 16000}}
+}),
+receive
+    {chappe_audio_rtp, R, {format, #{rate := 16000, channels := 1}}} -> ok
+end.
 ```
 
 Where the receiver departs from RFC 3550 on purpose, and why, is in the

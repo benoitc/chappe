@@ -27,7 +27,7 @@ monitor.
 | Module | Role |
 |---|---|
 | `chappe_audio` | Public API: listeners, `open/1,2` for forks, `streams/1`, `levels/2`, and `rtp_receiver/1`, the RTP receiver a SIPREC recording server (`chappe_sip_siprec_srs`) starts per recorded stream. |
-| `chappe_audio_rtp` | One received RTP stream: UDP socket, G.711 decode to PCM, sink to a recording or a process. |
+| `chappe_audio_rtp` | One received RTP stream: UDP socket, G.711 or L16 decode to PCM, sink to a recording or a process. |
 | `chappe_audio_srtp` | Receive-side SRTP and SRTCP (RFC 3711) for `chappe_audio_rtp`, and SRTCP for its own reports. |
 | `chappe_audio_rtp_rtcp` | Pure: one receiver's RTCP session (its SSRC and CNAME, its sources, where reports go, the next report). |
 | `chappe_audio_rtcp` | Pure RTCP (RFC 3550 6): compound packets, a source's reception statistics, the report interval. |
@@ -73,9 +73,13 @@ the SIP and asks chappe_audio for one receiver per recorded stream with
   when the owner exits or on `chappe_audio_rtp:stop/1`, and then finishes
   its store recording. A receiver that crashes leaves its partial file to
   the store's sweep and touches neither its owner nor the other streams.
-- **G.711 decode.** PCMU and PCMA become 16-bit linear PCM
-  (`chappe_audio_pcm`). Another payload type and anything that does not
-  parse is dropped.
+- **Decode.** PCMU and PCMA become 16-bit linear PCM
+  (`chappe_audio_pcm`), and L16 (network byte order, RFC 3551 4.5.11) the
+  same samples in little endian, at the rate of its `rtpmap` entry. A
+  payload type outside the `rtpmap` (PCMU on 0 and PCMA on 8 without
+  one), an L16 payload of an odd byte count and anything that does not
+  parse is dropped. A process sink of a receiver given an `rtpmap` hears
+  `{format, #{rate, channels}}` before the audio of each rate.
 - **The source.** The receiver latches to the first source at the
   `remote` address it was given (any port), or, with `remote =>
   undefined`, to the first source at all, and drops every other source.
@@ -133,6 +137,7 @@ name becomes `x-` and its SHA-256 in the path.
 | The store, writers, adoption, retention, lookups across nodes | `chappe_audio_store_SUITE` |
 | The pg scope | `chappe_audio_pg_SUITE` |
 | Recorded RTP: G.711, the source latch, SRTP, port range, owner exit, store sink, store crash | `chappe_audio_rtp_SUITE` |
+| Recorded RTP: L16 at the rtpmap's rate, the format message, rtpmap/2, a move of the sender | `chappe_audio_rtp_tests` |
 | SRTP against the RFC 3711 vectors and a reference sender | `chappe_audio_srtp_tests` (with `chappe_audio_test_srtp`) |
 | RTCP packets, statistics, LSR/DLSR and the interval on RFC 3550 values | `chappe_audio_rtcp_tests` |
 | Receiver reports back to a fake source: mux, port pair, SRTCP, none | `chappe_audio_rtp_SUITE` |
