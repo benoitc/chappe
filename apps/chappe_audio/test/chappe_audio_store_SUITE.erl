@@ -406,29 +406,53 @@ writer_bound(_Config) ->
     ?assertEqual(44 + 50 * 320, Bytes).
 
 %% store => default: a fork's stream is written to the store under its
-%% ref while its frames still reach the owner.
+%% ref while its frames still reach the owner. Without a format it is
+%% 16000 Hz mono, the rate chappe_esl forks at by default; a declared one
+%% is kept.
 stream_to_store(_Config) ->
     {ok, L} = chappe_audio:listen(#{}),
     Ref = <<"fork-rec">>,
     {ok, S, Url} = chappe_audio:open(L, #{ref => Ref, store => default}),
+    ?assertMatch(
+        #{format := #{rate := 16000, channels := 1}}, chappe_audio:info(S)
+    ),
+    %% 20 ms at 16 kHz
+    fork_frames(S, Url, binary:copy(<<3, 0>>, 320), 10),
+    [#{source := <<"fork">>, bytes := Bytes, duration_ms := 200} = R] =
+        chappe_audio_store:find(Ref),
+    ?assertEqual(44 + 6400, Bytes),
+    ?assertMatch(#{format := #{<<"rate">> := 16000, <<"channels">> := 1}}, R),
+    {ok, Wav} = file:read_file(maps:get(path, R)),
+    ?assertMatch(
+        {ok, #{rate := 16000, channels := 1}}, chappe_audio_wav:info(Wav)
+    ),
+    Ref8 = <<"fork-rec-8k">>,
+    {ok, S8, Url8} = chappe_audio:open(L, #{
+        ref => Ref8, store => default, format => #{rate => 8000}
+    }),
+    fork_frames(S8, Url8, binary:copy(<<3, 0>>, 160), 10),
+    [#{duration_ms := 200, format := #{<<"rate">> := 8000}}] =
+        chappe_audio_store:find(Ref8),
+    chappe_audio:stop_listener(L).
+
+%% A fork that sends N frames to the stream, which closes after them.
+fork_frames(S, Url, Frame, N) ->
     {ok, C} = chappe_audio_test_ws:connect(Url),
-    {chappe_audio, S, {connected, _}} = recv(),
-    Frame = binary:copy(<<3, 0>>, 160),
+    {connected, _} = stream_event(S),
     [
         ok = chappe_audio_test_ws:send(C, {binary, Frame})
-     || _ <- lists:seq(1, 10)
+     || _ <- lists:seq(1, N)
     ],
-    [{chappe_audio, S, {frame, Frame}} = recv() || _ <- lists:seq(1, 10)],
+    [{frame, Frame} = stream_event(S) || _ <- lists:seq(1, N)],
     ?assert(is_pid(maps:get(recording, chappe_audio:info(S)))),
     ok = chappe_audio:close(S),
+    {closed, normal} = stream_event(S).
+
+stream_event(S) ->
     receive
-        {chappe_audio, S, {closed, normal}} -> ok
-    after 5000 -> ct:fail(not_closed)
-    end,
-    [#{source := <<"fork">>, bytes := Bytes, duration_ms := 200}] =
-        chappe_audio_store:find(Ref),
-    ?assertEqual(44 + 3200, Bytes),
-    chappe_audio:stop_listener(L).
+        {chappe_audio, S, Event} -> Event
+    after 5000 -> ct:fail(no_stream_event)
+    end.
 
 bad_arguments(Config) ->
     ?assertEqual({error, badarg}, chappe_audio_store:open(#{}, #{})),

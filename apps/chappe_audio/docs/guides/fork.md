@@ -58,12 +58,21 @@ supervisor. A bad option raises `{bad_option, Key}`.
 ## Open a stream and start the fork
 
 ```erlang
+{ok, Stream, Url} = chappe_audio:open(L, #{ref => CallRef}),
+ok = chappe_mrf:fork_audio_start(Ep, Url, #{metadata => <<"{\"call\":\"42\"}">>}).
+```
+
+The stream and the fork both default to 16000 Hz mono. Declare `format`
+whenever you start the fork with another rate or in stereo, or the stream
+reads the audio at the wrong rate (a stored file then plays at the wrong
+speed):
+
+```erlang
 {ok, Stream, Url} = chappe_audio:open(L, #{
     ref => CallRef,
-    format => #{rate => 8000, channels => 1}
+    format => #{rate => 8000, channels => 2}
 }),
-ok = chappe_mrf:fork_audio_start(Ep, Url, #{mix => mono, rate => 8000,
-                                            metadata => <<"{\"call\":\"42\"}">>}).
+ok = chappe_mrf:fork_audio_start(Ep, Url, #{mix => stereo, rate => 8000}).
 ```
 
 `Url` carries the stream's own path and a random token as `?token=`.
@@ -75,8 +84,8 @@ connect within `connect_timeout` (30 s) closes the stream.
 Without chappe_mrf, the commands are the modules' own:
 
 ```
-uuid_audio_fork <uuid> start <url> mono 8000 audio_fork {"call":"42"}
-uuid_audio_stream <uuid> start <url> mono 8k {"call":"42"}
+uuid_audio_fork <uuid> start <url> mono 16000 audio_fork {"call":"42"}
+uuid_audio_stream <uuid> start <url> mono 16k {"call":"42"}
 ```
 
 ## Receive the audio
@@ -100,11 +109,12 @@ The events keep this shape with or without a `ref`; read the stream's ref
 with `chappe_audio:ref(Stream)`.
 
 - `{frame, Pcm}` is one WebSocket message: 16-bit signed little-endian PCM
-  at the rate you started the fork with, usually 20 ms. In stereo the two
-  channels are interleaved, the caller on the left. A stereo fork of
-  mod_audio_stream sends only while both directions carry audio (nothing
-  arrives on a channel with nothing bridged, or while a prompt plays into
-  it): fork in `mono` or `mixed` if you need the caller's audio regardless.
+  at the rate you started the fork with (16000 by default), usually 20 ms.
+  In stereo the two channels are interleaved, the caller on the left. A
+  stereo fork of mod_audio_stream sends only while both directions carry
+  audio (nothing arrives on a channel with nothing bridged, or while a
+  prompt plays into it): fork in `mono` or `mixed` if you need the
+  caller's audio regardless.
 - `{text, Bin}` is the fork's metadata first, then any text it sends.
 - `{closed, Why}` is always the last event. `Why` is `normal` (you called
   `close/1`), `peer_closed` (the fork stopped, or the connection ended for

@@ -54,7 +54,11 @@ never listed.
 ok = chappe_mrf:fork_audio_start(Ep, Url, #{mix => stereo, rate => 16000}).
 ```
 
-The owner still gets the frames.
+The owner still gets the frames. The stream and the fork both default to
+16000 Hz mono: you can leave `format` out for a fork started without
+`mix` or `rate`, and you must declare it for any other fork (`#{rate =>
+8000}` for an 8 kHz one). The file's header takes the declared format, so
+a wrong one makes the recording play at the wrong speed.
 
 ## Record on FreeSWITCH
 

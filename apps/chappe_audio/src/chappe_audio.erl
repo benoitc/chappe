@@ -12,7 +12,8 @@
 %% {ok, L} = chappe_audio:listen(#{port => 8090, ip => {0, 0, 0, 0},
 %%                                 url => <<"ws://10.0.0.5:8090">>}),
 %% {ok, Stream, Url} = chappe_audio:open(L, #{ref => CallRef}),
-%% ok = chappe_mrf:fork_audio_start(Ep, Url, #{mix => mono, rate => 8000}),
+%% %% both default to 16000 Hz mono; declare format for any other fork
+%% ok = chappe_mrf:fork_audio_start(Ep, Url, #{}),
 %% receive {chappe_audio, Stream, {frame, Pcm}} -> ... end.
 %% '''
 %%
@@ -79,9 +80,11 @@
 %% owner: the process that gets the events (default the caller), ref:
 %% the app's opaque binary for the call, in every event and the pg
 %% group, format: the rate and channels the fork was started with
-%% (default 8000 and 1), max_queue_bytes: the bytes of frames waiting at
-%% the owner past which one is dropped (default 8 MiB), max_queue: the
-%% bound on events waiting at the
+%% (default 16000 and 1, the rate chappe_esl forks at by default, mono:
+%% declare it whenever the fork is started with another),
+%% max_queue_bytes: the bytes of frames waiting at the owner past which
+%% one is dropped
+%% (default 8 MiB), max_queue: the bound on events waiting at the
 %% owner (default 500, 10 s of 20 ms frames), connect_timeout: ms to
 %% wait for the fork (default 30000), store: default writes the stream to
 %% the recording store (chappe_audio_store) under its ref, or its id when
@@ -334,7 +337,8 @@ open_opt(_, _) -> false.
 pos(N) -> is_integer(N) andalso N > 0.
 
 format_ok(F) ->
-    Rate = maps:get(rate, F, 8000),
-    Ch = maps:get(channels, F, 1),
-    is_integer(Rate) andalso Rate > 0 andalso (Ch =:= 1 orelse Ch =:= 2) andalso
-        maps:size(maps:without([rate, channels], F)) =:= 0.
+    lists:all(fun format_key/1, maps:to_list(F)).
+
+format_key({rate, R}) -> pos(R);
+format_key({channels, C}) -> C =:= 1 orelse C =:= 2;
+format_key(_) -> false.
