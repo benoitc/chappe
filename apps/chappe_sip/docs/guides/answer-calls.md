@@ -66,13 +66,23 @@ the dialog and reported as `{auto_answered, Event}`:
 A re-INVITE or UPDATE the dialog answered 200 is also reported as what it
 did to the session, after its `auto_answered`:
 
+Here the call's prompt plays through an rtpengine session `S`
+(`chappe_sip_media`): it stops while the peer holds, and starts again when
+the peer is back.
+
 ```erlang
-loop(Dialog) ->
+loop(Dialog, S) ->
     receive
-        {chappe_sip_dialog, Dialog, hold, _Req} -> moh_start(), loop(Dialog);
-        {chappe_sip_dialog, Dialog, unhold, _Req} -> moh_stop(), loop(Dialog);
-        {chappe_sip_dialog, Dialog, refresh, _Req} -> loop(Dialog);
-        {chappe_sip_dialog, Dialog, destroy, _} -> ok
+        {chappe_sip_dialog, Dialog, hold, _Req} ->
+            _ = chappe_sip_media:stop_play(S, #{}),
+            loop(Dialog, S);
+        {chappe_sip_dialog, Dialog, unhold, _Req} ->
+            ok = chappe_sip_media:play(S, #{file => <<"/media/menu.wav">>}),
+            loop(Dialog, S);
+        {chappe_sip_dialog, Dialog, refresh, _Req} ->
+            loop(Dialog, S);
+        {chappe_sip_dialog, Dialog, destroy, _} ->
+            ok
     end.
 ```
 
@@ -81,6 +91,8 @@ loop(Dialog) ->
 - `refresh`: no offer, or an offer that keeps the hold state (a session
   timer refresh, say).
 - A claimed `modify` or `update` gets none of these: you have the request.
+- On a B2BUA call, `hold_music` plays music to the party left on hold
+  for you (see [Play music on hold](b2bua-reinvite.md#play-music-on-hold)).
 
 Whether claimed or not, the dialog keeps `chappe_sip_dialog:remote_sdp/1` (the
 peer's SDP) and `chappe_sip_dialog:local_sdp/1` (yours) up to date across

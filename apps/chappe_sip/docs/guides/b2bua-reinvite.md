@@ -63,13 +63,96 @@ Pass `notify` to get an event each time an offer puts the call on hold (no
 stream left receiving, RFC 3264 8.4) or takes it off:
 
 ```erlang
-{ok, #{b2b := {_, Ref}} = Legs} =
-    chappe_sip:create_b2bua(Req, Res, Callee, #{notify => self()}),
+{ok, #{b2b := {_, Ref} = B2b} = Legs} =
+    chappe_sip:create_b2bua(Req, Res, Callee, #{
+        media => anchor, notify => self()
+    }),
 spawn_link(fun() -> chappe_sip_b2b:relay(Legs) end),
-receive {chappe_sip_b2b, Ref, {hold, Leg}} -> play_music_to(other(Leg)) end.
+receive
+    {chappe_sip_b2b, Ref, {hold, a}} ->
+        ok = chappe_sip_b2b:music(B2b, b, <<"/media/queue.wav">>)
+end.
 ```
 
 The events are `{hold, a | b}` and `{unhold, a | b}`; `a` is the caller.
+An event comes with the offer; when the offer is refused (by the other
+leg, rtpengine or your hook), the call keeps its hold as it was and you
+get the event back: `{unhold, a}` after a refused `{hold, a}`.
+For music on hold with no code of your own, use `hold_music` (next
+section).
+
+## Play music on hold
+
+On an anchored call, give `hold_music` a media file rtpengine can read.
+When one party holds, rtpengine plays the file to the other party until
+the hold ends:
+
+```erlang
+chappe_sip:create_b2bua(Req, Res, Callee, #{
+    media => anchor,
+    hold_music => <<"/media/moh-16k.wav">>,
+    notify => self()
+}).
+```
+
+- The music starts once the held party has answered the hold. It loops
+  until the resume, and the held party hears it in its own codec: G.722
+  and Opus parties in wideband, PCMU parties at 8 kHz. What the holding
+  phone still sends is blocked while the music plays.
+- A hold sent with `a=inactive` reaches the held party as `a=sendonly`, so
+  it can receive the music. The holding phone still gets `a=inactive` in
+  every answer to it (a 183's and the 2xx's). When the held party makes
+  an offer of its own and the holding phone answers it `a=inactive`,
+  rtpengine is told the holder sends, so the music still flows.
+- On resume, the music stops before the resume goes to the other party.
+  A hold refresh (another hold offer while held) keeps it playing.
+- A party holds by its own offer. Answering the other party's hold with
+  `a=inactive` or `a=sendonly` does not count, and a party that holds the
+  call itself gets no music.
+- A hold or a resume that fails changes nothing: the other party refuses
+  it (491 on crossing re-INVITEs, 488), rtpengine or your `rewrite_sdp`
+  refuses it or its answer, or a `set_media/2` it came with fails. The
+  call keeps its hold and its music, and `notify` gets the hold event
+  back (`{unhold, Leg}` after a refused hold).
+- The music stops when the call ends, and while a party changes
+  (`replace_b/3`, `replace_leg/4`, a transfer). Once the call has its new
+  party, the music follows the hold as it is then. A blind transferee
+  hears no music while the transfer target rings.
+- `notify` gets `{music, Leg, on | off}`, `Leg` being the party that
+  hears it. When rtpengine refuses the file (a missing file, a daemon
+  built without transcoding), it gets `{music_failed, Leg, Why}`; the hold
+  still goes through, and the held party hears silence. That file is
+  not asked again until the hold ends.
+- When rtpengine fails to stop the music, `notify` gets `{music_failed,
+  Leg, Why}` too, the music stays in `info/1` (rtpengine may still play
+  it), and the stop is tried again at the call's next exchange.
+- Without `hold_music`, a hold and a resume pass exactly as the phones
+  sent them, SDP included.
+- `hold_music` is a non-empty binary, or `undefined` for no music.
+  `create_b2bua/4` refuses anything else with `{error, {bad_option,
+  hold_music}}` before it calls B (A gets 500). `relay/2` and
+  `relay_async/2` take it too, over the one given to `create_b2bua/4`
+  (`undefined` turns that music off); with a bad one they end the call (a
+  BYE to each leg) and return the same error. A direct call plays no
+  music.
+
+Music you start with `chappe_sip_b2b:music/3` follows its own rule:
+
+- It replaces the hold's music and plays until you stop it, through a
+  resume or a new hold.
+- Once you stop it, or rtpengine refuses your file, the hold's music
+  comes back if the hold is still on.
+- While any music plays to a party, what the other party sends it is
+  blocked; that ends when the music stops. Stop the music you started
+  when the call resumes, or the two parties do not hear each other.
+
+The file is read by rtpengine, so give a path on the rtpengine host. A
+16 kHz file serves every codec: rtpengine resamples it for 8 kHz parties.
+To mix the music while the call converts a party, run rtpengine with
+`--audio-player=play-media`.
+
+To play music yourself, call `chappe_sip_b2b:music/3` (see [Call
+control](b2bua-call-control.md#play-music-to-a-party)).
 
 ## Hold and resume on a converted leg
 
@@ -131,10 +214,10 @@ yourself.
 
 ## Where it lives
 
-- Modules: `chappe_sip_b2b_relay`, `chappe_sip_b2b_media`,
+- Modules: `chappe_sip_b2b_relay`, `chappe_sip_b2b_media`, `chappe_sip_b2b_music`,
   `chappe_sip_b2b_early`, `chappe_sip_dialog` (`modify/3`, `ack/2`).
 - Tests: `chappe_sip_b2b_relay_SUITE` (`reinvite_toward_mixer_keeps_codec`,
   `reinvite_toward_mixer_rewrites_before_the_cut`,
   `reinvite_after_relayed_offer_keeps_codec`, `reinvite_plain_untouched` for
-  the converted leg).
+  the converted leg); `chappe_sip_b2b_moh_SUITE` for music on hold.
 - Lab: `make interop-sbc` (`apps/chappe_sip/interop/sbc`).

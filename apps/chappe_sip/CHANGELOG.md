@@ -49,6 +49,16 @@ says how apps are released.
   them. A server that takes only G.711 refuses it and the room goes on.
 - The call details of a B2BUA call now list the codecs each leg was
   answered with.
+- Music on hold for calls bridged through rtpengine. Give the call a music
+  file and, when one party holds, the other hears it until the hold ends,
+  in its own codec: wideband on G.722 and Opus, 8 kHz on G.711. Before,
+  the held party heard silence. A party that holds with "inactive" is
+  passed on as "send only", so the other party can receive the music.
+  Your app is told when the music starts and stops, and when rtpengine
+  cannot play the file; the hold goes through either way. Without the
+  option, holds work as before.
+- Your app can start and stop music to either party of a bridged call
+  itself, for a queue or a park.
 
 ### Changed
 
@@ -59,6 +69,15 @@ says how apps are released.
 
 ### Fixed
 
+- A hold or a resume that failed on a bridged call still counted, as if
+  it had gone through: the other party refused it (two re-INVITEs that
+  crossed, a 488), your SDP hook or rtpengine refused it or its answer,
+  or a switch to direct media it came with failed. The call now keeps its
+  hold as it was, and your app is told the hold went back.
+- When a bridged call moved to a new party (a replaced leg, a transfer),
+  the party that stayed could be reported as holding the call, only
+  because it had answered the other party's hold with "inactive". A
+  party now holds the call only by its own offers.
 - A SIPREC stream recorded by chappe's server could go silent after a
   party change when the server learns where each stream comes from (as
   it must behind Docker's NAT): the client taps the new party from
