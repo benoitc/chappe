@@ -45,7 +45,7 @@
 -export([
     room_recorded/1,
     room_not_up/1,
-    room_16khz_refused/1,
+    room_16khz_recorded/1,
     server_sink_bound/1,
     server_metadata_update/1,
     room_ends_recording/1,
@@ -104,6 +104,20 @@
     server_rtcp_port_only/1,
     server_hold_offer_keeps_rtcp/1
 ]).
+-export([
+    server_takes_l16/1,
+    server_codecs/1,
+    server_sink_gets_format/1,
+    server_reoffer_changes_rate/1,
+    server_reoffer_learns_source/1,
+    b2b_info_codecs/1,
+    hd_party_offered_l16/1,
+    narrowband_party_offered_pcmu/1,
+    retap_after_move_offers_l16/1,
+    hold_resume_stays_narrowband/1,
+    server_restart_tells_notify_only/1,
+    server_sink_restart_tells_format/1
+]).
 
 all() ->
     [
@@ -134,7 +148,7 @@ all() ->
         server_metadata_update,
         room_recorded,
         room_not_up,
-        room_16khz_refused,
+        room_16khz_recorded,
         room_ends_recording,
         recording_over_tls,
         server_writes_audio_store,
@@ -178,7 +192,19 @@ all() ->
         server_srtcp_report,
         server_reoffer_toggles_rtcp_mux,
         server_rtcp_port_only,
-        server_hold_offer_keeps_rtcp
+        server_hold_offer_keeps_rtcp,
+        server_takes_l16,
+        server_codecs,
+        server_sink_gets_format,
+        server_reoffer_changes_rate,
+        server_reoffer_learns_source,
+        b2b_info_codecs,
+        hd_party_offered_l16,
+        narrowband_party_offered_pcmu,
+        retap_after_move_offers_l16,
+        hold_resume_stays_narrowband,
+        server_restart_tells_notify_only,
+        server_sink_restart_tells_format
     ].
 
 -define(UA, chappe_sip_test_ua).
@@ -1246,21 +1272,48 @@ room_not_up(_Config) ->
         chappe_sip_siprec:start({room, <<"a b">>}, srs_uri(1), #{})
     ).
 
-%% SIPREC of a 16 kHz room is refused for now (decision 0017): the
-%% recording's leg would be L16, which a recording server is not offered.
-%% The room and its party go on.
-room_16khz_refused(_Config) ->
+%% A 16 kHz room is recorded at 16 kHz (decision 0017): its leg offers
+%% the room's own format, L16/16000, and chappe's server stores the mix at
+%% that rate. A server that takes G.711 alone has no stream left and
+%% refuses the recording (no_streams, 488); the room and its party go on.
+%% req: SIPREC-03
+room_16khz_recorded(_Config) ->
+    persistent_term:put(chappe_sip_test_store, self()),
+    application:set_env(chappe_sip, siprec_store, chappe_sip_test_store),
     ok = chappe_sip_media:configure(#{mix => #{ip => {127, 0, 0, 1}}}),
-    _ = start_app(),
+    EP = start_app(),
+    persistent_term:put(siprec_test_opts, #{test => self(), cp => 0}),
     {ok, Party} = chappe_sip_media:session(
         #{call_id => <<"room-party-hd">>},
         #{capability => conference}
     ),
     {ok, _} = chappe_sip_media:conference(Party, <<"r-hd">>, #{rate => 16000}),
     {ok, Rec} = chappe_sip_siprec:start(
-        {room, <<"r-hd">>}, srs_uri(?UA:pick()), #{}
+        {room, <<"r-hd">>}, store_uri(EP), #{call_ref => <<"room-r-hd">>}
     ),
-    {stopped, #{reason := {error, {unsupported, {rate, 16000}}}}} = event(Rec),
+    {started, _} = event(Rec),
+    #{answer := Answer, streams := [_]} = got(srs_served),
+    {_, [M]} = chappe_sip_sdp:sections(Answer),
+    ?assertMatch([_], fmts(M)),
+    ?assertMatch([<<"a=rtpmap:", _/binary>>], rtpmaps(M)),
+    ?assertMatch({_, _}, binary:match(hd(rtpmaps(M)), <<" L16/16000">>)),
+    {StoreRec, #{format := Format, call_ref := <<"room-r-hd">>}, _} = got3(
+        store_open
+    ),
+    ?assertEqual(#{rate => 16000, channels => 1}, Format),
+    receive
+        {store_write, StoreRec, Pcm} ->
+            ?assert(byte_size(Pcm) > 0 andalso byte_size(Pcm) rem 2 =:= 0)
+    after 3000 -> ct:fail(no_room_audio)
+    end,
+    ok = chappe_sip_siprec:stop(Rec),
+    {stopped, #{reason := stopped}} = event(Rec),
+    persistent_term:put(siprec_test_srs_opts, #{codecs => [pcmu, pcma]}),
+    {ok, Rec2} = chappe_sip_siprec:start(
+        {room, <<"r-hd">>}, ports_uri(EP), #{}
+    ),
+    ?assertEqual({error, no_streams}, got(srs_served)),
+    {stopped, #{reason := {rejected, 488}}} = event(Rec2),
     ?assertMatch(#{rate := 16000}, chappe_sip_media:info(Party)),
     ok = chappe_sip_media:stop(Party).
 
@@ -3071,6 +3124,415 @@ server_hold_offer_keeps_rtcp(_Config) ->
     ?assert(is_process_alive(S1)),
     [gen_udp:close(S) || S <- [A, ARtcp]].
 
+%% ---- HD ----
+
+%% chappe's server takes L16 when the offer lists it: a store sink records
+%% at the stream's rate, the answer names the L16 format alone, and the
+%% stream's samples (network order) are written as little-endian PCM.
+%% req: SIPREC-02
+server_takes_l16(_Config) ->
+    persistent_term:put(chappe_sip_test_store, self()),
+    application:set_env(chappe_sip, siprec_store, chappe_sip_test_store),
+    #{ep := EP} = call(),
+    {ok, Src} = gen_udp:open(0, [binary, {ip, ?LO}]),
+    {R, _Peer} = wire_rs_session(
+        EP, <<"sip:store@127.0.0.1">>, hd_offer(<<"1">>, Src, <<"96">>)
+    ),
+    ?assertEqual(200, ?UA:status(R)),
+    {_, [M]} = chappe_sip_sdp:sections(?UA:body(R)),
+    ?assertEqual([<<"96">>], fmts(M)),
+    ?assertEqual([<<"a=rtpmap:96 L16/16000">>], rtpmaps(M)),
+    {StoreRec, #{format := Format}, _} = got3(store_open),
+    ?assertEqual(#{rate => 16000, channels => 1}, Format),
+    #{streams := [#{port := P}]} = got(srs_served),
+    ok = gen_udp:send(Src, ?LO, P, rtp(96, 1, be16([1, -2, 300]))),
+    receive
+        {store_write, StoreRec, Pcm} -> ?assertEqual(le16([1, -2, 300]), Pcm)
+    after 2000 -> ct:fail(no_write)
+    end,
+    gen_udp:close(Src).
+
+%% A process sink takes G.711 unless it asks for L16, codecs => [pcmu]
+%% keeps a server at 8 kHz, and a codec the server does not know is
+%% refused 500.
+%% req: SIPREC-02
+server_codecs(_Config) ->
+    #{ep := EP} = call(),
+    {ok, Src} = gen_udp:open(0, [binary, {ip, ?LO}]),
+    Offer = hd_offer(<<"1">>, Src, <<"96">>),
+    R1 = wire_rs(EP, <<"sip:sink@127.0.0.1">>, Offer),
+    {_, [M1]} = chappe_sip_sdp:sections(?UA:body(R1)),
+    ?assertEqual([<<"0">>], fmts(M1)),
+    #{streams := [_]} = got(srs_served),
+    persistent_term:put(siprec_test_srs_opts, #{codecs => [pcmu]}),
+    R2 = wire_rs(EP, <<"sip:ports@127.0.0.1">>, Offer),
+    {_, [M2]} = chappe_sip_sdp:sections(?UA:body(R2)),
+    ?assertEqual([<<"0">>], fmts(M2)),
+    #{streams := [_]} = got(srs_served),
+    persistent_term:put(siprec_test_srs_opts, #{codecs => [g722]}),
+    R3 = wire_rs(EP, <<"sip:ports@127.0.0.1">>, Offer),
+    ?assertEqual(500, ?UA:status(R3)),
+    ?assertEqual({error, badarg}, got(srs_served)),
+    gen_udp:close(Src).
+
+%% A process sink that takes L16 hears the stream's format before its
+%% audio.
+%% req: SIPREC-02
+server_sink_gets_format(_Config) ->
+    #{ep := EP} = call(),
+    {ok, Src} = gen_udp:open(0, [binary, {ip, ?LO}]),
+    persistent_term:put(siprec_test_srs_opts, #{codecs => [l16, pcmu]}),
+    R = wire_rs(
+        EP, <<"sip:ports@127.0.0.1">>, hd_offer(<<"1">>, Src, <<"97">>)
+    ),
+    {_, [M]} = chappe_sip_sdp:sections(?UA:body(R)),
+    ?assertEqual([<<"97">>], fmts(M)),
+    #{streams := [#{pid := S, port := P}]} = got(srs_served),
+    ok = gen_udp:send(Src, ?LO, P, rtp(97, 1, be16([5, 6]))),
+    ?assertEqual({format, #{rate => 16000, channels => 1}}, from_stream(S)),
+    ?assertEqual({audio, le16([5, 6])}, from_stream(S)),
+    gen_udp:close(Src).
+
+%% A re-offer that renumbers L16 keeps the stream's receiver and its
+%% recording; one that moves the stream to PCMU (another rate) closes the
+%% recording, opens one at 8 kHz on a new receiver and tells the notify
+%% process.
+%% req: SIPREC-02
+server_reoffer_changes_rate(_Config) ->
+    persistent_term:put(chappe_sip_test_store, self()),
+    application:set_env(chappe_sip, siprec_store, chappe_sip_test_store),
+    #{ep := EP} = call(),
+    {ok, Src} = gen_udp:open(0, [binary, {ip, ?LO}]),
+    persistent_term:put(siprec_test_srs_opts, #{
+        store => default, notify => self()
+    }),
+    {R, Peer} = wire_rs_session(
+        EP, <<"sip:ports@127.0.0.1">>, hd_offer(<<"1">>, Src, <<"96">>)
+    ),
+    ?assertEqual(200, ?UA:status(R)),
+    #{dialog := D, streams := [#{pid := S1, port := P1}]} = got(srs_served),
+    {Rec1, #{format := #{rate := 16000}}, _} = got3(store_open),
+    Peer ! {reinvite, hd_offer(<<"2">>, Src, <<"98">>)},
+    {_, [M2]} = chappe_sip_sdp:sections(?UA:body(got(wire_reinvite))),
+    ?assertEqual([<<"98">>], fmts(M2)),
+    ?assertEqual([<<"a=rtpmap:98 L16/16000">>], rtpmaps(M2)),
+    ?assertEqual(P1, m_port(M2)),
+    ?assert(is_process_alive(S1)),
+    ok = gen_udp:send(Src, ?LO, P1, rtp(98, 1, be16([9]))),
+    receive
+        {store_write, Rec1, Pcm} -> ?assertEqual(le16([9]), Pcm)
+    after 2000 -> ct:fail(no_write)
+    end,
+    Peer ! {reinvite, pcmu_offer(<<"3">>, Src)},
+    {_, [M3]} = chappe_sip_sdp:sections(?UA:body(got(wire_reinvite))),
+    ?assertEqual([<<"0">>], fmts(M3)),
+    ?assertNot(is_process_alive(S1)),
+    receive
+        {store_close, Rec1, _} -> ok
+    after 2000 -> ct:fail(no_close)
+    end,
+    {_Rec2, #{format := #{rate := 8000}}, _} = got3(store_open),
+    receive
+        {chappe_sip_siprec_srs, D,
+            {restarted, #{
+                label := <<"1">>,
+                pid := S2,
+                format := #{rate := 8000, channels := 1}
+            }}} ->
+            ?assert(is_process_alive(S2))
+    after 2000 -> ct:fail(no_restarted)
+    end,
+    gen_udp:close(Src).
+
+%% rtp_source => learn: a re-offer that moves the stream (the re-tap of a
+%% party change sends from a new rtpengine port) makes its receiver learn
+%% its source again, a late packet of the old source dropped, and the
+%% stream keeps its receiver. A re-offer that leaves the stream where it
+%% was relearns nothing.
+%% req: R3264-8.3.1-1
+server_reoffer_learns_source(_Config) ->
+    #{ep := EP} = call(),
+    {ok, A} = gen_udp:open(0, [binary, {ip, ?LO}]),
+    {ok, B} = gen_udp:open(0, [binary, {ip, ?LO}]),
+    persistent_term:put(siprec_test_srs_opts, #{rtp_source => learn}),
+    {R, Peer} = wire_rs_session(
+        EP, <<"sip:ports@127.0.0.1">>, pcmu_offer(<<"1">>, A)
+    ),
+    ?assertEqual(200, ?UA:status(R)),
+    %% a learned stream has no source to show, as before
+    #{streams := [#{pid := S1, port := P1, remote := undefined}]} = got(
+        srs_served
+    ),
+    Frame = fun(Seq) -> rtp(0, Seq, <<0:1280>>) end,
+    ok = gen_udp:send(A, ?LO, P1, Frame(1)),
+    {audio, _} = from_stream(S1),
+    Peer ! {reinvite, pcmu_offer(<<"2">>, B)},
+    ?assertEqual(200, ?UA:status(got(wire_reinvite))),
+    ok = gen_udp:send(A, ?LO, P1, Frame(2)),
+    none = from_stream(S1, 300),
+    ok = gen_udp:send(B, ?LO, P1, Frame(3)),
+    {audio, _} = from_stream(S1),
+    Peer ! {reinvite, pcmu_offer(<<"3">>, B)},
+    ?assertEqual(200, ?UA:status(got(wire_reinvite))),
+    ok = gen_udp:send(B, ?LO, P1, Frame(4)),
+    {audio, _} = from_stream(S1),
+    ok = gen_udp:send(A, ?LO, P1, Frame(5)),
+    none = from_stream(S1, 300),
+    ?assert(is_process_alive(S1)),
+    gen_udp:close(A),
+    gen_udp:close(B).
+
+%% chappe_sip_b2b:info/1 names the codecs each leg was answered with; a
+%% replace_b/3 changes B's to the new party's.
+b2b_info_codecs(_Config) ->
+    #{b2b := B2b} = call(),
+    ?assertMatch(
+        #{codecs := #{a := [<<"PCMU">>], b := [<<"PCMU">>]}},
+        chappe_sip_b2b:info(B2b)
+    ),
+    ok = chappe_sip_b2b:replace_b(B2b, callee_peer(l16_sdp()), #{}),
+    ?assertMatch(
+        #{codecs := #{a := [<<"PCMU">>], b := [<<"L16/16000">>]}},
+        chappe_sip_b2b:info(B2b)
+    ).
+
+%% chappe's client offers the recording server L16 at 16 kHz besides PCMU
+%% for a party on a wideband codec (G.722 here); the app's own codec rules.
+%% req: SIPREC-01
+hd_party_offered_l16(_Config) ->
+    #{b2b := B2b} = call(#{
+        media => anchor,
+        caller_sdp => g722_sdp(<<"caller">>),
+        callee_sdp => g722_sdp(<<"callee">>)
+    }),
+    _ = drain(),
+    SP = ?UA:pick(),
+    srs(SP, fun(_Sock, _D, _Src) -> ok end),
+    {ok, Rec} = chappe_sip_siprec:start(B2b, srs_uri(SP), #{}),
+    {started, _} = event(Rec),
+    Hd = #{<<"transcode">> => [<<"L16/16000">>, <<"PCMU">>]},
+    ?assertEqual([Hd, Hd], sub_codecs(drain())),
+    ok = chappe_sip_siprec:stop(Rec),
+    {stopped, _} = event(Rec),
+    SP2 = ?UA:pick(),
+    srs(SP2, fun(_Sock, _D, _Src) -> ok end),
+    {ok, Rec2} = chappe_sip_siprec:start(B2b, srs_uri(SP2), #{
+        codec => #{transcode => [<<"PCMA">>]}
+    }),
+    {started, _} = event(Rec2),
+    Own = #{<<"transcode">> => [<<"PCMA">>]},
+    ?assertEqual([Own, Own], sub_codecs(drain())),
+    ok = chappe_sip_siprec:stop(Rec2).
+
+%% A party on G.711 is tapped as before: PCMU alone, no L16 offered. A
+%% proof: it passes on the code before HD SIPREC too.
+%% req: SIPREC-01
+narrowband_party_offered_pcmu(_Config) ->
+    #{b2b := B2b} = call(),
+    _ = drain(),
+    SP = ?UA:pick(),
+    srs(SP, fun(_Sock, _D, _Src) -> ok end),
+    {ok, Rec} = chappe_sip_siprec:start(B2b, srs_uri(SP), #{}),
+    {started, _} = event(Rec),
+    Nb = #{<<"transcode">> => [<<"PCMU">>]},
+    ?assertEqual([Nb, Nb], sub_codecs(drain())),
+    ok = chappe_sip_siprec:stop(Rec).
+
+%% A party change decides again: after a move into a 16 kHz room (B now
+%% answered L16/16000), the re-tap of B offers L16 and PCMU, from B's tag
+%% alone; the caller's tap is left as it was.
+%% req: SIPREC-01
+retap_after_move_offers_l16(_Config) ->
+    #{b2b := B2b} = call(),
+    SP = ?UA:pick(),
+    srs(SP, fun(Sock, _D, _Src) -> reinvites(Sock, 1) end),
+    {ok, Rec} = chappe_sip_siprec:start(B2b, srs_uri(SP), #{}),
+    {started, _} = event(Rec),
+    _ = drain(),
+    ok = chappe_sip_b2b:replace_b(B2b, callee_peer(l16_sdp()), #{}),
+    {_Re, _} = got(srs_reinvite),
+    {updated, _} = event(Rec),
+    Subs = [
+        C
+     || {rtpe_cmd, #{<<"command">> := <<"subscribe request">>} = C} <- drain()
+    ],
+    ?assertMatch(
+        [
+            #{
+                <<"from-tag">> := <<"btag">>,
+                <<"codec">> := #{
+                    <<"transcode">> := [<<"L16/16000">>, <<"PCMU">>]
+                }
+            }
+        ],
+        Subs
+    ),
+    ok = chappe_sip_siprec:stop(Rec).
+
+%% A party that holds and resumes re-offers every codec it has, here
+%% G.722 first: what info/1 names for each leg, and the tap, stay the
+%% codec both sides agreed on, so a PCMU call is still recorded in PCMU.
+%% req: SIPREC-01
+hold_resume_stays_narrowband(_Config) ->
+    #{b2b := B2b, callee := Callee} = call(),
+    Callee !
+        {reinvite, g722_sdp(<<"callee">>, <<"1">>, <<"sendonly">>), self()},
+    ?assertEqual(200, ?UA:status(got(b_reinvited))),
+    Callee !
+        {reinvite, g722_sdp(<<"callee">>, <<"2">>, <<"sendrecv">>), self()},
+    ?assertEqual(200, ?UA:status(got(b_reinvited))),
+    ?assertMatch(
+        #{codecs := #{a := [<<"PCMU">>], b := [<<"PCMU">>]}},
+        chappe_sip_b2b:info(B2b)
+    ),
+    _ = drain(),
+    SP = ?UA:pick(),
+    srs(SP, fun(_Sock, _D, _Src) -> ok end),
+    {ok, Rec} = chappe_sip_siprec:start(B2b, srs_uri(SP), #{}),
+    {started, _} = event(Rec),
+    Nb = #{<<"transcode">> => [<<"PCMU">>]},
+    ?assertEqual([Nb, Nb], sub_codecs(drain())),
+    ok = chappe_sip_siprec:stop(Rec).
+
+%% A stream whose receiver starts again (here a=rtcp-mux added) tells a
+%% notify process the app named, never a sink that did not ask.
+%% req: SIPREC-02
+server_restart_tells_notify_only(_Config) ->
+    #{ep := EP} = call(),
+    {ok, Src} = gen_udp:open(0, [binary, {ip, ?LO}]),
+    Sdp = fun(V, Mux) ->
+        <<"v=0\r\no=src 1 ", V/binary,
+            " IN IP4 127.0.0.1\r\ns=-\r\nc=IN IP4 127.0.0.1\r\nt=0 0\r\n"
+            "m=audio ", (lport(Src))/binary, " RTP/AVP 0\r\n", Mux/binary,
+            "a=sendonly\r\na=label:1\r\n">>
+    end,
+    {R, Peer} = wire_rs_session(
+        EP, <<"sip:sink@127.0.0.1">>, Sdp(<<"1">>, <<>>)
+    ),
+    ?assertEqual(200, ?UA:status(R)),
+    #{streams := [#{pid := S1}]} = got(srs_served),
+    Peer ! {reinvite, Sdp(<<"2">>, <<"a=rtcp-mux\r\n">>)},
+    ?assertEqual(200, ?UA:status(got(wire_reinvite))),
+    ?assertNot(is_process_alive(S1)),
+    receive
+        {chappe_sip_siprec_srs, _, {restarted, _}} = M -> ct:fail({told, M})
+    after 500 -> ok
+    end,
+    gen_udp:close(Src).
+
+%% A process sink that took L16 hears the format again when its stream
+%% starts over at another rate: 8000 for PCMU.
+%% req: SIPREC-02
+server_sink_restart_tells_format(_Config) ->
+    #{ep := EP} = call(),
+    {ok, Src} = gen_udp:open(0, [binary, {ip, ?LO}]),
+    persistent_term:put(siprec_test_srs_opts, #{
+        codecs => [l16, pcmu], notify => self()
+    }),
+    {R, Peer} = wire_rs_session(
+        EP, <<"sip:ports@127.0.0.1">>, hd_offer(<<"1">>, Src, <<"96">>)
+    ),
+    ?assertEqual(200, ?UA:status(R)),
+    #{streams := [#{pid := S1, port := P1}]} = got(srs_served),
+    ok = gen_udp:send(Src, ?LO, P1, rtp(96, 1, be16([1]))),
+    ?assertEqual({format, #{rate => 16000, channels => 1}}, from_stream(S1)),
+    {audio, _} = from_stream(S1),
+    Peer ! {reinvite, pcmu_offer(<<"2">>, Src)},
+    {_, [M2]} = chappe_sip_sdp:sections(?UA:body(got(wire_reinvite))),
+    ?assertEqual([<<"0">>], fmts(M2)),
+    S2 =
+        receive
+            {chappe_sip_siprec_srs, _, {restarted, #{pid := P}}} -> P
+        after 2000 -> ct:fail(no_restarted)
+        end,
+    ok = gen_udp:send(Src, ?LO, m_port(M2), rtp(0, 2, <<16#FF>>)),
+    ?assertEqual({format, #{rate => 8000, channels => 1}}, from_stream(S2)),
+    ?assertEqual({audio, <<0:16>>}, from_stream(S2)),
+    gen_udp:close(Src).
+
+%% a party's SDP on G.722 then PCMU, at o= version V, in direction Dir
+g722_sdp(Marker, V, Dir) ->
+    <<"v=0\r\no=", Marker/binary, " 1 ", V/binary,
+        " IN IP4 127.0.0.1\r\ns=-\r\nc=IN IP4 127.0.0.1\r\nt=0 0\r\n"
+        "m=audio 40000 RTP/AVP 9 0\r\na=rtpmap:9 G722/8000\r\na=", Dir/binary,
+        "\r\n">>.
+
+%% an offer of one stream from Sock listing G.722, L16/16000 on payload
+%% type Pt, and PCMU
+hd_offer(V, Sock, Pt) ->
+    <<"v=0\r\no=src 1 ", V/binary,
+        " IN IP4 127.0.0.1\r\ns=-\r\nc=IN IP4 127.0.0.1\r\nt=0 0\r\n"
+        "m=audio ", (lport(Sock))/binary, " RTP/AVP 9 ", Pt/binary,
+        " 0\r\na=rtpmap:9 G722/8000\r\na=rtpmap:", Pt/binary,
+        " L16/16000\r\na=rtpmap:0 PCMU/8000\r\na=sendonly\r\na=label:1\r\n">>.
+
+%% an offer of one PCMU stream from Sock
+pcmu_offer(V, Sock) ->
+    <<"v=0\r\no=src 1 ", V/binary,
+        " IN IP4 127.0.0.1\r\ns=-\r\nc=IN IP4 127.0.0.1\r\nt=0 0\r\n"
+        "m=audio ", (lport(Sock))/binary,
+        " RTP/AVP 0\r\na=sendonly\r\na=label:1\r\n">>.
+
+%% a party's SDP on G.722, then PCMU
+g722_sdp(Marker) ->
+    <<"v=0\r\no=", Marker/binary,
+        " 1 0 IN IP4 127.0.0.1\r\ns=-\r\nc=IN IP4 127.0.0.1\r\nt=0 0\r\n"
+        "m=audio 40000 RTP/AVP 9 0\r\na=rtpmap:9 G722/8000\r\n">>.
+
+%% what a 16 kHz room answers: L16/16000 alone
+l16_sdp() ->
+    <<
+        "v=0\r\no=room 1 0 IN IP4 127.0.0.1\r\ns=-\r\nc=IN IP4 127.0.0.1\r\n"
+        "t=0 0\r\nm=audio 40002 RTP/AVP 96\r\na=rtpmap:96 L16/16000\r\n"
+    >>.
+
+%% a new callee that answers its INVITE with Sdp; its URI
+callee_peer(Sdp) ->
+    NP = ?UA:pick(),
+    ?UA:peer(NP, fun(Sock) ->
+        {Inv, Src} = ?UA:recv_req(Sock, <<"INVITE">>),
+        ?UA:send(
+            Sock,
+            Src,
+            ?UA:resp(Inv, 200, <<"OK">>, <<"newb">>, [contact(Sock)], Sdp)
+        ),
+        timer:sleep(infinity)
+    end),
+    <<"sip:other@127.0.0.1:", (integer_to_binary(NP))/binary>>.
+
+%% the codec of each subscription request among rtpengine's commands
+sub_codecs(Cmds) ->
+    [
+        maps:get(<<"codec">>, C, none)
+     || {rtpe_cmd, #{<<"command">> := <<"subscribe request">>} = C} <- Cmds
+    ].
+
+ports_uri(EP) ->
+    <<"sip:ports@127.0.0.1:", (integer_to_binary(EP))/binary>>.
+
+fmts(M) ->
+    [_, _, _ | Fmts] = chappe_sip_sdp:words(hd(M)),
+    Fmts.
+
+rtpmaps(M) ->
+    [L || <<"a=rtpmap:", _/binary>> = L <- M].
+
+from_stream(S) ->
+    case from_stream(S, 2000) of
+        none -> ct:fail({nothing_from, S});
+        Msg -> Msg
+    end.
+
+from_stream(S, T) ->
+    receive
+        {chappe_sip_siprec_rtp, S, Msg} -> Msg
+    after T -> none
+    end.
+
+be16(Samples) -> <<<<V:16/big-signed>> || V <- Samples>>.
+
+le16(Samples) -> <<<<V:16/little-signed>> || V <- Samples>>.
+
 rtcp_head() ->
     <<"v=0\r\no=src 1 1 IN IP4 127.0.0.1\r\ns=-\r\nc=IN IP4 127.0.0.1\r\nt=0 0\r\n">>.
 
@@ -3403,7 +3865,7 @@ call(Opts) ->
     CP = ?UA:pick(),
     Test = self(),
     persistent_term:put(siprec_test_opts, Opts#{test => Test, cp => CP}),
-    ?UA:peer(CP, fun(Sock) ->
+    Callee = ?UA:peer(CP, fun(Sock) ->
         {Inv, Src} = ?UA:recv_req(Sock, <<"INVITE">>),
         Tag = <<"btag">>,
         ?UA:send(
@@ -3415,18 +3877,19 @@ call(Opts) ->
                 <<"OK">>,
                 Tag,
                 [contact(Sock)],
-                ?UA:sdp(<<"callee">>)
+                maps:get(callee_sdp, Opts, ?UA:sdp(<<"callee">>))
             )
         ),
         {_, _} = ?UA:recv_req(Sock, <<"ACK">>),
         D = ?UA:dialog_from_invite(Sock, Inv, Tag, Src),
-        callee_loop(Sock, D)
+        callee_loop(Sock, D#{chappe => Src})
     end),
     Caller = ?UA:peer(0, fun(Sock) ->
         Inv0 = ?UA:invite(Sock, EP, #{
             call_id => ?UA:callid(),
             from_tag => <<"atag">>,
-            ruri => maps:get(ruri, Opts, <<"sip:app@127.0.0.1">>)
+            ruri => maps:get(ruri, Opts, <<"sip:app@127.0.0.1">>),
+            body => maps:get(caller_sdp, Opts, ?UA:sdp(<<"caller">>))
         }),
         Inv =
             case Opts of
@@ -3437,18 +3900,52 @@ call(Opts) ->
         R = ?UA:recv_status(Sock, 200),
         D = ?UA:dialog_from_2xx(Sock, Inv, R),
         ?UA:ack(D, EP),
-        receive
-            bye ->
-                {Bye, _} = ?UA:in_dialog(D, <<"BYE">>, [], <<>>),
-                ?UA:send(Sock, EP, Bye),
-                timer:sleep(infinity)
-        end
+        caller_loop(Sock, EP, D)
     end),
     #{b2b := B2b, call_ref := Ref} = got(legs),
-    #{b2b => B2b, call_ref => Ref, ep => EP, cp => CP, caller => Caller}.
+    #{
+        b2b => B2b,
+        call_ref => Ref,
+        ep => EP,
+        cp => CP,
+        caller => Caller,
+        callee => Callee
+    }.
+
+%% the caller hangs up when told, and answers a re-INVITE in PCMU
+caller_loop(Sock, EP, D) ->
+    receive
+        bye ->
+            {Bye, _} = ?UA:in_dialog(D, <<"BYE">>, [], <<>>),
+            ?UA:send(Sock, EP, Bye),
+            timer:sleep(infinity);
+        {udp, Sock, _, Src, <<"INVITE ", _/binary>> = Re} ->
+            V = integer_to_binary(erlang:unique_integer([positive])),
+            ?UA:send(
+                Sock,
+                Src,
+                ?UA:resp(
+                    Re,
+                    200,
+                    <<"OK">>,
+                    <<>>,
+                    [contact(Sock)],
+                    ?UA:sdp(<<"caller">>, V)
+                )
+            ),
+            caller_loop(Sock, EP, D)
+    end.
 
 callee_loop(Sock, D) ->
     receive
+        {reinvite, Sdp, From} ->
+            %% the callee re-offers (a hold, a resume)
+            {Re, D1} = ?UA:in_dialog(D, <<"INVITE">>, [], Sdp),
+            ?UA:send(Sock, maps:get(chappe, D), Re),
+            R = ?UA:recv_status(Sock, 200),
+            ?UA:ack(D1, maps:get(chappe, D)),
+            From ! {b_reinvited, R},
+            callee_loop(Sock, D1);
         {udp, Sock, _, Src, <<"BYE ", _/binary>> = Bye} ->
             ?UA:send(Sock, Src, ?UA:resp(Bye, 200, <<"OK">>, <<>>, [], <<>>)),
             callee_loop(Sock, D);
@@ -3511,7 +4008,9 @@ handler(Req, Res) ->
                 Req,
                 Res,
                 Callee,
-                maps:without([test, cp, ruri, savp], Opts)
+                maps:without(
+                    [test, cp, ruri, savp, caller_sdp, callee_sdp], Opts
+                )
             ),
             Test ! {legs, Legs},
             chappe_sip_b2b:relay(Legs)

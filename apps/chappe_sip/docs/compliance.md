@@ -5,7 +5,7 @@ the `%% req:` annotations in `test/*_SUITE.erl` and `test/*_tests.erl`, and
 the results of the newest Common Test run and EUnit reports. Do not edit
 by hand.
 
-1408 requirements: 831 pass, 0 fail, 307 untested, 247 n/a, 21 deviation, 2 spec defect
+1411 requirements: 834 pass, 0 fail, 307 untested, 247 n/a, 21 deviation, 2 spec defect
 
 What chappe does not meet on purpose, and why, is listed under
 [Deviations](#deviations).
@@ -78,7 +78,7 @@ What chappe does not meet on purpose, and why, is listed under
 | sdp | 1 | 0 | 0 | 0 |
 | sdp-oa | 12 | 0 | 7 | 129 |
 | sipfrag | 3 | 0 | 9 | 3 |
-| siprec | 32 | 0 | 3 | 1 |
+| siprec | 35 | 0 | 3 | 1 |
 | sips | 5 | 0 | 0 | 0 |
 | srtp | 15 | 0 | 3 | 1 |
 | target-dialog | 7 | 0 | 6 | 4 |
@@ -1470,7 +1470,7 @@ What chappe does not meet on purpose, and why, is listed under
 | R3264-6-1 | MUST | siprec | platform | pass | chappe_sip_siprec_SUITE:server_reoffer_adds_stream | For each "m=" line in the offer, there MUST be a corresponding "m=" line in the answer. |
 | R3264-6.1-1 | MUST | siprec | platform | pass | chappe_sip_siprec_SUITE:server_answers_inactive_offer, chappe_sip_siprec_SUITE:server_recvonly_offer, chappe_sip_siprec_SUITE:server_reoffer_direction, chappe_sip_siprec_SUITE:server_reoffer_old_hold | If a stream is offered as sendonly, the corresponding stream MUST be marked as recvonly or inactive in the answer. If an offered media stream is listed as inactive, it MUST be marked as inactive in the answer. |
 | R3311-5.2-2 | MUST | siprec | platform | pass | chappe_sip_siprec_SUITE:server_update_offer | If the session description has changed, the UAS MUST adjust the session parameters accordingly and generate an answer in the 2xx response. |
-| R3264-8.3.1-1 | MAY | siprec | platform | pass | chappe_sip_siprec_SUITE:server_reoffer_moves_behind_nat, chappe_sip_siprec_SUITE:server_reoffer_moves_source, chappe_sip_siprec_SUITE:server_reoffer_port_only | The port number for a stream MAY be changed. |
+| R3264-8.3.1-1 | MAY | siprec | platform | pass | chappe_sip_siprec_SUITE:server_reoffer_learns_source, chappe_sip_siprec_SUITE:server_reoffer_moves_behind_nat, chappe_sip_siprec_SUITE:server_reoffer_moves_source, chappe_sip_siprec_SUITE:server_reoffer_port_only | The port number for a stream MAY be changed. |
 | R3264-8.3.1-2 | MAY | siprec | platform | pass | chappe_sip_siprec_SUITE:server_reoffer_changes_profile | The transport for a stream MAY be changed. |
 | R3264-8.3.2-1 | MAY | siprec | platform | pass | chappe_sip_siprec_SUITE:server_reoffer_drops_g711, chappe_sip_siprec_SUITE:server_reoffer_follows_formats | The list of media formats used in the session MAY be changed. |
 | R7865-10-2 | MUST NOT | siprec | platform | pass | chappe_sip_siprec_SUITE:server_writes_store | For the sake of data minimization, the SRS MUST NOT record additional metadata that is not explicitly required by local policy. |
@@ -1503,3 +1503,6 @@ What chappe does not meet on purpose, and why, is listed under
 | R5761-5.1.1-4 | desc | rtcp | platform | pass | chappe_sip_siprec_SUITE:server_rtcp_port | Instead, it should send and receive RTCP on a port allocated according to the usual port-selection rules (either the port pair, or a signalled port if the "a=rtcp:" attribute [10] is also included). |
 | R5761-7-1 | MUST | rtcp | platform | pass | chappe_sip_siprec_SUITE:server_srtcp_report | If the Secure Real-time Transport Protocol (SRTP) [13] is to be used in conjunction with multiplexed RTP and RTCP, then multiplexing MUST be done below the SRTP layer. |
 | R3605-2.1-1 | desc | rtcp | platform | pass | chappe_sip_siprec_SUITE:server_rtcp_port, chappe_sip_siprec_SUITE:server_rtcp_port_only | The RTCP attribute is used to document the RTCP port used for media stream, when that port is not the next higher (odd) port number following the RTP port described in the media line. |
+| SIPREC-01 | MUST | siprec | demo | pass | chappe_sip_siprec_SUITE:hd_party_offered_l16, chappe_sip_siprec_SUITE:hold_resume_stays_narrowband, chappe_sip_siprec_SUITE:narrowband_party_offered_pcmu, chappe_sip_siprec_SUITE:retap_after_move_offers_l16, chappe_sip_siprec_tap_tests:wideband_test | A party on a wideband codec is offered to the recording server in 16 kHz linear audio as well as PCMU, and any other party in PCMU alone. |
+| SIPREC-02 | MUST | siprec | demo | pass | chappe_sip_siprec_SUITE:server_codecs, chappe_sip_siprec_SUITE:server_reoffer_changes_rate, chappe_sip_siprec_SUITE:server_restart_tells_notify_only, chappe_sip_siprec_SUITE:server_sink_gets_format, chappe_sip_siprec_SUITE:server_sink_restart_tells_format, chappe_sip_siprec_SUITE:server_takes_l16 | chappe's recording server takes 16 kHz linear audio (L16) when the client offers it, and records the stream at its rate. |
+| SIPREC-03 | MUST | siprec | demo | pass | chappe_sip_siprec_SUITE:room_16khz_recorded | A 16 kHz conference room is recorded at 16 kHz. |

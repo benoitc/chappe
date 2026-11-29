@@ -141,8 +141,9 @@ Give the room its rate when you start it:
   `{error, {bad_option, rate}}`. `conference/2` on a room that runs
   returns it at its own rate or with no `rate`; another rate is
   `{error, {rate_mismatch, RoomRate}}`.
-- SIPREC of a 16 kHz room is refused for now
-  (`{error, {unsupported, {rate, 16000}}}`).
+- SIPREC records a 16 kHz room at 16 kHz, in L16, for a recording
+  server that takes L16 (chappe's own does); one that takes G.711 alone
+  refuses it.
 - The FreeSWITCH equivalent is an fs room with a 16 kHz profile
   (`profile => <<"wideband">>` in the labs); an fs room refuses `rate`
   with `{error, {unsupported, rate}}`.

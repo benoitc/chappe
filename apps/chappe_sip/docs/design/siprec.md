@@ -136,8 +136,12 @@ and close their store recordings. So the handler calls `serve/3` and then
    `chappe_audio:rtp_receiver/1`. The rest, and any stream it cannot take,
    are answered with port 0 (RFC 3264 6).
 6. The 200 has every taken stream `a=recvonly` (`a=inactive` when the
-   offer does not send, RFC 3264 6.1), its `a=label`, PCMU (0) and PCMA
-   (8) only, and `+sip.srs` in the Contact.
+   offer does not send, RFC 3264 6.1), its `a=label`, its codec, and
+   `+sip.srs` in the Contact. The codec is the first of `codecs` (default
+   `[l16, pcmu, pcma]` with a store, `[pcmu, pcma]` with a sink pid) the
+   stream lists: L16 mono at the rate of the stream's first L16
+   `a=rtpmap`, answered alone, or PCMU (0) and PCMA (8), each law of
+   `codecs` the stream lists, in its order.
 
 Steps 5 and 6, stream by stream, are `chappe_sip_siprec_srs_stream`:
 `offer/3` reads what a media section asks, `take/4` starts its receiver
@@ -158,7 +162,10 @@ With no stream left the INVITE gets 488 and a Warning that says why:
 
 - `owner => self()`, the handler process;
 - `remote`: the client's address for the stream, from its SDP, unless
-  `rtp_source => learn` (then the first source wherever it comes from);
+  `rtp_source => learn` (then the first source wherever it comes from;
+  the stream's `remote` stays `undefined` and it keeps the SDP's address
+  as `learned`, so a re-offer that moves it makes the receiver learn
+  again);
 - `ports`: `rtp_ports`, default the `siprec_rtp_ports` setting
   (`undefined`, any port);
 - `srtp`: a `chappe_audio_srtp` context from the client's `a=crypto` line,
@@ -177,8 +184,13 @@ With no stream left the INVITE gets 488 and a Warning that says why:
   7022), kept in the session's context, so every stream of the session,
   re-offered ones included, reports the same CNAME (RFC 7866 8.1.5.1);
 - `sink`: `{store, Mod, #{call_ref, source => siprec, parties, format}}`,
-  where `call_ref` is the one in the metadata, else the INVITE's, and
-  `parties` the AORs of the stream's senders; or `{pid, Pid}`;
+  where `call_ref` is the one in the metadata, else the INVITE's,
+  `parties` the AORs of the stream's senders and `format` the codec's rate,
+  mono; or `{pid, Pid}`;
+- `rtpmap`: the answered formats (`#{Pt => {l16, Rate}}`, or the G.711
+  laws) when `codecs` has `l16`, so a sink pid gets `{format, #{rate,
+  channels}}` before each stream's audio; none otherwise (the receiver's
+  default, PCMU on 0 and PCMA on 8, no format message);
 - `tag => chappe_sip_siprec_rtp`, the tag a sink process matches;
 - `max_queue` (default 500): a sink pid with that many messages waiting
   loses frames.
@@ -191,16 +203,23 @@ offered one (RFC 3264 6):
 
 - a stream with a receiver keeps it while the offer keeps its audio
   profile, its RTCP plan (`mux`, or `port` with the same `rtcp_remote`)
-  and PCMU or PCMA. A new key goes to the receiver with a new answer key
-  for its SRTCP (`chappe_audio_rtp:rekey/3`), a moved source re-latches it: it learns
+  and a codec of `codecs` at the stream's rate. A new key goes to the
+  receiver with a new answer key for its SRTCP
+  (`chappe_audio_rtp:rekey/3`), a moved source re-latches it: it learns
   again from the new address on any port, as at the start, and drops a
   late packet from the old source for 1 s (`chappe_audio_rtp:remote/2`,
   RFC 3264 8.3.1), so a client that keeps sending from there is heard
-  again; an old-style hold (`c=0.0.0.0`, 8.4) keeps the source,
-  the answer lists the offer's G.711 formats in its order (6.1), and the
-  direction follows the offer (`a=inactive` for an inactive or recvonly
-  offer, `a=recvonly` for a sendonly one);
-- an offer at port 0, with no PCMU or PCMA left, with SDES keys on a
+  again; with `rtp_source => learn`, a re-offer whose address or port
+  moved makes it learn from any address again the same way (a re-tap of a
+  party change sends from a new rtpengine port); an old-style hold
+  (`c=0.0.0.0`, 8.4) keeps the source, the answer lists the offer's
+  formats of the codec in its order (6.1), a renumbered payload type goes
+  to the receiver (`chappe_audio_rtp:rtpmap/2`), and the direction follows
+  the offer (`a=inactive` for an inactive or recvonly offer, `a=recvonly`
+  for a sendonly one);
+- a codec of another rate (L16/16000 to PCMU) restarts the receiver, so the
+  stream's recording closes and a new one opens at the new rate;
+- an offer at port 0, with no codec of `codecs` left, with SDES keys on a
   request that did not come over TLS or WSS, or an SDES stream with no
   `a=crypto` line the server takes (RFC 4568 5.1.2), stops the receiver and
   answers port 0 (RFC 3264 8.2, 8.3.2, RFC 4568 8.3); another media type
@@ -215,6 +234,9 @@ offered one (RFC 3264 6):
   each offer, not on the INVITE's;
 - a stream the offer adds, or one refused before, is taken as in the
   INVITE: a receiver, or port 0 past `max_streams`;
+- a stream whose receiver restarted (another rate, profile or RTCP plan)
+  tells the app's `notify` process, never a sink alone,
+  `{restarted, #{label, pid, format}}`;
 - an answer that changes takes a new o= version (RFC 3264 8);
 - an offer with fewer m-lines than the session is refused 488, and the
   session stays as it was;

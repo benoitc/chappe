@@ -18,6 +18,9 @@ claim each row into [compliance.md](../compliance.md). How rows, tiers,
 - A promise of the B2BUA that no RFC states has a `B2B-<n>` row, with
   `chappe_sip` as its source and `-` as its line: a moved call keeps its
   codec (B2B-01), a re-INVITE toward a converted leg keeps it too (B2B-02).
+- A promise of SIPREC in HD that no RFC states has a `SIPREC-<n>` row the
+  same way: the client offers L16 for a wideband party (SIPREC-01), the
+  server takes it (SIPREC-02), a 16 kHz room is recorded (SIPREC-03).
 - The generator is `scripts/compliance/chappe_sip_compliance.erl`, and it
   serves every app.
 - The mixer has its own catalogue in `apps/chappe_mix/docs/compliance/`.

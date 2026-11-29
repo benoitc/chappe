@@ -11,6 +11,12 @@ says how apps are released.
 - Moving a call to a party that takes none of the caller's current codecs
   now needs an rtpengine that can transcode (the stock packages can).
   Without it the move is refused and the call stays with the old party.
+- chappe's SIPREC recording server now writes HD calls as 16 kHz
+  recordings when the recording client offers 16 kHz linear audio, which
+  chappe's own client does for parties on G.722, Opus or another wideband
+  codec. Limit the server's codecs to PCMU and PCMA to keep every
+  recording at 8 kHz. A server that hands the audio to your process stays
+  at 8 kHz unless you ask for 16 kHz.
 
 ### New
 
@@ -32,16 +38,32 @@ says how apps are released.
   with the L16 codec: tested with 26.3.1.4; 11.5 (Ubuntu 24.04's package)
   has none, and upstream releases have it from 13.4.1.1 on.
 
+- SIPREC records HD calls in HD. For a party on a wideband codec, chappe's
+  recording client also offers the recording server 16 kHz linear audio
+  beside PCMU, and chappe's recording server takes it. A recording server
+  that takes only G.711 keeps getting PCMU, and a G.711 party is recorded
+  at 8 kHz as before. When a party changes, the new one is offered in its
+  own band.
+- A 16 kHz conference room can be recorded with SIPREC, at 16 kHz, by a
+  recording server that takes 16 kHz linear audio, chappe's own among
+  them. A server that takes only G.711 refuses it and the room goes on.
+- The call details of a B2BUA call now list the codecs each leg was
+  answered with.
+
 ### Changed
 
 - A room keeps the rate it was created with: a join asking for another
-  rate is refused, and recording a 16 kHz room with SIPREC is refused for
-  now. In a 16 kHz room, an answer that moves the audio to another payload
+  rate is refused. In a 16 kHz room, an answer that moves the audio to another payload
   type than the mixer offered is refused: the far end would drop what the
   mixer sends.
 
 ### Fixed
 
+- A SIPREC stream recorded by chappe's server could go silent after a
+  party change when the server learns where each stream comes from (as
+  it must behind Docker's NAT): the client taps the new party from
+  another port, and the stream stayed with the old one. It now follows
+  the new source and stays one recording.
 - A call moved to a new party that rtpengine converts it for, a 16 kHz
   conference room for one, could leave the caller hearing nothing. When
   the caller had offered several codecs and been answered with one that

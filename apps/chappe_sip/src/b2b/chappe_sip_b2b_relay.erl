@@ -419,7 +419,8 @@ handle_call(From, info, #{media := M, pending := P} = S) ->
         session => chappe_sip_b2b_media:session(M),
         pending => P =/= undefined,
         winner => maps:get(winner, S),
-        parties => chappe_sip_b2b:parties(S)
+        parties => chappe_sip_b2b:parties(S),
+        codecs => chappe_sip_b2b:codecs(S)
     }),
     S;
 handle_call(From, {set_media, Mode}, #{media := #{mode := Mode}} = S) ->

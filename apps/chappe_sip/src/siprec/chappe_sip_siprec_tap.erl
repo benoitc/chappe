@@ -5,17 +5,22 @@
 %% per party of the call, an rtpengine subscription (chappe_sip_media:
 %% subscribe/2) whose offered m-lines become the party's recorded streams,
 %% answered with that party's part of the recording server's answer, and
-%% removed on pause, on a party change and at the end. A chappe_mix room
-%% has one tap: a sendonly leg of the room, which hears the whole mix
-%% (chappe_sip_media:conference/3), pointed at the recording server. The functions take
-%% and return the recording's state.
+%% removed on pause, on a party change and at the end. A party on a
+%% wideband codec is offered L16 at 16 kHz besides PCMU, any other PCMU
+%% alone, unless the app gave its own codec. A chappe_mix room has one
+%% tap: a sendonly leg of the room at the room's rate, which hears the
+%% whole mix (chappe_sip_media:conference/3), pointed at the recording
+%% server. The functions take and return the recording's state.
 -module(chappe_sip_siprec_tap).
 
--export([open/1, close/1, close_one/2, answer/2, watch/1]).
+-export([open/1, close/1, close_one/2, answer/2, watch/1, wideband/1]).
 
 %% the subscription flags of a transcoded tap (rtpengine needs them when
 %% the receiver takes fewer codecs than the party sends)
 -define(TRANSCODE_FLAGS, [allow_transcoding]).
+%% the tap of a wideband party: L16 at 16 kHz for an SRS that takes it,
+%% PCMU for one that takes G.711 alone
+-define(HD_CODEC, #{transcode => [<<"L16/16000">>, <<"PCMU">>]}).
 
 %% Tap each party's media in rtpengine: its sections, each given a
 %% stream id and a label on first sight.
@@ -45,14 +50,13 @@ tap(#{party := room}, #{source := {room, Room}, call_ref := Ref}) ->
         })
     of
         {ok, S} ->
-            %% the recording is G.711 at 8 kHz: a 16 kHz room is refused
-            %% for now (decision 0017)
+            %% the leg joins at the room's rate and offers its format: G.711
+            %% in an 8 kHz room, L16/16000 in a 16 kHz one (decision 0017)
             case
                 chappe_sip_media:conference(S, Room, #{
                     direction => sendonly,
                     create => false,
                     observer => true,
-                    rate => 8000,
                     name => <<"siprec">>
                 })
             of
@@ -60,9 +64,6 @@ tap(#{party := room}, #{source := {room, Room}, call_ref := Ref}) ->
                     {Sess, Media} = chappe_sip_sdp:sections(Offer),
                     Conn = [L || <<"c=", _/binary>> = L <- Sess],
                     {ok, {mix, S}, [with_conn(M, Conn) || M <- Media]};
-                {error, {rate_mismatch, Rate}} ->
-                    chappe_sip_media:stop(S),
-                    {error, {unsupported, {rate, Rate}}};
                 {error, _} = E ->
                     chappe_sip_media:stop(S),
                     E
@@ -75,7 +76,10 @@ tap(#{party := Leg}, #{session := S, opts := Opts} = St) ->
     %% removes it if the recording dies without closing it
     Sub = maps:merge(
         #{party => party(Leg), holder => self()},
-        maps:merge(maps:with([codec, ptime], Opts), srtp(St))
+        maps:merge(
+            maps:merge(codec(Leg, St), maps:with([codec, ptime], Opts)),
+            srtp(St)
+        )
     ),
     case chappe_sip_media:subscribe(S, Sub) of
         {ok, #{sdp := Sdp, to_tag := ToTag}} ->
@@ -97,6 +101,37 @@ srtp(_St) -> #{}.
 
 party(a) -> caller;
 party(b) -> callee.
+
+%% the tap's codec when the app gave none: L16 and PCMU for a wideband
+%% party, the subscription's default (PCMU) for any other
+codec(Leg, St) ->
+    case wideband(maps:get(Leg, maps:get(codecs, St, #{}), [])) of
+        true -> #{codec => ?HD_CODEC};
+        false -> #{}
+    end.
+
+%% Whether a party whose answer names Codecs (chappe_sip_sdp:codecs/2) is
+%% wideband: its first codec, telephone-event and comfort noise aside, is
+%% G.722 (an 8000 clock, RFC 3551 4.5.2, for 16 kHz audio) or has a clock
+%% rate of 16000 or more (Opus, L16/16000, AMR-WB).
+-spec wideband([binary()]) -> boolean().
+wideband(Codecs) ->
+    case
+        [
+            {Name, Rate}
+         || C <- Codecs,
+            {Name, Rate, _} <- [chappe_sip_sdp:split_codec(C)],
+            audio(Name)
+        ]
+    of
+        [{<<"g722">>, _} | _] -> true;
+        [{_, Rate} | _] -> Rate >= 16000;
+        [] -> false
+    end.
+
+audio(<<"telephone-event">>) -> false;
+audio(<<"cn">>) -> false;
+audio(_) -> true.
 
 %% a section keeps the session c= line it was offered under
 with_conn([M | Rest] = Sec, Conn) ->
@@ -181,8 +216,9 @@ answer_tap(undefined, _Sdp, _St) ->
 answer_tap({mix, M}, Sdp, _St) ->
     chappe_sip_media:set_remote(M, Sdp);
 answer_tap({sub, ToTag}, Sdp, #{session := S}) ->
-    %% a tap is transcoded (to PCMU unless codec says otherwise), so the
-    %% SRS may take fewer codecs than the party sends
+    %% a tap is transcoded (to PCMU, L16 for a wideband party, unless codec
+    %% says otherwise), so the SRS may take fewer codecs than the party
+    %% sends
     chappe_sip_media:subscribe_answer(S, #{
         to_tag => ToTag, sdp => Sdp, flags => ?TRANSCODE_FLAGS
     }).

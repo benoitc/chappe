@@ -63,7 +63,7 @@ another column count, or a duplicate id, stops the generator.
 
 | Column | Meaning |
 |---|---|
-| `id` | stable, never renumbered: `R<rfc>-<n>` (chappe_sip, chappe_mix), `B2B-<n>` (chappe_sip, a B2BUA promise with no RFC), `RNG-<n>` (chappe_rtpengine), `R<rfc>-<section>-<n>` (chappe_audio), `ESL-<n>` (chappe_esl), `MRF-<n>` (chappe_mrf) |
+| `id` | stable, never renumbered: `R<rfc>-<n>` (chappe_sip, chappe_mix), `B2B-<n>` (chappe_sip, a B2BUA promise with no RFC), `SIPREC-<n>` (chappe_sip, a SIPREC promise with no RFC), `RNG-<n>` (chappe_rtpengine), `R<rfc>-<section>-<n>` (chappe_audio), `ESL-<n>` (chappe_esl), `MRF-<n>` (chappe_mrf) |
 | `source`, `section`, `line` | where the sentence is: an RFC and its line, or the protocol and area with `-` as line |
 | `keyword` | the strongest RFC 2119 keyword of the sentence |
 | `actor` | uac, uas, ua, dialog, transaction, transport, b2bua, notifier, focus, mixer, client, ... |

@@ -10,13 +10,23 @@
 %% INVITE is a recording session (RFC 7866 6.2: +sip.src in the Contact
 %% and siprec in Require), reads its SDP and metadata
 %% (chappe_sip_siprec_meta), starts one receiver per recorded stream
-%% (chappe_audio_rtp, G.711) and answers 200 with every stream
-%% recvonly and +sip.srs in its Contact. A stream it cannot take (not
-%% PCMU or PCMA, past max_streams) is answered with port 0 (RFC 3264 6),
-%% and an offer with no stream it can take is refused 488 with a Warning
-%% (RFC 3261 20.43): 305 Incompatible media format when audio came in no
-%% codec it takes (or found no port), 304 Media type not available when
-%% no audio came, and serve/3 returns {error, no_streams}.
+%% (chappe_audio_rtp) and answers 200 with every stream recvonly and
+%% +sip.srs in its Contact. A stream it cannot take (none of its codecs,
+%% past max_streams) is answered with port 0 (RFC 3264 6), and an offer
+%% with no stream it can take is refused 488 with a Warning (RFC 3261
+%% 20.43): 305 Incompatible media format when audio came in no codec it
+%% takes (or found no port), 304 Media type not available when no audio
+%% came, and serve/3 returns {error, no_streams}.
+%%
+%% Codecs: codecs => [l16 | pcmu | pcma], in order of preference: each
+%% stream is answered with the first of them it lists. L16 (mono, RFC
+%% 3551 4.5.11, at the rate of its a=rtpmap: L16/16000 for an HD call) is
+%% answered alone; G.711 with each law of codecs the stream lists. The
+%% default is [l16, pcmu, pcma] for a store sink, so a client that offers
+%% L16 (chappe_sip_siprec does for a wideband party) is recorded at 16
+%% kHz, and [pcmu, pcma] for a process sink, which gets 8 kHz as it always
+%% did unless it asks for l16. codecs => [pcmu, pcma] keeps a store at 8
+%% kHz. Anything else is {error, badarg}, answered 500.
 %%
 %% Each receiver takes RTP from the recording client only: from the
 %% address the client's SDP gives for its stream, latched to the first
@@ -59,18 +69,29 @@
 %%       stream's senders as parties. default is the siprec_store config,
 %%       chappe_audio_store (the chappe_audio app) unless set otherwise:
 %%       any module with open/2, write/2 and close/2 as chappe_audio_store
-%%       has them.
+%%       has them. The recording is at the rate of the stream's codec.
 %%   sink => pid()   gets {chappe_sip_siprec_rtp, Stream, {audio, Pcm}},
-%%       16-bit linear PCM at 8 kHz, dropped while it has max_queue
-%%       messages waiting
+%%       16-bit linear PCM (8 kHz for G.711), dropped while it has
+%%       max_queue messages waiting; with l16 in codecs, each stream
+%%       sends {chappe_sip_siprec_rtp, Stream, {format, #{rate,
+%%       channels}}} before its first audio (G.711 ones and restarted
+%%       ones too)
 %% The streams belong to the calling process: they finish (and close their
 %% store recordings) when it exits, so the handler then calls run/1, which
 %% carries the session until it ends. run/1 answers each re-INVITE and
 %% each UPDATE with an offer of the recording client (RFC 3311 5.2) with
 %% one m-line per offered one (RFC 3264 6): a stream it has keeps its
-%% receiver, with the offer's key and direction (inactive when the client
-%% pauses, RFC 3264 6.1), and a stream the offer adds is taken as in the
-%% INVITE, or port 0 past max_streams. It hands
+%% receiver and its recording, with the offer's key, direction (inactive
+%% when the client pauses, RFC 3264 6.1) and codec while its rate stays
+%% the same, its source learned again when the offer moves it (with
+%% rtp_source => learn too), and a stream the offer adds is taken as in
+%% the INVITE, or port 0 past max_streams. A stream whose receiver had to
+%% start again (a codec of another rate, another profile, RTCP moved)
+%% closes its recording and opens a new one, and a notify process the app
+%% named (Opts' notify; a sink alone is not told) gets
+%%   {chappe_sip_siprec_srs, Dialog, {restarted, #{label, pid, format}}}
+%% (label the stream's a=label or undefined, pid its new receiver, format
+%% #{rate, channels}). It hands
 %% the metadata each carries (RFC 7866 9.2: the SRS keeps track of the
 %% updates) to the notify process (Opts' notify, else the sink pid) as
 %%   {chappe_sip_siprec_srs, Dialog, {metadata, Doc}}
@@ -83,7 +104,8 @@
 %% default the siprec_rtp_ports setting, undefined for any port; anything
 %% else is {error, badarg}, answered 500), max_streams (default 4),
 %% max_queue (default 500), rtp_source (negotiated, the default, or
-%% learn), keys_over_tls (default true) and headers for the 200.
+%% learn), keys_over_tls (default true), codecs (above) and headers for
+%% the 200.
 %%
 %% {error, not_recording_session} leaves Res unanswered, for the app to
 %% treat as an ordinary call or refuse; {error, _} on a body that does not
@@ -122,17 +144,29 @@
 -spec serve(chappe_sip_req:req(), chappe_sip_res:res(), map()) ->
     {ok, srs()} | {error, term()}.
 serve(Req, Res, Opts0) ->
-    case rtp_ports(Opts0) of
-        {ok, Ports} ->
-            Opts = Opts0#{rtp_ports => Ports},
+    case {rtp_ports(Opts0), codecs(Opts0)} of
+        {{ok, Ports}, {ok, Codecs}} ->
+            Opts = Opts0#{rtp_ports => Ports, codecs => Codecs},
             case is_recording_session(Req) of
                 false -> {error, not_recording_session};
                 true -> serve_1(Req, Res, Opts)
             end;
-        error ->
+        _ ->
             _ = chappe_sip_res:send(Res, 500),
             {error, badarg}
     end.
+
+%% the codecs the streams are answered with, in order of preference: Opts'
+%% codecs, else L16 then G.711 for a store sink, G.711 for a process
+codecs(#{codecs := Codecs}) ->
+    case chappe_sip_siprec_srs_stream:is_codecs(Codecs) of
+        true -> {ok, Codecs};
+        false -> error
+    end;
+codecs(#{store := _}) ->
+    {ok, [l16, pcmu, pcma]};
+codecs(_Opts) ->
+    {ok, [pcmu, pcma]}.
 
 %% the ports the receivers bind: Opts' rtp_ports, else the siprec_rtp_ports
 %% setting; undefined is any port
@@ -402,6 +436,7 @@ reoffered(_Event, Req, {ok, Sdp, Doc} = Read, Res, Srs) ->
     case reoffer(Sdp, Doc, is_tls(Req), Srs) of
         {ok, Srs1} ->
             send_answer(Res, Srs1),
+            restarted(Srs, Srs1),
             updated(Req, Read, Srs1),
             Srs1;
         error ->
@@ -458,6 +493,31 @@ reoffer(Sdp, Doc, TlsIn, #{taken := Taken, ctx := Ctx0} = Srs) ->
         false ->
             error
     end.
+
+%% each stream whose receiver a re-offer started again (a new recording),
+%% told to the notify process the app named; a sink that did not ask for
+%% it gets nothing new
+restarted(
+    #{taken := Taken},
+    #{taken := Taken1, dialog := D, ctx := #{opts := #{notify := Pid}}}
+) when is_pid(Pid) ->
+    Pairs = lists:zip(Taken, lists:sublist(Taken1, length(Taken))),
+    _ = [
+        Pid !
+            {?MODULE, D,
+                {restarted, #{
+                    label => L,
+                    pid => New,
+                    format => #{rate => Rate, channels => 1}
+                }}}
+     || {{_, #{pid := Old}}, {_, #{pid := New, label := L, codec := C}}} <-
+            Pairs,
+        New =/= Old,
+        #{rate := Rate} <- [C]
+    ],
+    ok;
+restarted(_Srs, _Srs1) ->
+    ok.
 
 %% the senders of a re-offer's metadata, else those the session had
 senders_of(Doc, #{senders := Senders}) when map_size(Doc) =:= 0 -> Senders;

@@ -328,9 +328,8 @@ codecs(#{fmts := Fmts} = M, 16000) ->
     [
         {l16, Pt}
      || F <- Fmts,
-        lists:member(string:lowercase(maps:get(F, Maps, <<>>)), [
-            <<"l16/16000">>, <<"l16/16000/1">>
-        ]),
+        chappe_sip_sdp:split_codec(maps:get(F, Maps, <<>>)) =:=
+            {<<"l16">>, 16000, 1},
         Pt <- [payload_type(F)],
         Pt =/= undefined
     ].

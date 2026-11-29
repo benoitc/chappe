@@ -19,6 +19,7 @@
 -export([sections/1, join/2, refused/1]).
 -export([hold/2, next_version/1]).
 -export([set_direction/2, answered/2, codecs/2]).
+-export([formats/1, split_codec/1]).
 
 -export_type([media/0]).
 
@@ -500,6 +501,47 @@ codecs(Sdp, Kind) ->
         rtp(Proto)
     ]),
     [Name || {_Codec, Name} <- lists:uniq(fun({C, _}) -> C end, Named)].
+
+%% The formats of a media section (its lines, m= line first, as
+%% sections/1 gives them), in its order, each with its codec
+%% (split_codec/1): from its a=rtpmap, else from its static payload type
+%% (RFC 3551 6). A dynamic type without a=rtpmap is left out.
+-spec formats([binary()]) ->
+    [{binary(), {binary(), non_neg_integer(), pos_integer()}}].
+formats([M | Lines]) ->
+    case words(M) of
+        [_Kind, _Port, _Proto | Fmts] ->
+            Written = written(Lines),
+            [
+                {F, split_codec(Name)}
+             || F <- Fmts,
+                Name <- [maps:get(F, Written, static(F))],
+                Name =/= undefined
+            ];
+        _ ->
+            []
+    end;
+formats([]) ->
+    [].
+
+%% A codec as an a=rtpmap or rtpengine writes it (PCMU, G722/8000,
+%% opus/48000/2): {Name, ClockRate, Channels}, the name in lower case. A
+%% name alone is a static payload type's, at 8000 with one channel (RFC
+%% 3551 6); a rate that is no number reads 0.
+-spec split_codec(binary()) -> {binary(), non_neg_integer(), pos_integer()}.
+split_codec(Codec) ->
+    Parts = binary:split(
+        chappe_sip_lib:lower(chappe_sip_lib:trim(Codec)), <<"/">>, [global]
+    ),
+    case Parts of
+        [Name] ->
+            {Name, 8000, 1};
+        [Name, Rate] ->
+            {Name, chappe_sip_lib:to_int(Rate, 0), 1};
+        [Name, Rate, Channels | _] ->
+            {Name, chappe_sip_lib:to_int(Rate, 0),
+                max(1, chappe_sip_lib:to_int(Channels, 1))}
+    end.
 
 %% {codec, name} of each format of a section that names one
 section_codecs(Fmts, Lines) ->
