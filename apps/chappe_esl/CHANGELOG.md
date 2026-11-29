@@ -6,6 +6,12 @@ says how apps are released.
 
 ## [Unreleased]
 
+### New
+
+- A session recording can be made in stereo: the caller on the left and
+  what FreeSWITCH plays on the right, instead of both mixed into one
+  channel. Without the option a recording is made as before.
+
 ## [0.2.0] - 2026-11-23
 
 ### Before you upgrade

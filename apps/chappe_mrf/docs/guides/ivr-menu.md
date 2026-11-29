@@ -75,8 +75,29 @@ ok = chappe_mrf:record(Ep, <<"/media/msg-42.wav">>, #{max_secs => 30}),
 ok = chappe_mrf:play(Ep, <<"/media/msg-42.wav">>).
 ```
 
-The path is on the FreeSWITCH node. `record_session/2` records both
-directions until `record_session_stop/2` or the hangup.
+The path is on the FreeSWITCH node.
+
+Record the whole session, both directions, until `record_session_stop/2`
+or the hangup:
+
+```erlang
+ok = chappe_mrf:record_session(Ep, <<"/media/call-42.wav">>),
+%% ...
+ok = chappe_mrf:record_session_stop(Ep, <<"/media/call-42.wav">>).
+```
+
+Both directions are mixed into one channel. Pass `stereo => true` to keep
+them apart, the caller on the left and what the endpoint plays on the
+right:
+
+```erlang
+ok = chappe_mrf:record_session(Ep, <<"/media/call-42.wav">>, #{stereo => true}).
+```
+
+The file is at the rate of the channel's codec (16000 Hz for a G.722
+caller). With `store => default` it goes to the recording store once
+FreeSWITCH closes it, see
+[record a call](https://github.com/benoitc/chappe/blob/main/apps/chappe_audio/docs/guides/record.md).
 
 ## React to events
 

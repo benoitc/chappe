@@ -33,6 +33,7 @@
     call_digits/1,
     call_dtmf_event/1,
     call_record/1,
+    call_record_session_stereo/1,
     call_owner_death/1,
     call_timeout_breaks/1,
     call_paths_with_spaces/1,
@@ -53,6 +54,7 @@
     call_digits,
     call_dtmf_event,
     call_record,
+    call_record_session_stereo,
     call_owner_death,
     call_timeout_breaks,
     call_paths_with_spaces,
@@ -295,6 +297,44 @@ call_record(Config) ->
         end,
         [".wav", "-s.wav"]
     ).
+
+%% A stereo session recording at 16 kHz (record_sample_rate: the lab's
+%% calls are G.711) is a 16000 Hz, 2-channel wav: the caller (fs1's
+%% tone) on the left from the start, and on the right only what fs2 plays
+%% to it, silent until the prompt.
+%% req: ESL-37
+call_record_session_stereo(Config) ->
+    Call = live_call(Config, self()),
+    ok = chappe_esl_call:answer(Call),
+    ok = chappe_esl_call:set(Call, "record_sample_rate", "16000"),
+    Name =
+        "stereo-" ++ integer_to_list(erlang:unique_integer([positive])) ++
+            ".wav",
+    ok = chappe_esl_call:record_session(Call, "/media/" ++ Name, #{
+        stereo => true
+    }),
+    timer:sleep(1200),
+    {ok, _} = chappe_esl_call:playback(Call, "/media/prompt.wav"),
+    ok = chappe_esl_call:record_session_stop(Call, "/media/" ++ Name),
+    Path = filename:join(?config(media_dir, Config), Name),
+    %% about two seconds of 16 kHz stereo, four bytes a sample pair
+    ok = wait(fun() -> filelib:file_size(Path) > 16000 * 4 * 3 div 2 end, 100),
+    timer:sleep(300),
+    {ok, Bin} = file:read_file(Path),
+    {Rate, Channels, Data} = read_wav(Bin),
+    ?assertEqual({16000, 2}, {Rate, Channels}),
+    {Left, Right} = stereo_db(Data, Rate, 100, 600),
+    %% the prompt is the file's last second
+    Ms = byte_size(Data) * 1000 div (Rate * 4),
+    {_, Prompt} = stereo_db(Data, Rate, Ms - 500, Ms),
+    ct:pal(
+        "before the prompt: left ~p dBFS, right ~p; prompt on the right ~p", [
+            Left, Right, Prompt
+        ]
+    ),
+    ?assert(Left > -40),
+    ?assert(Right < -50),
+    ?assert(Prompt > -40).
 
 %% The owner dies: the call kills the channel, and fs1's leg hangs up.
 %% req: ESL-39
@@ -947,6 +987,37 @@ write_wav(Path, Secs) ->
             1:16/little, 1:16/little, Rate:32/little, (Rate * 2):32/little,
             2:16/little, 16:16/little, "data", Size:32/little>>,
     file:write_file(Path, [Header, Samples]).
+
+%% A WAVE file's rate, channels and samples: from its data chunk to the end
+%% of the file, whatever size the header gives.
+read_wav(<<"RIFF", _:32, "WAVE", Chunks/binary>>) ->
+    wav_chunks(Chunks, undefined).
+
+wav_chunks(<<"fmt ", Len:32/little, Fmt:Len/binary, Rest/binary>>, _) ->
+    <<_Tag:16/little, Ch:16/little, Rate:32/little, _/binary>> = Fmt,
+    wav_chunks(Rest, {Rate, Ch});
+wav_chunks(<<"data", _:32, Data/binary>>, {Rate, Ch}) ->
+    {Rate, Ch, Data};
+wav_chunks(<<_:4/binary, Len:32/little, Rest/binary>>, Fmt) ->
+    <<_:(Len + Len rem 2)/binary, Rest1/binary>> = Rest,
+    wav_chunks(Rest1, Fmt).
+
+%% The level of each channel of 16-bit stereo from FromMs to ToMs, in
+%% dBFS (-200 for silence).
+stereo_db(Data, Rate, FromMs, ToMs) ->
+    Off = Rate * FromMs div 1000 * 4,
+    Len = Rate * (ToMs - FromMs) div 1000 * 4,
+    <<_:Off/binary, W:Len/binary, _/binary>> = Data,
+    {SumL, SumR} = lists:foldl(
+        fun({L, R}, {A, B}) -> {A + L * L, B + R * R} end,
+        {0, 0},
+        [{L, R} || <<L:16/little-signed, R:16/little-signed>> <= W]
+    ),
+    N = Len div 4,
+    {mean_db(SumL / N), mean_db(SumR / N)}.
+
+mean_db(+0.0) -> -200;
+mean_db(MeanSq) -> 10 * math:log10(MeanSq / (32768 * 32768)).
 
 node_opts(#{host := Host, port := Port, password := Password}, Tags) ->
     #{

@@ -50,7 +50,7 @@
 -export([exec/3, exec/4, api/2, subscribe/2, event_word/1]).
 %% Typed helpers.
 -export([answer/1, playback/2, playback/3, play_and_get_digits/2]).
--export([record/3, record_session/2, record_session_stop/2]).
+-export([record/3, record_session/2, record_session/3, record_session_stop/2]).
 -export([send_dtmf/2, set/3, export/3, hangup/1, hangup/2]).
 -export([multiset/2, getvar/2, dump/1, mute/2, unmute/2]).
 -export([say/3, speak/3, detect_tones/2, stop_detect_tones/1]).
@@ -61,7 +61,7 @@
 %% gen_server.
 -export([init/1, handle_call/3, handle_cast/2, handle_info/2, terminate/2]).
 
--export_type([call/0, exec_opts/0, playback_opts/0, digits/0]).
+-export_type([call/0, exec_opts/0, playback_opts/0, digits/0, record_opts/0]).
 -export_type([start_opts/0, msg/0, fork_module/0, fork_select/0]).
 
 -define(EXEC_TIMEOUT, 60000).
@@ -80,6 +80,12 @@
     lock => boolean(),
     loops => pos_integer()
 }.
+%% record_session/3. stereo (false): true records two channels, the
+%% caller on the left and what FreeSWITCH plays to it on the right,
+%% instead of both mixed into one. RECORD_STEREO goes with this recording
+%% only (chappe_esl_exec:record_session_arg/2); the channel's variables
+%% are left alone.
+-type record_opts() :: #{stereo => boolean()}.
 %% playback/3: exec_opts plus offset (samples) and limit_secs.
 -type playback_opts() :: #{
     timeout => timeout(),
@@ -258,10 +264,15 @@ record(Call, Path, Opts) -> chappe_esl_verbs:record(Call, Path, Opts).
 %% Start recording the whole session (both directions) to Path. The
 %% recording runs until record_session_stop/2 or the hangup.
 -spec record_session(call(), iodata()) -> ok | {error, term()}.
-record_session(Call, Path) ->
-    case chappe_esl_exec:expands(Path) of
-        true -> {error, {bad_option, path}};
-        false -> call(Call, {record_session, to_bin(Path)})
+record_session(Call, Path) -> record_session(Call, Path, #{}).
+
+%% record_session/2 with options (record_opts()): anything but a boolean
+%% stereo is {error, {bad_option, stereo}}.
+-spec record_session(call(), iodata(), record_opts()) -> ok | {error, term()}.
+record_session(Call, Path, Opts) ->
+    case chappe_esl_exec:record_session_arg(Path, Opts) of
+        {ok, Arg} -> call(Call, {record_session, to_bin(Path), Arg});
+        {error, _} = Err -> Err
     end.
 
 -spec record_session_stop(call(), iodata()) -> ok | {error, term()}.
@@ -401,10 +412,10 @@ handle_call({subscribe, Names}, From, #state{conn = Conn} = State) ->
 handle_call({api, Cmd}, From, #state{conn = Conn} = State) ->
     {noreply,
         job(fun() -> chappe_esl:api(Conn, Cmd) end, {reply, From}, State)};
-handle_call({record_session, Path}, From, #state{recordings = Recs} = State) ->
+handle_call({record_session, Path, Arg}, From, State) ->
     %% tracked before it starts, so an owner dying meanwhile still stops it
-    State1 = State#state{recordings = [Path | lists:delete(Path, Recs)]},
-    sync_exec(<<"record_session">>, chappe_esl_exec:arg(Path), From, State1);
+    Recs = [Path | lists:delete(Path, State#state.recordings)],
+    sync_exec(<<"record_session">>, Arg, From, State#state{recordings = Recs});
 handle_call(
     {record_session_stop, Path}, From, #state{recordings = Recs} = State
 ) ->

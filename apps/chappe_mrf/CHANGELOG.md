@@ -130,6 +130,10 @@ says how apps are released.
 
 ### New
 
+- An endpoint's session recording can be made in stereo: the caller on
+  the left and what the endpoint plays on the right, so the two sides can
+  be heard or transcribed apart. Without the option it is one channel, as
+  before.
 - Native conferences can ask callers for a PIN. A caller that dials the
   room enters it on FreeSWITCH, then moves into the native room with the
   codec it was answered with, and FreeSWITCH leaves the call. After the

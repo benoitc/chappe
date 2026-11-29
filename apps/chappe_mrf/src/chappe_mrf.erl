@@ -436,10 +436,16 @@ record(Ep, Path, Opts) ->
 record_session(Ep, Path) ->
     record_session(Ep, Path, #{}).
 
-%% record_session/2 with store => default (and ref, parties) as for
-%% record/3: the file is adopted into the store once FreeSWITCH has
-%% closed it (its RECORD_STOP, after record_session_stop/2 or the
-%% hangup), and the owner gets {recorded, Id}.
+%% record_session/2 with options. stereo => true records two channels,
+%% the caller on the left and what FreeSWITCH plays to it on the right
+%% (RECORD_STEREO, given to this recording only, never set on the
+%% channel); the default is both mixed into one, and a stereo that is
+%% not a boolean is {error, {bad_option, stereo}}. store => default (and
+%% ref, parties) as for record/3: the file is adopted into the store
+%% once FreeSWITCH has closed it (its RECORD_STOP, after
+%% record_session_stop/2 or the hangup), and the owner gets {recorded,
+%% Id}. The file is at the rate of the channel's codec (16000 for
+%% G.722).
 -spec record_session(endpoint(), iodata(), map()) -> ok | {error, term()}.
 record_session(Ep, Path, Opts) ->
     with_call(Ep, fun(C) ->
@@ -550,7 +556,8 @@ execute(Ep, App, Args, Opts) ->
 
 %% Stream the channel's audio to a WebSocket (mod_audio_fork). Opts:
 %% mix (mono | mixed | stereo: stereo puts the caller on the left and
-%% what the node sends on the right), rate, metadata, module
+%% what the node sends on the right; default mono), rate (16000, the
+%% default of a chappe_audio stream too), metadata, module
 %% (audio_fork | audio_stream), bugname (mod_audio_fork: a name per fork,
 %% to run several on one channel). A stereo fork of mod_audio_stream sends
 %% only while both directions carry audio (FreeSWITCH's and the module's

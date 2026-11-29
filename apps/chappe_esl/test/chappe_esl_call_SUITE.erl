@@ -34,6 +34,7 @@
     detection/1,
     dtmf_and_hangup/1,
     helpers/1,
+    record_session_stereo/1,
     audio_stream_commands/1,
     owner_death_cleanup/1,
     owner_death_after_hangup/1,
@@ -85,6 +86,7 @@ all() ->
         detection,
         dtmf_and_hangup,
         helpers,
+        record_session_stereo,
         audio_stream_commands,
         owner_death_cleanup,
         owner_death_after_hangup,
@@ -810,6 +812,35 @@ helpers(_Config) ->
     ok = chappe_esl_call:hangup(Call, "USER_BUSY"),
     expect_app(<<"hangup">>, <<"USER_BUSY">>).
 
+%% stereo => true passes RECORD_STEREO to the recording itself (the
+%% {var=value} argument after the path), so the caller is on the left and
+%% what FreeSWITCH plays on the right, and the channel's variables are
+%% left alone; without it (or with false) the command is as before. The
+%% recording is still known by its path.
+%% req: ESL-37
+record_session_stereo(_Config) ->
+    {Call, _Fake} = outbound(#{}),
+    ok = chappe_esl_call:record_session(Call, "/tmp/m.wav"),
+    ?assertEqual({<<"record_session">>, <<"/tmp/m.wav">>}, next_app()),
+    ok = chappe_esl_call:record_session(Call, "/tmp/f.wav", #{stereo => false}),
+    ?assertEqual({<<"record_session">>, <<"/tmp/f.wav">>}, next_app()),
+    ok = chappe_esl_call:record_session(Call, "/r/st 1.wav", #{stereo => true}),
+    ?assertEqual(
+        {<<"record_session">>, <<"'/r/st 1.wav' {RECORD_STEREO=true}">>},
+        next_app()
+    ),
+    ok = chappe_esl_call:record_session_stop(Call, "/r/st 1.wav"),
+    ?assertEqual({<<"stop_record_session">>, <<"/r/st 1.wav">>}, next_app()),
+    ?assertEqual(
+        {error, {bad_option, stereo}},
+        chappe_esl_call:record_session(Call, "/tmp/x.wav", #{stereo => yes})
+    ),
+    ?assertEqual(
+        {error, {bad_option, path}},
+        chappe_esl_call:record_session(Call, "/m/${x}.wav", #{stereo => true})
+    ),
+    no_app(300).
+
 %% module => audio_stream speaks mod_audio_stream: 8000 and 16000 as 8k and
 %% 16k, metadata right after the rate, and its own stop. module =>
 %% audio_fork is the default grammar; another module is refused.
@@ -1400,6 +1431,18 @@ flush_blocks() ->
     after 100 ->
         ok
     end.
+
+%% The next execute's application and argument.
+next_app() ->
+    Block = block_with(<<"execute-app-name: ">>),
+    {
+        block_hdr(<<"execute-app-name: ">>, Block),
+        block_hdr(<<"execute-app-arg: ">>, Block)
+    }.
+
+block_hdr(Name, Block) ->
+    [_, Rest] = binary:split(Block, Name),
+    hd(binary:split(Rest, <<"\n">>)).
 
 expect_app(App, Arg) ->
     Block = block_with(<<"execute-app-name: ", App/binary, "\n">>),

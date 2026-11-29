@@ -78,6 +78,17 @@ ok = chappe_mrf:record_session_stop(Ep, <<"/media/call.wav">>),
 receive {chappe_mrf, Ep, {recorded, Id2}} -> Id2 end.
 ```
 
+To keep the two directions apart, record the session in stereo, the
+caller on the left and what FreeSWITCH plays on the right:
+
+```erlang
+ok = chappe_mrf:record_session(Ep, <<"/media/call.wav">>, #{stereo => true, store => default}).
+```
+
+The file is at the rate of the channel's codec: 16000 Hz for a G.722
+caller, 8000 Hz for G.711. The store reads the rate and the channels from
+its header.
+
 A session recording is adopted once FreeSWITCH has closed the file (its
 RECORD_STOP, after `record_session_stop/2` or the hangup), and the
 endpoint's owner gets `{chappe_mrf, Ep, {recorded, Id}}`. If the close is

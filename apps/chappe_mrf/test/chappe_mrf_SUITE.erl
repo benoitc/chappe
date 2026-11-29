@@ -69,6 +69,7 @@
     create_endpoint_bridge/1,
     bridge_to_uri/1,
     endpoint_commands/1,
+    record_session_stereo/1,
     play_results/1,
     owner_events/1,
     call_ref/1,
@@ -196,6 +197,7 @@ all() ->
         create_endpoint_bridge,
         bridge_to_uri,
         endpoint_commands,
+        record_session_stereo,
         play_results,
         owner_events,
         call_ref,
@@ -2727,6 +2729,53 @@ bridge_to_uri(Config) ->
     after 5000 -> ct:fail(no_callee_bye)
     end,
     Owner ! stop.
+
+%% record_session/3 with stereo => true passes RECORD_STEREO to the
+%% recording itself, in the one record_session command, and sets nothing
+%% on the channel; without it, the command is as before. A bad stereo is
+%% refused before anything reaches FreeSWITCH, even with store => default.
+record_session_stereo(Config) ->
+    {ok, Ep} = chappe_mrf:create_endpoint(#{targets => [{fs1, fs_uri(Config)}]}),
+    ok = chappe_mrf:record_session(Ep, <<"/media/m.wav">>, #{}),
+    ?assertEqual({<<"record_session">>, <<"/media/m.wav">>}, record_cmd()),
+    ok = chappe_mrf:record_session(Ep, <<"/media/s.wav">>, #{stereo => true}),
+    ?assertEqual(
+        {<<"record_session">>, <<"/media/s.wav {RECORD_STEREO=true}">>},
+        record_cmd()
+    ),
+    no_fs_cmd(<<"RECORD_STEREO">>, 300),
+    ?assertEqual(
+        {error, {bad_option, stereo}},
+        chappe_mrf:record_session(Ep, <<"/media/x.wav">>, #{
+            stereo => 1, store => default
+        })
+    ),
+    no_fs_cmd(<<"RECORD_STOP">>, 300),
+    ok = chappe_mrf:destroy(Ep).
+
+%% The next execute of a session recording or of its RECORD_STEREO, as
+%% {Application, Argument}.
+record_cmd() ->
+    receive
+        {fake_fs, _, _, {cmd, Block}} ->
+            case
+                has(Block, <<"RECORD_STEREO">>) orelse
+                    has(Block, <<"execute-app-name: record_session">>)
+            of
+                true ->
+                    {
+                        exec_hdr(<<"execute-app-name: ">>, Block),
+                        exec_hdr(<<"execute-app-arg: ">>, Block)
+                    };
+                false ->
+                    record_cmd()
+            end
+    after 5000 -> ct:fail(no_record_cmd)
+    end.
+
+exec_hdr(Name, Block) ->
+    [_, Rest] = binary:split(Block, Name),
+    hd(binary:split(Rest, <<"\n">>)).
 
 %% The other endpoint commands reach the channel as their application.
 endpoint_commands(Config) ->
