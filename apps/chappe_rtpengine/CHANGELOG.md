@@ -8,6 +8,12 @@ says how apps are released.
 
 ### Fixed
 
+- Tapping one party of a call no longer fails on rtpengine 26.3 when the
+  party's tag holds two dashes in a row: 26.3 changes them in a list of
+  tags, so the party was not found. A tap of one party now names it in
+  the single-tag field, which 26.3 reads as sent; a tap of several
+  parties still sends the list.
+
 - Stopping a session no longer times out on calls with many streams, such
   as a recorded call with several forks: the session now asks rtpengine to
   leave the call statistics out of its delete reply. It never used them,

@@ -391,7 +391,7 @@ party_change_reinvites(_Config) ->
         C
      || {rtpe_cmd, #{<<"command">> := <<"subscribe request">>} = C} <- drain()
     ],
-    ?assertMatch([#{<<"from-tags">> := [<<"btag">>]}], Subs),
+    ?assertMatch([#{<<"from-tag">> := <<"btag">>}], Subs),
     Ps = maps:get(participants, Doc),
     ?assertEqual(3, length(Ps)),
     [Old] = [
