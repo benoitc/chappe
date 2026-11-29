@@ -20,6 +20,10 @@ says how apps are released.
 
 ### Fixed
 
+- When an endpoint's owner exits, the endpoint's session recordings are
+  now stopped at once, through FreeSWITCH's api. Before, each stop waited
+  its turn behind what the endpoint was playing, up to a minute, and the
+  channel was hung up only after.
 - A caller bridged from an endpoint to a phone, or onto another endpoint,
   could be sent a codec it never agreed to and hear nothing. It now keeps
   the codec it was answered with, so an HD caller stays HD when the new
@@ -130,6 +134,19 @@ says how apps are released.
 
 ### New
 
+- A caller can stop a prompt with a key (barge-in): you give the keys,
+  and the prompt says which one stopped it. You can also stop a prompt,
+  or a whole list of prompts, from your code.
+- Music on hold on FreeSWITCH: an endpoint's caller hears the node's
+  music, or a file of yours, until you take it off hold, at its own
+  rate, so HD callers hear wideband music. A music the node cannot open
+  is refused at once. Nothing waits behind the music: a command sent
+  during the hold ends it first, and the owner is told. The node's
+  dialplan needs one more line for it, shown in the README. The
+  chappe_mrf lab configures music at 8, 16 and 48 kHz.
+- Voicemail: a recording can play a beep first, end when the caller
+  presses a key and be written at the rate you ask.
+- Without these options, prompts, recordings and holds work as before.
 - An endpoint's session recording can be made in stereo: the caller on
   the left and what the endpoint plays on the right, so the two sides can
   be heard or transcribed apart. Without the option it is one channel, as

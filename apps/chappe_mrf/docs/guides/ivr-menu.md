@@ -54,6 +54,47 @@ the `regexp` refused:
                                   regexp => <<"\\d{4,6}">>, result => full}).
 ```
 
+## Let the caller stop a prompt
+
+A caller who knows the menu presses a key while the prompt plays. Give
+`play/3` the keys that stop it:
+
+```erlang
+case chappe_mrf:play(Ep, [<<"/media/welcome.wav">>, <<"/media/menu.wav">>],
+                     #{terminators => <<"0123456789*#">>}) of
+    {ok, {stopped, Key}} -> choose(Ep, Key);
+    ok -> menu(Ep)
+end.
+```
+
+- `{ok, {stopped, Key}}`: the caller pressed `Key`, the prompt stopped at
+  once, and the rest of the list did not play.
+- `ok`: the prompt played to the end.
+- A key not in `terminators` does not stop it.
+- The owner still gets `{chappe_mrf, Ep, {dtmf, Key}}` for every key.
+
+The keys go with that one playback (`%[playback_terminators=...]` before
+the file): no channel variable changes, so another process driving the
+endpoint is not affected. Without `terminators`, `play/3` returns `ok` as
+before, and FreeSWITCH stops a playback on `*` unless the channel sets
+`playback_terminators`.
+
+To stop a prompt from your own code, for example when a timer fires:
+
+```erlang
+ok = chappe_mrf:stop_play(Ep).
+```
+
+The `play/3` waiting on it returns `ok` as if the prompt had ended, and a
+list stops there: the files after it do not play, even when the stop
+comes between two files. A prompt sent but not started yet is stopped
+once it starts. `stop_play(Ep, all)` also drops the commands queued
+behind it; each gets `{error, flushed}`.
+
+`terminators` keep FreeSWITCH's event lock (`lock => false` is refused):
+no other application runs inside the prompt, so the key `play/3` returns
+is the one that stopped it.
+
 ## Know how a prompt played
 
 `play/3` returns `{error, not_found}` for a file the node cannot find.
@@ -76,6 +117,37 @@ ok = chappe_mrf:play(Ep, <<"/media/msg-42.wav">>).
 ```
 
 The path is on the FreeSWITCH node.
+
+## Leave a voicemail
+
+Play the greeting, beep, record until the caller presses `#`, then play
+the message back:
+
+```erlang
+_ = chappe_mrf:play(Ep, <<"/media/leave-a-message.wav">>),
+ok = chappe_mrf:record(Ep, <<"/media/msg-42.wav">>, #{
+    beep => true, terminators => <<"#">>, rate => 16000,
+    max_secs => 120, silence_thresh => 200, silence_hits => 5
+}),
+ok = chappe_mrf:play(Ep, <<"/media/msg-42.wav">>),
+#{call_ref := CallRef} = chappe_mrf:info(Ep),
+{ok, Id} = chappe_mrf_store:adopt(<<"/media/msg-42.wav">>, CallRef, #{}).
+```
+
+| Option | Meaning |
+|---|---|
+| `beep` | `true` plays a half second 1 kHz tone first, a file plays that file. A beep that does not play is `{error, {beep, Response}}`, and nothing is recorded. |
+| `terminators` | The keys that end the message. Without it, FreeSWITCH ends it on `*`. |
+| `rate` | The file's sample rate, for example 16000 for a wideband message whatever the caller's codec. Without it the file is at the codec's rate: 8000 for PCMU, 16000 for G.722, 48000 for Opus. |
+
+`terminators` and `rate` go with this recording only: the channel's
+variables are left alone.
+
+Play the message back before you adopt it. Adopting moves the file out of
+the folder FreeSWITCH shares with you, so `record/3` with
+`store => default` stores it at once and leaves nothing to play.
+
+## Record the session
 
 Record the whole session, both directions, until `record_session_stop/2`
 or the hangup:
@@ -146,7 +218,9 @@ end) go to the `notify` option, the handler by default.
 | `fork_audio_start/3`, `fork_audio_stop/1` | stream the audio to a WebSocket (mod_audio_fork, or `module => audio_stream`); `bugname` names one of several forks, `mix => stereo` puts the caller left and the node right |
 | `fork_audio_pause/1,2`, `fork_audio_resume/1,2` | stop and restart the audio of the forks (all, or `#{bugname => B}`), the WebSocket stays open |
 | `fork_audio_send_text/2,3` | send a text frame to the fork's server |
-| `modify/2` | `hold`, `unhold`, or a new SDP on an endpoint of `create_endpoint/1` |
+| `stop_play/1,2` | stop what the endpoint plays or records now (`uuid_break`); with `all` also what is queued |
+| `hold/2`, `unhold/1` | play music on hold to the caller until `unhold/1`, see [Music on hold](music-on-hold.md) |
+| `modify/2` | `hold`, `unhold` (FreeSWITCH's `uuid_hold`: the caller hears silence), or a new SDP on an endpoint of `create_endpoint/1` |
 | `destroy/1` | hang up and free the endpoint |
 
 A stereo fork with `module => audio_stream` sends only while both

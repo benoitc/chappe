@@ -5,7 +5,9 @@
 -module(chappe_mrf_lib).
 
 -export([new_id/0, to_bin/1, destroy_dialog/1, destroy_later/1, done/1]).
--export([later/1, with_name/2, api_ok/1, playback_result/1]).
+-export([set_dialog_owner/2]).
+-export([later/1, with_name/2, api_ok/1, playback_result/1, play_result/2]).
+-export([play_list/3]).
 
 %% A random id, hex: correlation ids, member ids, loopback tokens.
 -spec new_id() -> binary().
@@ -22,6 +24,15 @@ to_bin(L) -> iolist_to_binary(L).
 -spec destroy_dialog(chappe_sip_dialog:dialog()) -> ok.
 destroy_dialog(D) ->
     try chappe_sip_dialog:destroy(D) of
+        _ -> ok
+    catch
+        exit:_ -> ok
+    end.
+
+%% Give a dialog to Owner; one already gone is fine.
+-spec set_dialog_owner(chappe_sip_dialog:dialog(), pid()) -> ok.
+set_dialog_owner(D, Owner) ->
+    try chappe_sip_dialog:set_owner(D, Owner) of
         _ -> ok
     catch
         exit:_ -> ok
@@ -79,6 +90,45 @@ playback_result(Ev) ->
                 response => to_bin(Response)
             }}
     end.
+
+%% chappe_mrf:play/3 on a list, on the endpoint's call: one file after the
+%% other, stopping at the first error or key. Each file is given the
+%% call's break count of before the list (chappe_esl_call:break_count/1),
+%% so a stop_play while a file plays, or between two files, stops the
+%% rest of the list: the call refuses them, and play/3 returns ok.
+-spec play_list(pid(), [binary()], map()) ->
+    ok | {ok, {stopped, binary()}} | {error, term()}.
+play_list(C, Files, Opts) ->
+    case chappe_esl_call:break_count(C) of
+        N when is_integer(N) -> play_files(C, Files, Opts#{break_count => N});
+        {error, _} = Err -> Err
+    end.
+
+play_files(_C, [], _Opts) ->
+    ok;
+play_files(C, [File | Rest], Opts) ->
+    case play_result(chappe_esl_call:playback(C, File, Opts), Opts) of
+        ok -> play_files(C, Rest, Opts);
+        {error, stopped} -> ok;
+        Done -> Done
+    end.
+
+%% A playback's reply as chappe_mrf:play/3 returns it: ok, or {ok,
+%% {stopped, Key}} when it was given terminators and the caller's Key
+%% stopped it (playback_terminator_used of its completion, which
+%% FreeSWITCH builds as the application returns: a later playback cannot
+%% have changed it).
+-spec play_result({ok, chappe_esl_event:event()} | {error, term()}, map()) ->
+    ok | {ok, {stopped, binary()}} | {error, term()}.
+play_result({ok, Ev}, Opts) ->
+    Key = chappe_esl_event:header(<<"variable_playback_terminator_used">>, Ev),
+    case {playback_result(Ev), Opts, Key} of
+        {{ok, _}, #{terminators := _}, <<_, _/binary>>} -> {ok, {stopped, Key}};
+        {{ok, _}, _, _} -> ok;
+        {Err, _, _} -> Err
+    end;
+play_result(Err, _Opts) ->
+    Err.
 
 int(undefined) ->
     undefined;

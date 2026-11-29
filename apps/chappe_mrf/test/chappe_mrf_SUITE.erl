@@ -74,6 +74,11 @@
     endpoint_commands/1,
     record_session_stereo/1,
     play_results/1,
+    play_barge_in/1,
+    hold_music/1,
+    stop_play_list/1,
+    hold_ends/1,
+    record_voicemail/1,
     owner_events/1,
     call_ref/1,
     endpoint_more_commands/1,
@@ -202,6 +207,11 @@ all() ->
         endpoint_commands,
         record_session_stereo,
         play_results,
+        play_barge_in,
+        hold_music,
+        stop_play_list,
+        hold_ends,
+        record_voicemail,
         owner_events,
         call_ref,
         endpoint_more_commands,
@@ -2831,6 +2841,210 @@ play_results(Config) ->
         chappe_mrf:play_collect(Ep, #{file => <<"/p.wav">>, result => full})
     ),
     ok = chappe_mrf:destroy(Ep).
+
+%% play/3 with terminators gives them to that playback only and returns
+%% the key that stopped it; a list stops there. stop_play/1,2 break the
+%% channel's media (uuid_break, with all also what is queued). Without
+%% terminators the command and the result are as before.
+%% req: MRF-34
+play_barge_in(Config) ->
+    {ok, Ep} = chappe_mrf:create_endpoint(#{targets => [{fs1, fs_uri(Config)}]}),
+    {ok, Uuid} = chappe_mrf:uuid(Ep),
+    ?assertEqual(
+        {ok, {stopped, <<"#">>}},
+        chappe_mrf:play(Ep, <<"/media/barge.wav">>, #{terminators => <<"#5">>})
+    ),
+    ?assertEqual(
+        <<"%[playback_terminators=#5]/media/barge.wav">>, playback_arg()
+    ),
+    ?assertEqual(
+        ok, chappe_mrf:play(Ep, <<"/media/a.wav">>, #{terminators => <<"#">>})
+    ),
+    ?assertEqual(<<"%[playback_terminators=#]/media/a.wav">>, playback_arg()),
+    ?assertEqual(
+        {ok, {stopped, <<"#">>}},
+        chappe_mrf:play(
+            Ep,
+            [<<"/media/a.wav">>, <<"/media/barge.wav">>, <<"/media/b.wav">>],
+            #{terminators => <<"#">>}
+        )
+    ),
+    ?assertEqual(<<"%[playback_terminators=#]/media/a.wav">>, playback_arg()),
+    ?assertEqual(
+        <<"%[playback_terminators=#]/media/barge.wav">>, playback_arg()
+    ),
+    no_fs_cmd(<<"/media/b.wav">>, 300),
+    ok = chappe_mrf:play(Ep, <<"/media/barge.wav">>),
+    ?assertEqual(<<"/media/barge.wav">>, playback_arg()),
+    ok = chappe_mrf:play(Ep, <<"/media/barge.wav">>, #{offset => 80}),
+    ?assertEqual(<<"/media/barge.wav@@80">>, playback_arg()),
+    ?assertEqual(
+        {error, {bad_option, terminators}},
+        chappe_mrf:play(Ep, <<"/media/a.wav">>, #{terminators => <<"#,x">>})
+    ),
+    ok = chappe_mrf:stop_play(Ep),
+    ?assertEqual(<<"api uuid_break ", Uuid/binary>>, fs_api(<<"uuid_break">>)),
+    ok = chappe_mrf:stop_play(Ep, all),
+    ?assertEqual(
+        <<"api uuid_break ", Uuid/binary, " all">>, fs_api(<<"uuid_break">>)
+    ),
+    ok = chappe_mrf:destroy(Ep).
+
+%% stop_play/1 stops a whole list: the file playing is broken, and the
+%% files after it do not play; play/3 returns ok.
+%% req: MRF-34
+stop_play_list(Config) ->
+    {ok, Ep} = chappe_mrf:create_endpoint(#{targets => [{fs1, fs_uri(Config)}]}),
+    Self = self(),
+    Files = [<<"/media/slow1.wav">>, <<"/media/b.wav">>, <<"/media/c.wav">>],
+    spawn(fun() -> Self ! {played, chappe_mrf:play(Ep, Files)} end),
+    _ = fs_cmd(<<"/media/slow1.wav">>),
+    ok = chappe_mrf:stop_play(Ep),
+    _ = fs_api(<<"uuid_break">>),
+    receive
+        {played, R} -> ?assertEqual(ok, R)
+    after 5000 -> ct:fail(no_play_result)
+    end,
+    no_fs_cmd(<<"/media/b.wav">>, 300),
+    no_fs_cmd(<<"/media/c.wav">>, 100),
+    ok = chappe_mrf:destroy(Ep).
+
+%% hold/2 displaces what the endpoint sends with the configured music
+%% (or the given one) until unhold/1: two api commands, no application.
+%% No channel variable changes and no uuid_hold goes out; modify(Ep,
+%% hold) still sends uuid_hold.
+%% req: MRF-35
+hold_music(Config) ->
+    {ok, Ep} = chappe_mrf:create_endpoint(#{targets => [{fs1, fs_uri(Config)}]}),
+    {ok, Uuid} = chappe_mrf:uuid(Ep),
+    ok = chappe_mrf:hold(Ep, #{}),
+    ?assertEqual(
+        <<"api uuid_displace ", Uuid/binary, " start local_stream://moh 0 l">>,
+        fs_api(<<"uuid_displace">>)
+    ),
+    ?assertEqual({error, already_held}, chappe_mrf:hold(Ep, #{})),
+    ok = chappe_mrf:unhold(Ep),
+    ?assertEqual(
+        <<"api uuid_displace ", Uuid/binary, " stop local_stream://moh">>,
+        fs_api(<<"uuid_displace">>)
+    ),
+    ?assertEqual({error, not_held}, chappe_mrf:unhold(Ep)),
+    ok = chappe_mrf:hold(Ep, #{music => <<"local_stream://moh/16000">>}),
+    _ = fs_api(
+        <<"uuid_displace ", Uuid/binary, " start local_stream://moh/16000">>
+    ),
+    ok = chappe_mrf:unhold(Ep),
+    _ = fs_api(<<"uuid_displace ", Uuid/binary, " stop">>),
+    ?assertEqual(
+        {error, {bad_option, music}},
+        chappe_mrf:hold(Ep, #{music => <<"/media/${x}.wav">>})
+    ),
+    no_fs_cmd(<<"execute-app-name: playback">>, 100),
+    no_fs_cmd(<<"uuid_hold">>, 100),
+    no_fs_cmd(<<"hold_music=">>, 100),
+    ok = chappe_mrf:modify(Ep, hold),
+    ?assertEqual(<<"api uuid_hold ", Uuid/binary>>, fs_api(<<"uuid_hold">>)),
+    ok = chappe_mrf:modify(Ep, unhold),
+    ?assertEqual(
+        <<"api uuid_hold off ", Uuid/binary>>, fs_api(<<"uuid_hold">>)
+    ),
+    ok = chappe_mrf:destroy(Ep).
+
+%% A music the node cannot open is refused by hold/2. A hold ends when
+%% another command comes (the music's stop goes out before it, nothing
+%% waits behind the music) and on stop_play/1; the owner hears each as
+%% {unheld, Why}. An owner that dies while held has its session
+%% recording stopped by the api (uuid_record stop), then the channel
+%% killed.
+%% req: MRF-35
+hold_ends(Config) ->
+    ivr(Config),
+    {Ua, Ep, _B2b, Owner} = call_in(Config),
+    {ok, Uuid} = chappe_mrf:uuid(Ep),
+    Hold = fun(Opts) ->
+        in_owner(Owner, fun() -> chappe_mrf:hold(Ep, Opts) end)
+    end,
+    Stop = <<"api uuid_displace ", Uuid/binary, " stop local_stream://moh">>,
+    ?assertEqual(
+        {error, {music, <<"-ERR Cannot displace session!">>}},
+        Hold(#{music => <<"/media/missing.wav">>})
+    ),
+    _ = fs_api(<<"uuid_displace ", Uuid/binary, " start /media/missing.wav">>),
+    ok = Hold(#{}),
+    _ = fs_api(<<"uuid_displace ", Uuid/binary, " start">>),
+    ok = in_owner(Owner, fun() -> chappe_mrf:play(Ep, <<"/media/a.wav">>) end),
+    ?assertEqual(Stop, fs_api(<<"uuid_displace">>)),
+    ?assertEqual({unheld, {exec, <<"playback">>}}, owner_unheld(Ep)),
+    ok = Hold(#{}),
+    _ = fs_api(<<"uuid_displace ", Uuid/binary, " start">>),
+    ok = in_owner(Owner, fun() -> chappe_mrf:stop_play(Ep) end),
+    ?assertEqual(Stop, fs_api(<<"uuid_displace">>)),
+    ?assertEqual({unheld, stopped}, owner_unheld(Ep)),
+    ?assertEqual(
+        {error, not_held}, in_owner(Owner, fun() -> chappe_mrf:unhold(Ep) end)
+    ),
+    ok = in_owner(Owner, fun() ->
+        chappe_mrf:record_session(Ep, <<"/media/s.wav">>, #{store => default})
+    end),
+    ok = Hold(#{}),
+    _ = fs_api(<<"uuid_displace ", Uuid/binary, " start">>),
+    exit(Owner, kill),
+    ?assertEqual(
+        <<"api uuid_record ", Uuid/binary, " stop /media/s.wav">>,
+        fs_api(<<"uuid_record">>)
+    ),
+    ?assertEqual(<<"api uuid_kill ", Uuid/binary>>, fs_api(<<"uuid_kill">>)),
+    no_fs_cmd(<<"stop_record_session">>, 200),
+    _ = ua_event(Ua, bye).
+
+owner_unheld(Ep) ->
+    receive
+        {owner, {chappe_mrf, Ep, {unheld, _} = M}} -> M
+    after 5000 -> ct:fail(no_unheld)
+    end.
+
+%% record/3 takes the voicemail options: terminators and rate for that
+%% recording only, and a beep played first. Without them the command is
+%% as before.
+%% req: MRF-36
+record_voicemail(Config) ->
+    {ok, Ep} = chappe_mrf:create_endpoint(#{targets => [{fs1, fs_uri(Config)}]}),
+    ok = chappe_mrf:record(Ep, <<"/media/vm.wav">>, #{
+        max_secs => 30, terminators => <<"#">>, rate => 16000, beep => true
+    }),
+    ?assertEqual(<<"tone_stream://%(500,0,1000)">>, playback_arg()),
+    {fake_fs, _, _, {cmd, Rec}} = fs_cmd(<<"execute-app-name: record">>),
+    ?assertEqual(
+        <<"%[playback_terminators=#,record_sample_rate=16000]/media/vm.wav 30">>,
+        exec_hdr(<<"execute-app-arg: ">>, Rec)
+    ),
+    ok = chappe_mrf:record(Ep, <<"/media/plain.wav">>, #{max_secs => 3}),
+    {fake_fs, _, _, {cmd, Plain}} = fs_cmd(<<"execute-app-name: record">>),
+    ?assertEqual(
+        <<"/media/plain.wav 3">>, exec_hdr(<<"execute-app-arg: ">>, Plain)
+    ),
+    ?assertEqual(
+        {error, {bad_option, rate}},
+        chappe_mrf:record(Ep, <<"/media/x.wav">>, #{rate => 1})
+    ),
+    ?assertEqual(
+        {error, {beep, <<"FILE NOT FOUND">>}},
+        chappe_mrf:record(Ep, <<"/media/y.wav">>, #{
+            beep => <<"/media/missing.wav">>
+        })
+    ),
+    no_fs_cmd(<<"execute-app-name: record">>, 300),
+    ok = chappe_mrf:destroy(Ep).
+
+%% The argument of the next playback the node runs.
+playback_arg() ->
+    {fake_fs, _, _, {cmd, B}} = fs_cmd(<<"execute-app-name: playback">>),
+    exec_hdr(<<"execute-app-arg: ">>, B).
+
+%% The next api command the node gets that holds Pattern.
+fs_api(Pattern) ->
+    {fake_fs, _, _, {cmd, B}} = fs_cmd(<<"api ", Pattern/binary>>),
+    B.
 
 %% Variables, mute, export and an application run without waiting: each
 %% reaches the node as the command FreeSWITCH expects, and the

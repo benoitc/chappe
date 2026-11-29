@@ -7,6 +7,7 @@ FreeSWITCH node needs.
 ## Use it
 
 - [Answer a caller with a menu](guides/ivr-menu.md)
+- [Put a caller on hold with music](guides/music-on-hold.md)
 - [Bridge a caller](guides/bridge.md)
 - [Run a conference (native or FreeSWITCH)](guides/conference.md)
 - [Configuration](configuration.md): app env, call, endpoint and
