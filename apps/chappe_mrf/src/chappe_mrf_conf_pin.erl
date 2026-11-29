@@ -133,22 +133,13 @@ refuse(Ep, _Error, _Opts) ->
 turn_away(Ep, {error, bad_pin} = Error, Opts) ->
     refuse(Ep, Error, Opts);
 turn_away(Ep, _Error, Opts) ->
-    ok = break(Ep),
+    %% the media of what the channel runs stops, and what is queued
+    %% behind it goes (uuid_break all)
+    _ = chappe_mrf:stop_play(Ep, all),
     _ = chappe_mrf:play(
         Ep, maps:get(join_fail_prompt, Opts, ?JOIN_FAIL_PROMPT)
     ),
     chappe_mrf:destroy(Ep).
-
-%% uuid_break all: the media of what the channel runs stops, and what is
-%% queued behind it goes
-break(Ep) ->
-    case chappe_mrf:uuid(Ep) of
-        {ok, Uuid} ->
-            _ = chappe_mrf:api(Ep, [<<"uuid_break ">>, Uuid, <<" all">>]),
-            ok;
-        {error, _} ->
-            ok
-    end.
 
 %% The connect_caller/3 options pin_endpoint gives (the others are the
 %% room's: owner, notify, transfer).

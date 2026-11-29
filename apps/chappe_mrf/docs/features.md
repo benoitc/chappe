@@ -14,6 +14,15 @@ that shows you how to use it.
   DTMF, set, multiset and export variables, read them, mute and unmute, api,
   any dialplan application (`execute/3`, or `execute/4` without waiting),
   hold and unhold. [IVR menu guide](guides/ivr-menu.md)
+- **Barge-in**: `play/3` with `terminators` stops the prompt on one of
+  those keys and says which, `stop_play/1,2` stops it from your code.
+  [IVR menu guide](guides/ivr-menu.md#let-the-caller-stop-a-prompt)
+- **Music on hold on FreeSWITCH** (`hold/2`, `unhold/1`): the node's
+  `hold_music` or a file of yours, at the caller's rate.
+  [Music on hold guide](guides/music-on-hold.md)
+- **Voicemail**: `record/3` with a beep, the keys that end the message
+  and the file's rate.
+  [IVR menu guide](guides/ivr-menu.md#leave-a-voicemail)
 - **Playback results**: a missing file is `{error, not_found}`, `play_info/3`
   gives the length and response, `play_collect/2` with `result => full` the
   terminator and the invalid entry.

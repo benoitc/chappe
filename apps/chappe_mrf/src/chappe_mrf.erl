@@ -17,8 +17,10 @@
 %%
 %% Each FreeSWITCH node needs a dialplan extension that hands the call to
 %% this node: `<action application="socket" data="Host:Port async full"/>'
-%% for the user the INVITE is sent to (`mrf' by default), where Port is
-%% the listener of start/1 (or the `esl_port' app env). The listener binds
+%% (after `<action application="set" data="send_silence_when_idle=-1"/>'
+%% for hold/2's music) for the user the INVITE is sent to (`mrf' by
+%% default), where Port is the listener of start/1 (or the `esl_port' app
+%% env). The listener binds
 %% 127.0.0.1 unless esl_ip is given; with FreeSWITCH on another host, set
 %% esl_ip and esl_allow. The INVITE carries
 %% X-Chappe-Call; FreeSWITCH reports it as variable_sip_h_X-Chappe-Call,
@@ -41,6 +43,7 @@
 ]).
 -export([connect_caller/3, create_endpoint/1, bridge/2, bridge/3]).
 -export([play/2, play/3, play_info/3, play_collect/2, record/3]).
+-export([stop_play/1, stop_play/2, hold/2, unhold/1]).
 -export([record_session/2, record_session/3, record_session_stop/2]).
 -export([send_dtmf/2, set/3, set/2]).
 -export([api/2, execute/3, execute/4, fork_audio_start/3, fork_audio_stop/1]).
@@ -346,7 +349,7 @@ bridge(B2b, Ep, Opts) when is_pid(Ep) ->
                     ok;
                 {error, _} = Err ->
                     %% the endpoint keeps its dialog
-                    _ = give_back(D, Ep),
+                    ok = chappe_mrf_lib:set_dialog_owner(D, Ep),
                     _ = chappe_mrf_endpoint:set_dialog(Ep, D),
                     Err
             end;
@@ -354,39 +357,76 @@ bridge(B2b, Ep, Opts) when is_pid(Ep) ->
             Err
     end.
 
-give_back(D, Ep) ->
-    try
-        chappe_sip_dialog:set_owner(D, Ep)
-    catch
-        exit:_ -> ok
-    end.
-
 %% ---- endpoint commands ----
 
 %% Play a file (or a list, one after the other) to the channel.
--spec play(endpoint(), iodata() | [binary()]) -> ok | {error, term()}.
+-spec play(endpoint(), iodata() | [binary()]) ->
+    ok | {ok, {stopped, binary()}} | {error, term()}.
 play(Ep, Files) ->
     play(Ep, Files, #{}).
 
 %% Opts: chappe_esl_call:playback_opts() (timeout, offset in samples,
-%% limit_secs, ...). A file the node cannot find is {error, not_found},
-%% one it cannot play {error, playback_error}; a list stops at the first
-%% error.
--spec play(endpoint(), iodata() | [binary()], map()) -> ok | {error, term()}.
+%% limit_secs, terminators, ...). A file the node cannot find is
+%% {error, not_found}, one it cannot play {error, playback_error}; a list
+%% stops at the first error, and a stop_play/1,2 stops the whole list
+%% (play returns ok). terminators => <<"#*0123456789">> lets the
+%% caller stop the prompt with one of those keys (barge-in), given to this
+%% playback only: play then returns {ok, {stopped, Key}}, a list stops
+%% there, and the owner still gets the {dtmf, Key}. Without terminators
+%% play returns ok as before, whatever stopped the prompt.
+-spec play(endpoint(), iodata() | [binary()], map()) ->
+    ok | {ok, {stopped, binary()}} | {error, term()}.
 play(Ep, [F | _] = Files, Opts) when is_binary(F) ->
-    lists:foldl(
-        fun
-            (File, ok) -> play(Ep, File, Opts);
-            (_File, Err) -> Err
-        end,
-        ok,
-        Files
-    );
+    with_call(Ep, fun(C) -> chappe_mrf_lib:play_list(C, Files, Opts) end);
 play(Ep, File, Opts) ->
-    case play_info(Ep, File, Opts) of
-        {ok, _} -> ok;
-        Err -> Err
-    end.
+    with_call(Ep, fun(C) ->
+        chappe_mrf_lib:play_result(
+            chappe_esl_call:playback(C, File, Opts), Opts
+        )
+    end).
+
+%% Stop what the endpoint plays or records now (uuid_break): a prompt,
+%% a recording, the rest of a play/3 list. Its command returns as a
+%% prompt that ends (play/3 gives ok, or {ok, {stopped, _}} for a key
+%% pressed first). A prompt sent but not started yet (the oldest) is
+%% stopped once it starts. During a hold it ends the hold, and the owner
+%% gets {unheld, stopped}.
+-spec stop_play(endpoint()) -> ok | {error, term()}.
+stop_play(Ep) ->
+    stop_play(Ep, current).
+
+%% With `all', the applications queued behind it go too (uuid_break all),
+%% and the music of a hold: a command waiting for one of them gets
+%% {error, flushed}.
+-spec stop_play(endpoint(), current | all) -> ok | {error, term()}.
+stop_play(Ep, Scope) ->
+    with_call(Ep, fun(C) -> chappe_esl_call:break(C, Scope) end).
+
+%% Play music to the caller until unhold/1. Opts: music, a stream such as
+%% local_stream://moh or an absolute file path with its extension (played
+%% in a loop); by default the node's hold_music, and silence when it has
+%% none. The music replaces what the endpoint's channel sends (a media
+%% bug, no application), so the caller hears it in its own codec
+%% (local_stream picks the stream for the channel's rate, see the music on
+%% hold guide); the owner still gets the digits, and no channel variable
+%% changes. The node's dialplan must set send_silence_when_idle before
+%% `socket' (an idle channel sends nothing to replace otherwise): hold/2
+%% returns {error, {not_set, send_silence_when_idle}} without it. A music
+%% the node cannot open is {error, {music, Reply}}. No command waits
+%% behind the music: one sent while held (play, record, a conference)
+%% stops it first, and the owner gets {unheld, Why} once it stopped (see
+%% chappe_esl_call:hold/2); a hangup goes out at once. modify(Ep, hold)
+%% is FreeSWITCH's uuid_hold, which silences the channel instead.
+-spec hold(endpoint(), #{music => iodata()}) -> ok | {error, term()}.
+hold(Ep, Opts) ->
+    with_call(Ep, fun(C) -> chappe_esl_call:hold(C, Opts) end).
+
+%% Stop the music of hold/2: ok, {error, {music, Reply}} when the node no
+%% longer had it, {error, not_held} without a hold, {error, hangup} after
+%% the hangup.
+-spec unhold(endpoint()) -> ok | {error, term()}.
+unhold(Ep) ->
+    with_call(Ep, fun chappe_esl_call:unhold/1).
 
 %% play/3 for one file, with how it went: #{ms, response}, the time it
 %% played (FreeSWITCH's playback_ms, undefined when it did not say) and
@@ -414,11 +454,17 @@ play_collect(Ep, Opts) ->
     with_call(Ep, fun(C) -> chappe_esl_call:play_and_get_digits(C, Opts) end).
 
 %% Record the caller to Path, a file the node writes. Opts: max_secs,
-%% silence_thresh, silence_hits, timeout. store => default adopts the
+%% silence_thresh, silence_hits, timeout, and for a voicemail terminators
+%% (the keys that end the message, as <<"#">>), rate (the file's rate,
+%% 16000 for a wideband message whatever the codec) and beep (true plays
+%% a short tone first, a file plays that file): see
+%% chappe_esl_call:record/3. store => default adopts the
 %% finished file into the recording store (chappe_audio_store) under the
 %% endpoint's call_ref (ref => Bin to choose another, parties => [...]
 %% for its sidecar) and returns {ok, Id}; Path must then be in the folder
-%% FreeSWITCH shares with this node (the shared_dir env).
+%% FreeSWITCH shares with this node (the shared_dir env). Adopting moves
+%% the file out of that folder: to play the message back first, record
+%% without store and adopt it afterwards (chappe_mrf_store:adopt/3).
 -spec record(endpoint(), iodata(), map()) ->
     ok | {ok, binary()} | {error, term()}.
 record(Ep, Path, Opts) ->
@@ -603,15 +649,16 @@ fork_audio_send_text(Ep, Text, Sel) ->
         chappe_esl_call:audio_fork_send_text(C, Text, Sel)
     end).
 
-%% Put the channel on hold or take it off (uuid_hold), or send a new SDP
-%% offer on the endpoint's own dialog (an endpoint of create_endpoint/1
-%% not bridged): {ok, Answer}.
+%% Put the channel on hold or take it off (uuid_hold: FreeSWITCH
+%% re-INVITEs the caller and sends it nothing until unhold; hold/2 plays
+%% music instead), or send a new SDP offer on the endpoint's own dialog
+%% (an endpoint of create_endpoint/1 not bridged): {ok, Answer}.
 -spec modify(endpoint(), hold | unhold | binary()) ->
     ok | {ok, binary()} | {error, term()}.
 modify(Ep, hold) ->
-    hold(Ep, <<"uuid_hold ">>);
+    uuid_hold(Ep, <<"uuid_hold ">>);
 modify(Ep, unhold) ->
-    hold(Ep, <<"uuid_hold off ">>);
+    uuid_hold(Ep, <<"uuid_hold off ">>);
 modify(Ep, Sdp) when is_binary(Sdp) ->
     case chappe_mrf_endpoint:info(Ep) of
         #{dialog := D, bridged := false} when D =/= undefined ->
@@ -626,7 +673,7 @@ modify(Ep, Sdp) when is_binary(Sdp) ->
             Err
     end.
 
-hold(Ep, Cmd) ->
+uuid_hold(Ep, Cmd) ->
     case uuid(Ep) of
         {ok, Uuid} -> chappe_mrf_lib:done(api(Ep, [Cmd, Uuid]));
         Err -> Err

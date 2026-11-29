@@ -3,19 +3,30 @@
 %%
 %% @doc The wire side of chappe_esl_call: the sendmsg execute carrying an
 %% Event-UUID, the wait for its CHANNEL_EXECUTE_COMPLETE from the controlling
-%% process (chappe_esl_call:exec/5), uuid_break, the audio fork commands, and
-%% the quoting of the arguments FreeSWITCH splits on spaces.
+%% process (chappe_esl_call:exec/5), uuid_break, the audio fork commands,
+%% the quoting of the arguments FreeSWITCH splits on spaces, and the
+%% variables an option gives one application only (scoped/2: the keys that
+%% stop a playback or a recording, a recording's rate, the hold music).
 -module(chappe_esl_exec).
 
--export([expands/1, event_word/1, event_names/1]).
+-export([expands/1, one_line/1, event_word/1, event_names/1]).
 -export([exec/5, send/6, break/3, app_uuid/0, arg/1, channel_uuid/1]).
--export([record_session_arg/2]).
+-export([record_session_arg/2, scoped/2]).
+-export([playback_vars/1, record_vars/1, playable/1, music_source/1]).
+-export([displace_cmd/3]).
+-export([record_stop_cmd/2]).
 -export([fork_key/1, fork_start_cmd/4, fork_ctl_cmd/4, cleanup_cmds/3]).
 
 -define(EXEC_TIMEOUT, 60000).
 -define(BREAK_TIMEOUT, 2000).
 %% Longer arguments (or any with a line break) travel in the sendmsg body.
 -define(MAX_HEADER_ARG, 1024).
+%% The keys FreeSWITCH compares a digit with (on_dtmf in mod_dptools).
+-define(DTMF_KEYS, "0123456789*#ABCD").
+%% The rates a recording takes (switch_is_valid_rate, switch_utils.h).
+-define(RATES, [8000, 11025, 12000, 16000, 22050, 24000, 32000, 44100, 48000]).
+%% beep => true: half a second at 1 kHz, generated at the channel's rate.
+-define(BEEP, <<"tone_stream://%(500,0,1000)">>).
 
 %% See chappe_esl_call:exec/5.
 -spec exec(pid(), binary() | undefined, iodata(), iodata(), map()) ->
@@ -179,6 +190,13 @@ break(Conn, Uuid, Scope) ->
 expands(Text) ->
     binary:match(iolist_to_binary(Text), <<"${">>) =/= nomatch.
 
+%% One line of text that FreeSWITCH takes as it is: no line break, nothing
+%% it would expand (expands/1).
+-spec one_line(binary()) -> boolean().
+one_line(Text) ->
+    binary:match(Text, [<<"\n">>, <<"\r">>]) =:= nomatch andalso
+        not expands(Text).
+
 %% One word of an event command: no blank, no line break.
 -spec event_word(term()) -> boolean().
 event_word(W) when is_binary(W), W =/= <<>> ->
@@ -246,6 +264,142 @@ record_session_arg(Path, Opts) ->
         {false, true} -> {ok, <<(arg(Path))/binary, " {RECORD_STEREO=true}">>};
         {false, _} -> {error, {bad_option, stereo}}
     end.
+
+%% Arg with Vars as variables of that one application. An argument that
+%% starts with %[var=value,...] gives switch_core_session_exec the
+%% variables of the application it runs (switch_core_session.c: it pushes
+%% them with switch_channel_set_scope_variables before the application and
+%% pops them after); the rest is the argument. While it runs
+%% switch_channel_get_variable reads them before the channel's own (a
+%% uuid_getvar meanwhile sees them; uuid_dump lists them as
+%% scope_variable_*), and when it ends they are gone. The channel's own
+%% variables are never set, so nothing is left for the next application or
+%% for another process driving the channel. FreeSWITCH reads the brackets
+%% this way unless the channel sets app_disable_expand_variables. Names and
+%% values are checked by the caller: no `,', `[', `]' or `=' in them.
+%% Without variables Arg is as given.
+-spec scoped([{binary(), binary()}], iodata()) -> iodata().
+scoped([], Arg) ->
+    Arg;
+scoped(Vars, Arg) ->
+    [<<"%[">>, lists:join($,, [[K, $=, V] || {K, V} <- Vars]), $], Arg].
+
+%% The variables of a playback for its terminators option, the keys that
+%% stop it: playback_terminators, which on_dtmf (mod_dptools) reads for
+%% each digit; [] without the option. The key comes back in the
+%% playback's own completion (playback_terminator_used), a channel
+%% variable another playback nested in this one would set too: so
+%% terminators take event-lock (lock => false is refused), and FreeSWITCH
+%% runs no queued application while an event-locked one runs
+%% (switch_core_session_dequeue_private_event refuses under
+%% CF_EVENT_LOCK).
+-spec playback_vars(map()) ->
+    {ok, [{binary(), binary()}]} | {error, {bad_option, terminators | lock}}.
+playback_vars(#{terminators := _, lock := false}) ->
+    {error, {bad_option, lock}};
+playback_vars(#{terminators := Keys}) ->
+    case dtmf_keys(Keys) of
+        true -> {ok, [{<<"playback_terminators">>, Keys}]};
+        false -> {error, {bad_option, terminators}}
+    end;
+playback_vars(#{}) ->
+    {ok, []}.
+
+%% uuid_record <uuid> stop <path>: stop a session recording at once, an
+%% api and not an application, so nothing queued delays it.
+-spec record_stop_cmd(binary(), iodata()) -> iodata().
+record_stop_cmd(Uuid, Path) ->
+    [<<"uuid_record ">>, Uuid, <<" stop ">>, arg(Path)].
+
+dtmf_keys(<<_, _/binary>> = Keys) ->
+    lists:all(fun(K) -> lists:member(K, ?DTMF_KEYS) end, binary_to_list(Keys));
+dtmf_keys(_) ->
+    false.
+
+%% The variables of a recording and the beep before it: terminators as
+%% for a playback (record reads them with the same on_dtmf), rate as
+%% record_sample_rate (switch_ivr_record_file_event reads it with
+%% get_recording_var, the channel's variable when nothing else sets it),
+%% and beep: none, the tone for true, or a file.
+-spec record_vars(map()) ->
+    {ok, [{binary(), binary()}], none | binary()}
+    | {error, {bad_option, terminators | rate | beep}}.
+record_vars(Opts) ->
+    Rate = maps:get(rate, Opts, undefined),
+    case {playback_vars(Opts), Rate, beep(maps:get(beep, Opts, false))} of
+        {{error, _} = Err, _, _} ->
+            Err;
+        {_, R, _} when R =/= undefined, not is_integer(R) ->
+            {error, {bad_option, rate}};
+        {_, _, error} ->
+            {error, {bad_option, beep}};
+        {{ok, Keys}, undefined, {ok, Beep}} ->
+            {ok, Keys, Beep};
+        {{ok, Keys}, R, {ok, Beep}} ->
+            case lists:member(R, ?RATES) of
+                true ->
+                    Var = {<<"record_sample_rate">>, integer_to_binary(R)},
+                    {ok, Keys ++ [Var], Beep};
+                false ->
+                    {error, {bad_option, rate}}
+            end
+    end.
+
+beep(false) -> {ok, none};
+beep(true) -> {ok, ?BEEP};
+beep(File) -> playable(File).
+
+%% A file or stream to play: not empty, one line, nothing FreeSWITCH
+%% expands.
+-spec playable(term()) -> {ok, binary()} | error.
+playable(File) when is_binary(File); is_list(File) ->
+    case iolist_to_binary(File) of
+        <<>> ->
+            error;
+        Bin ->
+            case one_line(Bin) of
+                true -> {ok, Bin};
+                false -> error
+            end
+    end;
+playable(_) ->
+    error.
+
+%% The hold music of chappe_esl_call:hold/2, as uuid_displace takes it: a
+%% stream (scheme://, such as local_stream://moh) or an absolute file
+%% path with its extension, one line, nothing FreeSWITCH expands.
+%% FreeSWITCH names the displace by this text (switch_channel_set_private
+%% in switch_ivr_displace_session) after rewriting a relative path (the
+%% sound prefix) or one with no extension, and the stop finds it by that
+%% name: so only text it keeps as is.
+-spec music_source(term()) -> {ok, binary()} | error.
+music_source(Music) ->
+    case playable(Music) of
+        {ok, <<"/", _/binary>> = Path} ->
+            case filename:extension(Path) of
+                <<>> -> error;
+                _ -> {ok, Path}
+            end;
+        {ok, Bin} ->
+            case binary:match(Bin, <<"://">>) of
+                nomatch -> error;
+                _ -> {ok, Bin}
+            end;
+        error ->
+            error
+    end.
+
+%% uuid_displace: the music replaces what the channel sends, a media bug
+%% and not an application. start takes no time limit (0) and loops a file
+%% (flag l: the bug seeks back to its start when it ends); stop names the
+%% music. FreeSWITCH's uuid_hold would not do: it sets CF_HOLD, and
+%% switch_core_session_write_frame then writes nothing to the channel,
+%% and it plays hold music only to a bridged partner (switch_ivr_hold).
+-spec displace_cmd(binary(), start | stop, binary()) -> iodata().
+displace_cmd(Uuid, start, Music) ->
+    [<<"uuid_displace ">>, Uuid, <<" start ">>, arg(Music), <<" 0 l">>];
+displace_cmd(Uuid, stop, Music) ->
+    [<<"uuid_displace ">>, Uuid, <<" stop ">>, arg(Music)].
 
 %% The fork an audio_fork_start names: its module (audio_fork, the default,
 %% or audio_stream) and its bug name (mod_audio_fork only; undefined for
@@ -362,7 +516,7 @@ fork_metadata(audio_stream, Meta) -> Meta.
 ) -> [iodata()].
 cleanup_cmds(Uuid, Forks, Recs) ->
     [fork_ctl_cmd(M, Uuid, B, stop) || {M, B} <- Forks] ++
-        [[<<"uuid_record ">>, Uuid, <<" stop ">>, arg(Path)] || Path <- Recs] ++
+        [record_stop_cmd(Uuid, Path) || Path <- Recs] ++
         [[<<"uuid_kill ">>, Uuid]].
 
 %% The uuid of an outbound connection's channel data.

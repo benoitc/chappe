@@ -5,7 +5,7 @@ the `%% req:` annotations in `test/*_SUITE.erl` and `test/*_tests.erl`, and
 the results of the newest Common Test run and EUnit reports. Do not edit
 by hand.
 
-33 requirements: 31 pass, 0 fail, 1 untested, 0 n/a, 1 deviation, 0 spec defect
+36 requirements: 34 pass, 0 fail, 1 untested, 0 n/a, 1 deviation, 0 spec defect
 
 What chappe does not meet on purpose, and why, is listed under
 [Deviations](#deviations).
@@ -21,11 +21,13 @@ What chappe does not meet on purpose, and why, is listed under
 | Row | pass | fail | untested | other |
 | --- | ---: | ---: | ---: | ---: |
 | attach-cap | 1 | 0 | 0 | 0 |
+| barge-in | 1 | 0 | 0 | 0 |
 | bridge | 2 | 0 | 1 | 0 |
 | cleanup | 3 | 0 | 0 | 0 |
 | conference | 4 | 0 | 0 | 0 |
 | correlation | 2 | 0 | 0 | 0 |
 | events | 1 | 0 | 0 | 0 |
+| hold-music | 1 | 0 | 0 | 0 |
 | pin | 3 | 0 | 0 | 0 |
 | refer | 10 | 0 | 0 | 0 |
 | referred-by | 0 | 0 | 0 | 1 |
@@ -33,6 +35,7 @@ What chappe does not meet on purpose, and why, is listed under
 | replaces | 2 | 0 | 0 | 0 |
 | responsive | 1 | 0 | 0 | 0 |
 | roster | 1 | 0 | 0 | 0 |
+| voicemail | 1 | 0 | 0 | 0 |
 
 ## Requirements
 
@@ -71,3 +74,6 @@ What chappe does not meet on purpose, and why, is listed under
 | MRF-31 | MUST | pin | platform | pass | chappe_mrf_SUITE:native_pin_b2b | A call the application sends to a native room with a PIN, naming the endpoint the call is on, stays on that endpoint after a wrong PIN: join/3 returns bad_pin, no prompt of the room's plays, and the endpoint still plays and collects for the application. |
 | MRF-32 | MUST | pin | platform | pass | chappe_mrf_SUITE:native_pin_b2b, chappe_mrf_SUITE:native_pin_call | Once a call entered its PIN and moved into a native room, the FreeSWITCH channel it entered it on is hung up, and the endpoint made for a caller that dialed the room is gone; the caller sees no re-INVITE. |
 | MRF-33 | MUST | bridge | platform | untested | chappe_mrf_call_hd_live_SUITE:endpoint_bridge_hd, chappe_mrf_call_hd_live_SUITE:ivr_bridge_g722_phone, chappe_mrf_call_hd_live_SUITE:ivr_bridge_pcmu_phone | A caller bridged from an endpoint, to a phone or to another endpoint, keeps the codec it was answered with and sees no re-INVITE. When the new party takes that codec the audio passes through unchanged, so a G.722 or Opus caller stays in wideband; when it takes another one, rtpengine converts between the two. |
+| MRF-34 | MUST | barge-in | platform | pass | chappe_mrf_SUITE:play_barge_in | play/3 given terminators stops the prompt at the first of those keys the caller presses and returns that key, and a list of files stops there; stop_play/1,2 stops what the endpoint plays, or a prompt sent but not started yet once it starts. Without terminators play/3 returns ok as before. |
+| MRF-35 | MUST | hold-music | platform | pass | chappe_mrf_SUITE:hold_ends, chappe_mrf_SUITE:hold_music | hold/2 plays music to the endpoint's caller until unhold/1, the node's hold_music by default or the music given, and changes no variable of the channel. No command waits behind the music: one sent while held stops it first, the owner hears {unheld, Why} whenever a hold ends other than by unhold/1, a music the node cannot open is refused by hold/2, and an owner that dies while held has its session recordings stopped at once. modify(Ep, hold) still sends uuid_hold. |
+| MRF-36 | MUST | voicemail | platform | pass | chappe_mrf_SUITE:record_voicemail | record/3 takes a beep, the keys that end the message and the file's rate, for that recording only; without them the command is as before. |

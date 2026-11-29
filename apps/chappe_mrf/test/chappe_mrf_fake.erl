@@ -514,6 +514,26 @@ esl_cmd(Block, #{tcp := Tcp} = C) ->
 api(<<"uuid_kill ", _/binary>>, #{tcp := Tcp} = C) ->
     tcp(Tcp, api_resp(<<"+OK">>)),
     end_channel(C, <<"NORMAL_CLEARING">>, true);
+api(<<"uuid_getvar ", Rest/binary>>, #{tcp := Tcp} = C) ->
+    %% the lab's configured music and idle frames, a value for any other
+    %% variable
+    Value =
+        case binary:split(Rest, <<" ">>) of
+            [_, <<"hold_music">>] -> <<"local_stream://moh">>;
+            [_, <<"send_silence_when_idle">>] -> <<"-1">>;
+            _ -> <<"+OK">>
+        end,
+    tcp(Tcp, api_resp(Value)),
+    C;
+api(<<"uuid_displace ", Rest/binary>>, #{tcp := Tcp} = C) ->
+    %% a music that does not exist does not open
+    Reply =
+        case binary:match(Rest, <<"missing">>) of
+            nomatch -> <<"+OK Success\n">>;
+            _ -> <<"-ERR Cannot displace session!\n">>
+        end,
+    tcp(Tcp, api_resp(Reply)),
+    C;
 api(<<"conference ", Rest/binary>>, #{tcp := Tcp, node := #{opts := Opts}} = C) ->
     case binary:split(Rest, <<" ">>, [global]) of
         [_Room, <<"dial">> | _] ->
@@ -597,17 +617,16 @@ app(<<"spandsp_start_tone_detect">>, _Arg, Common, C) ->
     ),
     C;
 app(<<"playback">>, Arg, Common, C) ->
-    Extra =
-        case binary:match(Arg, <<"missing">>) of
-            nomatch ->
-                [
-                    {<<"Application-Response">>, <<"FILE PLAYED">>},
-                    {<<"variable_playback_ms">>, <<"1234">>}
-                ];
-            _ ->
-                [{<<"Application-Response">>, <<"FILE NOT FOUND">>}]
-        end,
-    event(C, <<"CHANNEL_EXECUTE_COMPLETE">>, Common ++ Extra),
+    Done = Common ++ played(Arg),
+    case binary:match(Arg, <<"slow">>) of
+        nomatch ->
+            event(C, <<"CHANNEL_EXECUTE_COMPLETE">>, Done);
+        _ ->
+            %% a file named slow plays half a second
+            erlang:send_after(
+                500, self(), {event, <<"CHANNEL_EXECUTE_COMPLETE">>, Done}
+            )
+    end,
     C;
 app(<<"conference">>, Arg, _Common, #{node := #{opts := Opts}} = C) ->
     [Room | _] = binary:split(Arg, <<"@">>),
@@ -623,6 +642,25 @@ app(<<"bridge">>, _Arg, Common, C) ->
 app(_App, _Arg, Common, C) ->
     complete(C, Common, []),
     C.
+
+%% How a playback ends: a missing file is not found; a file named barge
+%% is stopped by the caller's # (playback_terminator_used).
+played(Arg) ->
+    case {binary:match(Arg, <<"missing">>), binary:match(Arg, <<"barge">>)} of
+        {nomatch, Barge} ->
+            Key =
+                case Barge of
+                    nomatch -> <<>>;
+                    _ -> <<"#">>
+                end,
+            [
+                {<<"Application-Response">>, <<"FILE PLAYED">>},
+                {<<"variable_playback_ms">>, <<"1234">>},
+                {<<"variable_playback_terminator_used">>, Key}
+            ];
+        _ ->
+            [{<<"Application-Response">>, <<"FILE NOT FOUND">>}]
+    end.
 
 bridged(answered, #{bridging := _} = C) ->
     event(C, <<"CHANNEL_BRIDGE">>, []),

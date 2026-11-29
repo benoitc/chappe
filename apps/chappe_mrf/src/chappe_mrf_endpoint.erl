@@ -15,6 +15,10 @@
 %%   {fax, detected}     detect_fax/1,2 heard a fax tone
 %%   {complete, App, Ev} an application nobody waited for ended (one
 %%                       run with wait => false, or the dialplan's)
+%%   {unheld, Why}       the hold of chappe_mrf:hold/2 ended other than
+%%                       by unhold/1: {exec, App} (a command sent while
+%%                       held), stopped (stop_play/1,2), ended (the node
+%%                       no longer had the music) or hangup
 %%   {recorded, Id}      a session recording started with store =>
 %%                       default ended with the channel and is in the
 %%                       recording store under Id
@@ -354,6 +358,9 @@ call_msg({event, Ev}, Data) ->
 call_msg({complete, App, Ev}, Data) ->
     notify(Data, {complete, App, Ev}),
     tell(Data, {complete, App, Ev}),
+    keep_state_and_data;
+call_msg({unheld, Why}, Data) ->
+    notify(Data, {unheld, Why}),
     keep_state_and_data.
 
 call_event(Name, Ev, Data) ->
@@ -455,9 +462,12 @@ adopt_recordings(#state{recordings = Recs} = Data, Stop) ->
         end,
     maps:foreach(
         fun(Path, {Ref, Meta}) ->
+            %% uuid_record stop, an api: it waits behind no application
             _ =
                 Stop andalso is_pid(Data#state.call) andalso
-                    chappe_esl_call:record_session_stop(Data#state.call, Path),
+                    chappe_esl_call:record_session_stop(
+                        Data#state.call, Path, #{now => true}
+                    ),
             Keep = #{keep => true, settle_ms => ?ORPHAN_SETTLE},
             adopt_one(Path, {Ref, Meta}, Notify, Keep, Data)
         end,

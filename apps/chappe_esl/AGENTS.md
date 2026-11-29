@@ -18,7 +18,8 @@ gen_server per controlled channel: completion correlation, jobs, forks and
 recordings, owner-death cleanup, and a wrapper for every typed verb),
 `chappe_esl_verbs` (the typed verbs: argument checks and command building),
 `chappe_esl_exec` (the sendmsg execute with an Event-UUID, the raw wait for
-its completion, uuid_break, argument quoting, the fork and cleanup commands),
+its completion, uuid_break, argument quoting, the variables given to one
+application only, the fork and cleanup commands),
 `chappe_esl_nodes` (the FreeSWITCH node registry: a supervisor owning the node ETS table and pg scope,
 started only when nodes exist) and `chappe_esl_node` (one gen_statem per node:
 connection, backoff, HEARTBEAT load, probes, drain).

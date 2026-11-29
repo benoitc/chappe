@@ -53,7 +53,13 @@ playback(Call, File) ->
 %% Opts, besides exec_opts: offset (start this many samples into the file,
 %% FreeSWITCH's File@@Samples), limit_secs (stop after this many seconds,
 %% at least 2, through playback_timeout_sec; the playback then still ends
-%% as FILE PLAYED). A bad value returns {error, {bad_option, Key}}.
+%% as FILE PLAYED), terminators (the keys that stop this playback, as
+%% <<"#*0123456789">>: playback_terminators for this playback only, see
+%% chappe_esl_exec:playback_vars/1; the completion's
+%% variable_playback_terminator_used names the key that stopped it, <<>>
+%% for none). Without terminators FreeSWITCH stops a playback on `*'
+%% unless the channel sets playback_terminators. A bad value returns
+%% {error, {bad_option, Key}}.
 -spec playback(
     chappe_esl_call:call(), iodata(), chappe_esl_call:playback_opts()
 ) ->
@@ -71,17 +77,26 @@ playback(Call, File, Opts) ->
     end.
 
 playback_args(File, Opts) ->
-    case {maps:get(offset, Opts, 0), maps:get(limit_secs, Opts, undefined)} of
-        {Off, _} when not is_integer(Off); Off < 0 ->
+    case
+        {
+            maps:get(offset, Opts, 0),
+            maps:get(limit_secs, Opts, undefined),
+            chappe_esl_exec:playback_vars(Opts)
+        }
+    of
+        {Off, _, _} when not is_integer(Off); Off < 0 ->
             {error, {bad_option, offset}};
-        {_, Secs} when Secs =/= undefined, not is_integer(Secs) ->
+        {_, Secs, _} when Secs =/= undefined, not is_integer(Secs) ->
             {error, {bad_option, limit_secs}};
-        {_, Secs} when is_integer(Secs), Secs < 2 ->
+        {_, Secs, _} when is_integer(Secs), Secs < 2 ->
             {error, {bad_option, limit_secs}};
-        {0, Secs} ->
-            {ok, File, Secs};
-        {Off, Secs} ->
-            {ok, [File, <<"@@">>, integer_to_binary(Off)], Secs}
+        {_, _, {error, _} = Err} ->
+            Err;
+        {0, Secs, {ok, Vars}} ->
+            {ok, chappe_esl_exec:scoped(Vars, File), Secs};
+        {Off, Secs, {ok, Vars}} ->
+            At = [File, <<"@@">>, integer_to_binary(Off)],
+            {ok, chappe_esl_exec:scoped(Vars, At), Secs}
     end.
 
 %% FreeSWITCH reads the limit from the channel: set before, cleared after,
@@ -168,28 +183,61 @@ collect(Call, File, Opts) ->
     end.
 
 %% Record the caller to Path. Opts: max_secs, silence_thresh, silence_hits
-%% (record's optional arguments), plus exec_opts.
+%% (record's optional arguments), plus exec_opts, and for a voicemail:
+%%   terminators  the keys that end the recording (<<"#">>); without
+%%                them FreeSWITCH ends it on `*' unless the channel sets
+%%                playback_terminators
+%%   rate         the file's sample rate (8000, 16000, 48000, ...); without
+%%                it the file is at the channel's rate
+%%   beep         true plays a short 1 kHz tone first, a file plays that
+%%                file; a beep that does not play is {error, {beep,
+%%                Response}} and nothing is recorded
+%% terminators and rate go with this recording only
+%% (playback_terminators and record_sample_rate, see
+%% chappe_esl_exec:record_vars/1); the completion's
+%% variable_playback_terminator_used names the key that ended it.
 -spec record(chappe_esl_call:call(), iodata(), map()) ->
     {ok, chappe_esl_event:event()} | {error, term()}.
 record(Call, Path, Opts) ->
-    case chappe_esl_exec:expands(Path) of
-        true -> {error, {bad_option, path}};
-        false -> record_file(Call, Path, Opts)
+    case {chappe_esl_exec:expands(Path), chappe_esl_exec:record_vars(Opts)} of
+        {true, _} -> {error, {bad_option, path}};
+        {false, {ok, Vars, Beep}} -> record_file(Call, Path, Vars, Beep, Opts);
+        {false, {error, _} = Err} -> Err
     end.
 
-record_file(Call, Path, Opts) ->
+record_file(Call, Path, Vars, Beep, Opts) ->
     Limits = [
         int(V)
      || K <- [max_secs, silence_thresh, silence_hits],
         V <- [maps:get(K, Opts, undefined)],
         V =/= undefined
     ],
-    exec(
-        Call,
-        <<"record">>,
-        join([chappe_esl_exec:arg(Path) | Limits]),
-        exec_opts(Opts)
-    ).
+    Arg = join([chappe_esl_exec:arg(Path) | Limits]),
+    %% the beep runs as the record does: same timeout, same lock
+    case beep(Call, Beep, maps:with([timeout, lock], Opts)) of
+        ok ->
+            exec(
+                Call,
+                <<"record">>,
+                chappe_esl_exec:scoped(Vars, Arg),
+                exec_opts(Opts)
+            );
+        {error, _} = Err ->
+            Err
+    end.
+
+beep(_Call, none, _Opts) ->
+    ok;
+beep(Call, File, Opts) ->
+    case exec(Call, <<"playback">>, File, Opts) of
+        {ok, Ev} ->
+            case chappe_esl_event:header(<<"Application-Response">>, Ev) of
+                <<"FILE PLAYED">> -> ok;
+                Response -> {error, {beep, to_bin(Response)}}
+            end;
+        {error, _} = Err ->
+            Err
+    end.
 
 %% Send DTMF digits to the far end (the send_dtmf application).
 -spec send_dtmf(chappe_esl_call:call(), iodata()) -> ok | {error, term()}.
@@ -251,7 +299,7 @@ check_say(Text, Lang, Type, Method, Gender) ->
             lists:member(Type, ?SAY_TYPES),
             lists:member(Method, [pronounced, iterated, counted]),
             lists:member(Gender, [undefined, masculine, feminine, neuter]),
-            Text =/= <<>> andalso one_line(Text)
+            Text =/= <<>> andalso chappe_esl_exec:one_line(Text)
         }
     of
         {false, _, _, _, _} ->
@@ -293,7 +341,13 @@ speak(Call, Text0, Opts) ->
         (undefined) -> true;
         (W) -> tts_word(W)
     end,
-    case {Valid(Engine), Valid(Voice), Text =/= <<>> andalso one_line(Text)} of
+    case
+        {
+            Valid(Engine),
+            Valid(Voice),
+            Text =/= <<>> andalso chappe_esl_exec:one_line(Text)
+        }
+    of
         {false, _, _} ->
             {error, {bad_option, engine}};
         {_, false, _} ->
@@ -319,12 +373,6 @@ tts_word(W) when is_binary(W) ->
         binary:match(W, [<<"|">>, <<"'">>]) =:= nomatch;
 tts_word(_) ->
     false.
-
-%% One line of text that FreeSWITCH takes as it is: no line break, nothing
-%% it would expand (chappe_esl_exec:expands/1).
-one_line(Text) ->
-    binary:match(Text, [<<"\n">>, <<"\r">>]) =:= nomatch andalso
-        not chappe_esl_exec:expands(Text).
 
 %% Listen for the tones of a mod_spandsp tone descriptor (Name, from the
 %% node's spandsp.conf): the owner gets {tone, ToneName} each time one is
@@ -417,7 +465,7 @@ multiset(_Call, _Vars) ->
 
 valid_var({K, V}) ->
     chappe_esl_exec:event_word(K) andalso binary:match(K, <<"=">>) =:= nomatch andalso
-        one_line(V).
+        chappe_esl_exec:one_line(V).
 
 delimiter(Pairs) ->
     Used = iolist_to_binary([[K, V] || {K, V} <- Pairs]),
@@ -567,7 +615,7 @@ with_uuid(Call, Fun) ->
     end.
 
 exec_opts(Opts) ->
-    maps:with([timeout, wait, lock, loops], Opts).
+    maps:with([timeout, wait, lock, loops, break_count], Opts).
 
 done({ok, _}) -> ok;
 done(Error) -> Error.
