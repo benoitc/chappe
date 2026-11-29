@@ -2,8 +2,8 @@
 
 Once `create_b2bua/4` has bridged a call, your application can still act on
 it: end it with a cause, answer the in-dialog requests the far ends send,
-forward DTMF INFO, move leg B to another callee, or hand the whole call to a
-process of its own. Read this when the call is up and your service needs to
+forward DTMF INFO, move leg B to another callee, play music to a party, or
+hand the whole call to a process of its own. Read this when the call is up and your service needs to
 do more than relay it until a BYE.
 
 ## When to use it
@@ -226,6 +226,38 @@ Notes on a fork:
 - Those separate offers cannot be made on a call whose INVITE had no SDP: you
   get `{error, {rejected, 488}}` and the call goes on.
 
+## Play music to a party
+
+`music/3` has rtpengine play a media file to the party on a leg of an
+anchored call, looped until you stop it. Use it for a queue, a park, or a
+hold your own logic decides:
+
+```erlang
+ok = chappe_sip_b2b:music(B2b, a, <<"/media/queue.wav">>),
+%% later
+ok = chappe_sip_b2b:music(B2b, a, stop).
+```
+
+- The path is read by rtpengine. The party hears the file in its own
+  codec; what the other party sends it is blocked while the music plays.
+- A second `music/3` toward the same leg replaces what plays there, the
+  hold's music (`hold_music`) included.
+- `notify` gets `{music, Leg, on | off}`. A file rtpengine refuses gives
+  `{error, Why}` and `{music_failed, Leg, Why}`; so does a stop rtpengine
+  fails, and the music then stays in `info/1`.
+- `{error, not_anchored}` on a direct call, `{error, busy}` while a party
+  of the call changes, `{error, badarg}` for an empty file name.
+- A hold or a resume leaves this music playing, and the listener keeps
+  hearing only the music: stop it when the call resumes. The end of the
+  call stops it, and so does a change of party (`replace_b/3`, a
+  transfer).
+- Once you stop it, or rtpengine refuses your file, the hold's music
+  comes back if the call is still on hold.
+- `info/1` names the file playing toward each leg under `music`.
+
+For music while a party holds, `hold_music` does it all (see [Play music
+on hold](b2bua-reinvite.md#play-music-on-hold)).
+
 ## Hand a dialog to another process
 
 A dialog sends its events to its owner and watches it. `set_owner/2` moves
@@ -256,7 +288,9 @@ ok = chappe_sip_dialog:set_owner(D, Pid).
   `relay_info_forwarded`, `replace_b_*`, `replace_leg_a_keeps_b_codec`,
   `transfer_keeps_a_codec`, `fork_replace_*`,
   `relay_async_outlives_handler`), `chappe_sip_webrtc_gateway_SUITE`
-  (`replace_b_fork_ws_udp`).
+  (`replace_b_fork_ws_udp`), `chappe_sip_b2b_moh_SUITE` (`music_*`).
+- Music: `chappe_sip_b2b_music` over `chappe_sip_media:play/2` and
+  `chappe_sip_media:stop_play/2`.
 - The kept codec: `chappe_sip_b2b_media:offer/4` (`{move, Answered}`),
   with `chappe_sip_sdp:answered/2` and `chappe_sip_sdp:codecs/2`.
 - Design: [B2BUA design](../design/b2bua.md).

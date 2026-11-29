@@ -19,6 +19,7 @@
     answer/4,
     publish/4,
     play/2,
+    stop_play/2,
     record/2,
     stop_record/1,
     dtmf/2,
@@ -89,6 +90,10 @@ publish(Pid, Id, Sdp, Opts) ->
 -spec play(pid(), map()) -> ok | {error, term()}.
 play(Pid, Media) ->
     to_ok(chappe_rtpengine_cmd:play_media(Pid, Media)).
+
+-spec stop_play(pid(), map()) -> ok | {error, term()}.
+stop_play(Pid, Media) ->
+    to_ok(chappe_rtpengine_cmd:stop_media(Pid, Media)).
 
 -spec record(pid(), map()) -> ok | {error, term()}.
 record(Pid, _Opts) ->

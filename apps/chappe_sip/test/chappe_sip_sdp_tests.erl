@@ -66,6 +66,82 @@ on_hold_test() ->
     ?assert(chappe_sip_sdp:on_hold(Sess)),
     ?assertNot(chappe_sip_sdp:on_hold(<<>>)).
 
+%% the live audio m-lines that are inactive, from 1: a session-level
+%% direction counts, a rejected stream and video do not
+inactive_audio_test() ->
+    Sdp = <<
+        "v=0\r\no=- 1 1 IN IP4 192.0.2.1\r\ns=-\r\na=inactive\r\n"
+        "c=IN IP4 192.0.2.1\r\nt=0 0\r\n"
+        "m=audio 4000 RTP/AVP 0\r\n"
+        "m=audio 0 RTP/AVP 0\r\n"
+        "m=video 4002 RTP/AVP 96\r\n"
+        "m=audio 4004 RTP/AVP 0\r\na=sendonly\r\n"
+        "m=audio 4006 RTP/AVP 0\r\na=inactive\r\n"
+    >>,
+    ?assertEqual([1, 5], chappe_sip_sdp:inactive_audio(Sdp)),
+    ?assertEqual([], chappe_sip_sdp:inactive_audio(sdp(<<"192.0.2.1">>))),
+    ?assertEqual([], chappe_sip_sdp:inactive_audio(<<>>)).
+
+%% an m= line too short to parse still counts as a section: the indexes
+%% are the ones set_directions/3 rewrites
+inactive_audio_malformed_m_line_test() ->
+    Sdp = <<
+        "v=0\r\no=- 1 1 IN IP4 192.0.2.1\r\ns=-\r\n"
+        "c=IN IP4 192.0.2.1\r\nt=0 0\r\n"
+        "m=audio\r\n"
+        "m=audio 4002 RTP/AVP 0\r\na=inactive\r\n"
+    >>,
+    ?assertEqual([2], chappe_sip_sdp:inactive_audio(Sdp)),
+    Out = chappe_sip_sdp:set_directions(Sdp, [2], <<"sendonly">>),
+    ?assertEqual(
+        <<
+            "v=0\r\no=- 1 1 IN IP4 192.0.2.1\r\ns=-\r\n"
+            "c=IN IP4 192.0.2.1\r\nt=0 0\r\n"
+            "m=audio\r\n"
+            "m=audio 4002 RTP/AVP 0\r\na=sendonly\r\n"
+        >>,
+        Out
+    ).
+
+%% of two session-level directions the last one holds, for parse/1 as
+%% for hold/2
+session_direction_last_test() ->
+    Sdp = <<
+        "v=0\r\no=- 1 1 IN IP4 192.0.2.1\r\ns=-\r\na=sendonly\r\na=inactive\r\n"
+        "c=IN IP4 192.0.2.1\r\nt=0 0\r\nm=audio 4000 RTP/AVP 0\r\n"
+    >>,
+    {_, [#{dir := Dir}]} = chappe_sip_sdp:parse(Sdp),
+    ?assertEqual(inactive, Dir),
+    ?assertEqual([1], chappe_sip_sdp:inactive_audio(Sdp)),
+    %% hold/2 reads it as inactive too: unhold makes it recvonly
+    {_, [#{dir := Unheld}]} = chappe_sip_sdp:parse(
+        chappe_sip_sdp:hold(Sdp, false)
+    ),
+    ?assertEqual(recvonly, Unheld).
+
+%% m-lines Ns get direction Dir in place, the others and the session as
+%% they were
+set_directions_test() ->
+    Sdp = <<
+        "v=0\r\no=- 1 1 IN IP4 192.0.2.1\r\ns=-\r\n"
+        "c=IN IP4 192.0.2.1\r\nt=0 0\r\n"
+        "m=audio 4000 RTP/AVP 0\r\na=inactive\r\na=ptime:20\r\n"
+        "m=audio 4002 RTP/AVP 0\r\na=inactive\r\n"
+        "m=audio 4004 RTP/AVP 0\r\n"
+    >>,
+    Out = chappe_sip_sdp:set_directions(Sdp, [1, 3], <<"sendonly">>),
+    ?assertEqual(
+        <<
+            "v=0\r\no=- 1 1 IN IP4 192.0.2.1\r\ns=-\r\n"
+            "c=IN IP4 192.0.2.1\r\nt=0 0\r\n"
+            "m=audio 4000 RTP/AVP 0\r\na=sendonly\r\na=ptime:20\r\n"
+            "m=audio 4002 RTP/AVP 0\r\na=inactive\r\n"
+            "m=audio 4004 RTP/AVP 0\r\na=sendonly\r\n"
+        >>,
+        Out
+    ),
+    ?assertEqual([2], chappe_sip_sdp:inactive_audio(Out)).
+
 webrtc_test() ->
     ?assertNot(chappe_sip_sdp:webrtc(sdp(<<"192.0.2.1">>))),
     ?assert(

@@ -31,6 +31,7 @@
 -export([
     offer_answer/1,
     play_and_dtmf/1,
+    stop_play_party/1,
     capability_routing/1,
     unknown_capability/1,
     owner_death_tears_down/1,
@@ -71,6 +72,7 @@ all() ->
         offer_answer,
         publish_anchor,
         play_and_dtmf,
+        stop_play_party,
         capability_routing,
         unknown_capability,
         owner_death_tears_down,
@@ -229,6 +231,23 @@ play_and_dtmf(_Config) ->
     ?assertEqual(ok, chappe_sip_media:dtmf(S, #{code => 1})),
     ?assertEqual(ok, chappe_sip_media:stop(S)).
 
+%% stop_play/2 stops what plays to one party, as play/2 picks it: party =>
+%% callee names the callee's tag.
+stop_play_party(_Config) ->
+    {ok, S} = chappe_sip_media:session(identity(), #{capability => anchor}),
+    {ok, _} = chappe_sip_media:offer(S, <<"v=0 caller-offer">>),
+    {ok, _} = chappe_sip_media:answer(S, <<"v=0 callee-answer">>),
+    _ = drain_cmds(),
+    ?assertEqual(
+        ok,
+        chappe_sip_media:play(S, #{file => <<"/tmp/x.wav">>, party => callee})
+    ),
+    ?assertEqual(ok, chappe_sip_media:stop_play(S, #{party => callee})),
+    Cmds = drain_cmds(),
+    ?assertEqual(<<"tt-1">>, tag_of(<<"play media">>, <<"from-tag">>, Cmds)),
+    ?assertEqual(<<"tt-1">>, tag_of(<<"stop media">>, <<"from-tag">>, Cmds)),
+    ?assertEqual(ok, chappe_sip_media:stop(S)).
+
 %% conference routes to chappe_mix: refused while mix is not configured,
 %% a session once it is. The FreeSWITCH backend is gone and its config is
 %% refused rather than ignored.
@@ -351,6 +370,10 @@ unsupported_on_mix(_Config) ->
     ?assertEqual(
         {error, {unsupported, play}},
         chappe_sip_media:play(S, #{file => <<"x">>})
+    ),
+    ?assertEqual(
+        {error, {unsupported, stop_play}},
+        chappe_sip_media:stop_play(S, #{})
     ),
     ?assertEqual(
         {error, {unsupported, record}},

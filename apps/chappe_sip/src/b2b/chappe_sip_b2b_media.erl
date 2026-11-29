@@ -11,7 +11,7 @@
 %% direct mode the SDP passes as the hook left it. An offer whose streams
 %% all stop receiving (RFC 3264 8.4) puts its leg on hold, and the notify
 %% process, when there is one, gets {chappe_sip_b2b, Ref, {hold | unhold,
-%% Leg}} on each change.
+%% Leg}} on each change (chappe_sip_b2b_hold).
 %%
 %% rtpengine names the parties by tag: the caller is leg A's From tag, the
 %% callee leg B's To tag, and an offer from B is a callee-initiated one.
@@ -25,12 +25,15 @@
 %% its SDP is answered by someone it never hears from (a move), or when
 %% rtpengine converts it (a re-offer toward a leg whose flags mask every
 %% codec): see keep() and offer/4.
+%%
+%% Music on hold (the hold_music option) rides on the offers and answers
+%% here: see chappe_sip_b2b_music.
 -module(chappe_sip_b2b_media).
 
 -export([new/2, start/1, stop/1, mode/1, set_mode/2, session/1]).
 -export([set_tag/3, offer/3, offer/4, answer/3, final_answer/3, rejected/3]).
 -export([hook/1, fork_offer/3, fork_offer/4, branch/2, unhold/2]).
--export([b_flags/1, flags/2]).
+-export([b_flags/1, flags/2, unanswered/1, revert/2]).
 -export([serve/1, call_opts/1, event/2]).
 
 -export_type([state/0, mode/0, leg/0, profile/0, keep/0]).
@@ -64,7 +67,23 @@
     related := binary() | undefined,
     last := {leg(), binary() | undefined, binary(), binary()} | undefined,
     origin := leg() | undefined,
-    via := binary() | undefined
+    via := binary() | undefined,
+    %% the file rtpengine plays to a party the other one holds
+    hold_music := binary() | undefined,
+    %% what plays to each party, who started it (a hold or the app) and
+    %% the party's tag it plays to
+    music := #{leg() => {hold | app, binary(), binary()}},
+    %% the hold's file rtpengine refused for a party, until that hold ends
+    refused := #{leg() => binary()},
+    %% a party is changing (replace_b/3, replace_leg/4): the music waits
+    moving := boolean(),
+    %% the hold flag of the leg whose offer is on its way, as it was
+    %% before that offer: it goes back when the offer is refused
+    undo := {leg(), boolean()} | undefined,
+    %% the offer on its way whose inactive audio went to the other party
+    %% as sendonly: its leg and those m-lines (from 1), which every answer
+    %% to it keeps inactive
+    inactive := {leg(), [pos_integer()]} | undefined
 }.
 %% The media side of a fork branch: whether B is a WebRTC endpoint, the
 %% anchor params of the call with the branch's over them, and the
@@ -98,7 +117,13 @@ new(Init, Opts) ->
         related => maps:get(related, Init, undefined),
         last => undefined,
         origin => undefined,
-        via => undefined
+        via => undefined,
+        hold_music => maps:get(hold_music, Opts, undefined),
+        music => #{},
+        refused => #{},
+        moving => false,
+        undo => undefined,
+        inactive => undefined
     }.
 
 %% The calling process serves the call of M as its B2BUA, under the
@@ -153,13 +178,22 @@ start(M) ->
 -spec stop(state()) -> state().
 stop(#{session := undefined} = M) ->
     M;
-stop(#{session := S} = M) ->
+stop(#{session := S, music := Music} = M) ->
     try chappe_sip_media:stop(S) of
         _ -> ok
     catch
         exit:_ -> ok
     end,
-    M#{session := undefined, last := undefined, origin := undefined}.
+    %% the delete took any music with it
+    _ = [event({music, L, off}, M) || L <- maps:keys(Music)],
+    M#{
+        session := undefined,
+        last := undefined,
+        origin := undefined,
+        music := #{},
+        refused := #{},
+        inactive := undefined
+    }.
 
 -spec mode(state()) -> mode().
 mode(#{mode := Mode}) -> Mode.
@@ -210,10 +244,21 @@ offer(X, Sdp, M) ->
 -spec offer(leg(), binary(), state(), keep()) ->
     {ok, binary(), state()} | {reject, 300..699}.
 offer(X, Sdp, M0, Keep) ->
-    M = seen(X, Sdp, hold(X, Sdp, M0)),
+    M = (seen(X, Sdp, chappe_sip_b2b_hold:offered(X, Sdp, Keep, M0)))#{
+        inactive := undefined
+    },
     case run_hook(X, offer, Sdp, M) of
-        {reject, _} = Rej -> Rej;
-        Out -> anchor_offer(X, Out, M, Keep)
+        {reject, _} = Rej ->
+            _ = chappe_sip_b2b_hold:undo(M),
+            Rej;
+        Out ->
+            case anchor_offer(X, Out, M, Keep) of
+                {ok, Out1, M1} ->
+                    {ok, Out1, chappe_sip_b2b_music:offered(M1)};
+                Rej ->
+                    _ = chappe_sip_b2b_hold:undo(M),
+                    Rej
+            end
     end.
 
 %% Leg Y's answer to the other leg's offer.
@@ -225,8 +270,17 @@ answer(Y, Sdp, M) ->
 answer(Y, Sdp, M0, Extra) ->
     M = seen(Y, Sdp, M0),
     case run_hook(Y, answer, Sdp, M) of
-        {reject, _} = Rej -> Rej;
-        Out -> anchor_answer(Y, Out, M, Extra)
+        {reject, _} = Rej ->
+            Rej;
+        Out ->
+            Held = chappe_sip_b2b_music:holder_answer(Y, Out, M),
+            case anchor_answer(Y, Held, M, Extra) of
+                {ok, Out1, M1} ->
+                    {ok, Out1,
+                        chappe_sip_b2b_music:settle(M1#{undo := undefined})};
+                Rej ->
+                    Rej
+            end
     end.
 
 %% The answer of the winning branch of a fork: anchored, rtpengine takes
@@ -279,7 +333,9 @@ fork_offer(Sdp, [P0 | _] = Ps, M0, Keep) ->
     Keys = [toward(b, branch(P, M0)) || P <- Ps],
     case distinct(Keys) of
         [_, _ | _] = Distinct when map_get(mode, M0) =:= anchor, Sdp =/= <<>> ->
-            M = seen(a, Sdp, hold(a, Sdp, M0)),
+            M = (seen(a, Sdp, chappe_sip_b2b_hold:offered(a, Sdp, Keep, M0)))#{
+                inactive := undefined
+            },
             case run_hook(a, offer, Sdp, M) of
                 {reject, _} = Rej ->
                     Rej;
@@ -324,13 +380,21 @@ unhold(Leg, #{hold := H} = M) ->
 %% offer, so give it back Y's last good SDP as the answer. Without it the
 %% session stays half-open and the next offer fails (glare).
 -spec rejected(leg(), binary(), state()) -> state().
-rejected(_Y, _LastSdp, #{session := undefined} = M) ->
-    M;
-rejected(_Y, <<>>, M) ->
-    M;
-rejected(Y, LastSdp, #{session := S} = M) ->
-    _ = chappe_sip_media:answer(S, LastSdp, answer_opts(Y, M)),
-    M#{last := undefined}.
+rejected(Y, LastSdp, M0) ->
+    %% the refused offer changed nothing: a hold it made goes back
+    M = chappe_sip_b2b_hold:undo(M0#{inactive := undefined}),
+    case M of
+        #{session := undefined} ->
+            M;
+        _ when LastSdp =:= <<>> ->
+            chappe_sip_b2b_music:settle(M);
+        #{session := S} ->
+            %% Y's last SDP answers as Y's answer would (the holder's
+            %% inactive one goes sendonly, so the music still flows)
+            Answer = chappe_sip_b2b_music:holder_answer(Y, LastSdp, M),
+            _ = chappe_sip_media:answer(S, Answer, answer_opts(Y, M)),
+            chappe_sip_b2b_music:settle(M#{last := undefined})
+    end.
 
 %% ---- internal ----
 
@@ -357,14 +421,21 @@ profile_offers(Sdp, Ps, Keys, Distinct, #{session := S} = M0) ->
         {[Why || {_, _, {error, Why}} <- Sent], [ok || {_, _, {ok, _}} <- Sent]}
     of
         {[], _} ->
-            ByKey = #{Key => {Via, Out} || {Key, Via, {ok, Out}} <- Sent},
+            {ByKey, M1} = lists:foldl(
+                fun({Key, Via, {ok, Out0}}, {Acc, MA}) ->
+                    {Out, MB} = chappe_sip_b2b_music:sendable(a, Out0, MA),
+                    {Acc#{Key => {Via, Out}}, MB}
+                end,
+                {#{}, M},
+                Sent
+            ),
             {ok,
                 [
                     {P#{via => Via}, Out}
                  || {P, Key} <- lists:zip(Ps, Keys),
                     {Via, Out} <- [maps:get(Key, ByKey)]
                 ],
-                M#{last := undefined}};
+                M1#{last := undefined}};
         {[Why | _], []} ->
             logger:warning("chappe_sip_b2b: rtpengine offer failed: ~p", [Why]),
             {reject, 500};
@@ -413,8 +484,9 @@ anchor_offer(X, Sdp0, #{session := S} = M0, Keep) ->
     case
         chappe_sip_media:offer(S, Sdp, Opts#{params := maps:merge(P, Extra)})
     of
-        {ok, Out} ->
-            {ok, Out, M#{last := undefined}};
+        {ok, Out0} ->
+            {Out, M1} = chappe_sip_b2b_music:sendable(X, Out0, M),
+            {ok, Out, M1#{last := undefined}};
         {error, Why} ->
             logger:warning("chappe_sip_b2b: rtpengine offer failed: ~p", [Why]),
             {reject, 500}
@@ -435,7 +507,8 @@ anchor_answer(Y, Sdp, #{session := S} = M, Extra) ->
     case
         chappe_sip_media:answer(S, Sdp, Opts#{params := maps:merge(P, Extra)})
     of
-        {ok, Out} ->
+        {ok, Out0} ->
+            Out = chappe_sip_b2b_music:kept_inactive(Y, Out0, M),
             {ok, Out, M#{last := {Y, maps:get(via, M), Sdp, Out}}};
         {error, Why} ->
             logger:warning("chappe_sip_b2b: rtpengine answer failed: ~p", [Why]),
@@ -575,23 +648,31 @@ proto(Sdp) ->
         [] -> undefined
     end.
 
-hold(_X, <<>>, M) ->
-    M;
-hold(X, Sdp, #{hold := H} = M) ->
-    New = chappe_sip_sdp:on_hold(Sdp),
-    case maps:get(X, H) of
-        New ->
-            M;
-        _ ->
-            event(
-                case New of
-                    true -> {hold, X};
-                    false -> {unhold, X}
-                end,
-                M
-            ),
-            M#{hold := H#{X => New}}
-    end.
+%% The offer on its way got no answer the call could take (the app's
+%% hook or rtpengine refused the far leg's): a hold it made goes back, as
+%% for a refused offer, and the music follows.
+-spec unanswered(state()) -> state().
+unanswered(M) ->
+    chappe_sip_b2b_music:settle(
+        chappe_sip_b2b_hold:undo(M#{inactive := undefined})
+    ).
+
+%% The media state goes back to Old after a set_media/2 that failed (M,
+%% the state the switch reached): the hold flags are Old's, and the
+%% notify process hears each one the switch's offer changed go back; the
+%% music is what plays now (M's, when the switch kept Old's session), and
+%% then follows the flags.
+-spec revert(state(), state()) -> state().
+revert(Old, M) ->
+    ok = chappe_sip_b2b_hold:back(Old, M),
+    Now =
+        case session(Old) =:= session(M) of
+            true -> maps:with([music, refused], M);
+            false -> #{}
+        end,
+    chappe_sip_b2b_music:settle(
+        maps:merge(Old#{undo := undefined, inactive := undefined}, Now)
+    ).
 
 %% Send Ev to the call's notify process, if any, as {chappe_sip_b2b, Ref,
 %% Ev}. A party change ({replaced, Leg}) also goes to the call's SIPREC
