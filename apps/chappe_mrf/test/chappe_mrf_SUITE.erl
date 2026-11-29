@@ -13,6 +13,9 @@
 
 -export([all/0, init_per_suite/1, end_per_suite/1]).
 -export([init_per_testcase/2, end_per_testcase/2]).
+%% the store's recordings of a ref, which chappe_mrf_record_hd_live_SUITE
+%% shares
+-export([stored/2]).
 -export([
     connect_caller_ivr/1,
     fs_refer_transfers_caller/1,
@@ -3039,6 +3042,8 @@ native_record_to_store(Config) ->
     ),
     ?F:ua_bye(Ua).
 
+%% The store's recordings of Ref once it lists one, tried N times 100 ms
+%% apart; none by then fails the case.
 stored(Ref, 0) ->
     ct:fail({not_stored, Ref, chappe_audio_store:find(Ref)});
 stored(Ref, N) ->

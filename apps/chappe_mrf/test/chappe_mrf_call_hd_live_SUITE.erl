@@ -35,12 +35,18 @@
 -export([ivr_bridge_g722_phone/1, ivr_bridge_pcmu_phone/1]).
 -export([endpoint_bridge_hd/1, move_codec_order/1, transfer_keeps_hd/1]).
 -export([room_hold_keeps_codec/1, webrtc_style_opus/1]).
+%% the calls, the phones and the lab, which chappe_mrf_record_hd_live_SUITE
+%% shares
+-export([run/4, start/2, two/2, b2b/1, anchor/0, host/0, uri/1]).
+-export([ivr/1, in_ivr/4, joined/0, left/1, check/1, media_ip/0]).
 
 -define(HD, chappe_mrf_hd_live_SUITE).
 -define(PIN, chappe_mrf_pin_live_SUITE).
 -define(RTPE, chappe_mrf_live_rtpe).
 -define(RATE, 16000).
 -define(PROBE, <<"/media/call-hd-probe.wav">>).
+%% how long after a DTLS-SRTP phone's SRTP is up it must hear the far end
+-define(FIRST_HEARD_MS, 1500).
 
 all() ->
     [
@@ -384,7 +390,7 @@ room_hold_keeps_codec(Config) ->
                 Test !
                     {joined, chappe_mrf_conf:join(Conf, {call, Req, Res}, #{})};
             _ ->
-                in_ivr(Test, Req, Res, fun(B2b) ->
+                in_ivr(Test, Req, Res, fun(B2b, _Ep) ->
                     Test ! {joined, chappe_mrf_conf:join(Conf, B2b, #{})}
                 end)
         end
@@ -415,7 +421,10 @@ room_hold_keeps_codec(Config) ->
 %% A WebRTC-style phone (hd.sh -W: ICE, DTLS-SRTP, rtcp-mux) on Opus
 %% calls a plain Opus phone: rtpengine bridges A's UDP/TLS/RTP/SAVP leg
 %% to B's plain RTP with no codec conversion, and both hear each other's
-%% band.
+%% band. A hears nothing before its DTLS-SRTP handshake is done, which
+%% its log stamps: B is first heard by A (its 1000 Hz above -35 dBFS)
+%% within ?FIRST_HEARD_MS of that, and B to A is judged on the whole 3 s
+%% from 1 s after.
 webrtc_style_opus(Config) ->
     R = run(
         Config,
@@ -432,8 +441,74 @@ webrtc_style_opus(Config) ->
     ct:log("profiles: A ~p, B ~p", [Profiles(a), Profiles(b)]),
     ?assertEqual([<<"UDP/TLS/RTP/SAVP">>], Profiles(a)),
     ?assertEqual([<<"RTP/AVP">>], Profiles(b)),
-    both_ways(R, fun early/2),
+    check([hears(R, a, b, fun early/2), once_up(R, srtp_up(log(R, a)))]),
     same_codec(R, [a, b], <<"OPUS">>).
+
+%% B to A once A's SRTP is up Ms into A's recording: B first heard
+%% within ?FIRST_HEARD_MS of it, then a whole 3 s window from 1 s after
+%% that, judged.
+once_up(R, {ok, Ms}) ->
+    #{a := #{rec := Rec, opts := #{rate := Rate}}} = R,
+    Tail = lists:nthtail(min(Ms * Rate div 1000, length(Rec)), Rec),
+    At = ?HD:heard_at(Tail, Rate),
+    ct:log("A's SRTP is up ~b ms into its recording, B heard ~p ms after", [
+        Ms, At
+    ]),
+    case At of
+        none ->
+            {{b, a}, {error, never_heard}};
+        Late when Late > ?FIRST_HEARD_MS ->
+            {{b, a}, {error, {heard_late, Late}}};
+        _ ->
+            Window = lists:sublist(
+                Tail, (At + 1000) * Rate div 1000 + 1, 3 * Rate
+            ),
+            case length(Window) of
+                N when N =:= 3 * Rate ->
+                    {{b, a}, ?PIN:judge(?RATE, Rate, Window)};
+                N ->
+                    {{b, a}, {error, {short_window, N}}}
+            end
+    end;
+once_up(_R, error) ->
+    {{b, a}, {error, no_srtp_in_log}}.
+
+%% When a DTLS-SRTP phone can hear: the ms from its first media update,
+%% where its recording starts (hd.sh --auto-rec), to the end of its SRTP
+%% negotiation, both read from the time stamps of its pjsua log.
+srtp_up(Log) ->
+    case
+        {
+            stamp(Log, <<"Audio updated, stream #0">>),
+            stamp(Log, <<"SRTP negotiation completes: Success">>)
+        }
+    of
+        {{ok, T0}, {ok, T1}} -> {ok, since(T0, T1)};
+        _ -> error
+    end.
+
+%% the ms from T0 to T1, ms of the day: 0 when T1 came first (pjsua may
+%% end the SRTP negotiation before it logs the media update), across
+%% midnight when T1 is far before T0
+since(T0, T1) when T1 - T0 < -43200000 -> T1 - T0 + 86400000;
+since(T0, T1) -> max(0, T1 - T0).
+
+%% the ms of the day of the first line of a pjsua log that holds What
+stamp(Log, What) ->
+    case
+        re:run(
+            Log,
+            <<"(?m)^([0-9]{2}):([0-9]{2}):([0-9]{2})\\.([0-9]{3}) .*\\Q",
+                What/binary, "\\E">>,
+            [{capture, all_but_first, list}]
+        )
+    of
+        {match, [H, M, S, Ms]} ->
+            [Hi, Mi, Si, Msi] = [list_to_integer(X) || X <- [H, M, S, Ms]],
+            {ok, ((Hi * 60 + Mi) * 60 + Si) * 1000 + Msi};
+        nomatch ->
+            error
+    end.
 
 %% ---- the calls ----
 
@@ -480,11 +555,15 @@ b2b(Opts) ->
 
 %% Every INVITE goes to the IVR on fs1.
 ivr() ->
+    ivr(fun(_, _) -> ok end).
+
+%% the same, Then(B2b, Ep) run in the handler once the caller is on fs1
+ivr(Then) ->
     Test = self(),
-    fun(Req, Res) -> in_ivr(Test, Req, Res, fun(_) -> ok end) end.
+    fun(Req, Res) -> in_ivr(Test, Req, Res, Then) end.
 
 %% connect_caller/3, the caller on fs1, Test the call's notify process;
-%% then Then(B2b). The handler owns the endpoint until the case ends, as
+%% then Then(B2b, Ep). The handler owns the endpoint until the case ends, as
 %% an IVR that waits for the call's end does, and tells Test when its
 %% channel hung up ({ep_hangup, Ms}, monotonic).
 in_ivr(Test, Req, Res, Then) ->
@@ -494,7 +573,7 @@ in_ivr(Test, Req, Res, Then) ->
         })
     of
         {ok, Ep, B2b} ->
-            Then(B2b),
+            Then(B2b, Ep),
             Test ! {call, B2b, self()},
             own(Test, Ep);
         Err ->
@@ -529,14 +608,15 @@ own(Test, Ep) ->
     end.
 
 %% Start Phones ({Name, Opts, User}: User is where it calls, none for one
-%% that answers), each in turn, with Handler taking the INVITEs. Once the
+%% that answers), each in turn, with Handler taking the INVITEs ({Fun,
+%% RouteOpts} for a route with options, chappe_sip:handle/3's). Once the
 %% call is up During(B2b) runs. After the phones ended, the lab must be
 %% as it was. #{during => what During returned, events => the call's
 %% events, Name => #{opts, rec, log}}.
 run(Config, Phones, Handler, During) ->
     %% what a case before left is gone (an endpoint lingers 30 s)
     Base = left(#{rtpe => 0, fs1 => 0, fs2 => 0}, lab(), 80),
-    ok = chappe_sip:invite(Handler),
+    ok = route(Handler),
     Ps = start(Config, Phones),
     {B2b, Owner} =
         receive
@@ -571,6 +651,9 @@ run(Config, Phones, Handler, During) ->
     ],
     maps:from_list([{during, Got}, {events, Events} | Got1]).
 
+route({Fun, Opts}) -> chappe_sip:handle(<<"INVITE">>, Fun, Opts);
+route(Fun) -> chappe_sip:invite(Fun).
+
 %% the SDP lines that say which codec and direction, and each media
 %% update, of a pjsua log
 sdp_lines(Log) ->
@@ -589,11 +672,11 @@ sdp_lines(Log) ->
         nomatch -> []
     end.
 
-%% Each phone plays its band for the whole call, with 127.0.0.1 in its
-%% Contact: this node's SIP socket is bound to loopback, and reaches a
-%% phone of the host network there only (on a Mac its own address is a
-%% VM's). The next one starts once it runs, in another second (pjsua
-%% seeds its Call-ID and tags from the time).
+%% Each phone plays its band for the whole call (or its Opts' play), with
+%% 127.0.0.1 in its Contact: this node's SIP socket is bound to loopback,
+%% and reaches a phone of the host network there only (on a Mac its own
+%% address is a VM's). The next one starts once it runs, in another
+%% second (pjsua seeds its Call-ID and tags from the time).
 start(_Config, []) ->
     [];
 start(Config, [{Name, Opts, User} | Rest]) ->
@@ -603,11 +686,13 @@ start(Config, [{Name, Opts, User} | Rest]) ->
             none -> none;
             _ -> ?HD:target(Config, User)
         end,
+    Play =
+        case Opts of
+            #{play := File} -> File;
+            #{} -> ?PIN:looped(Dir, Name, Opts)
+        end,
     P = ?HD:pjsua(
-        Config,
-        Name,
-        Opts#{play => ?PIN:looped(Dir, Name, Opts), contact => "127.0.0.1"},
-        Target
+        Config, Name, Opts#{play => Play, contact => "127.0.0.1"}, Target
     ),
     case Rest of
         [] -> ok;
@@ -682,15 +767,22 @@ clock(B2b) ->
     {ok, #{sdp := Offer, to_tag := Tag}} = chappe_sip_media:subscribe(S, #{
         party => caller, codec => #{}, holder => self()
     }),
-    Ip = list_to_binary(os:getenv("MRF_MEDIA_IP", "127.0.0.1")),
     {ok, Answer} = chappe_rtpengine_sdp:fork_answer(
-        Offer, {index, 0}, #{address => Ip, port => Port}
+        Offer, {index, 0}, #{address => media_ip(), port => Port}
     ),
     ok = chappe_sip_media:subscribe_answer(S, #{to_tag => Tag, sdp => Answer}),
     Pkts = rtp(Sock, 50),
     ok = chappe_sip_media:unsubscribe(S, #{to_tag => Tag}),
     ok = gen_udp:close(Sock),
     #{offer => Offer, packets => Pkts}.
+
+%% where rtpengine reaches this host (MRF_MEDIA_IP, which e2e.sh finds),
+%% loopback without it
+media_ip() ->
+    case os:getenv("MRF_MEDIA_IP", "") of
+        "" -> <<"127.0.0.1">>;
+        Ip -> list_to_binary(Ip)
+    end.
 
 rtp(_Sock, 0) ->
     [];

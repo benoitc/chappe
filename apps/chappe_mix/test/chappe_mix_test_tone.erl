@@ -26,8 +26,8 @@
 -export([levels/3, tone/4, weak_frames/4, hears/4]).
 -export([law_pt/1, encode/2, decode/2]).
 -export([band_probe/1, band_calibrate/1, band_check/2, band_check/3]).
--export([band_shape/2, band_energy/3]).
--export([power/3]).
+-export([band_shape/2, band_shape/3, band_energy/3]).
+-export([power/3, median/1]).
 
 %% the default sample rate of every helper; the rate option or argument
 %% changes it
@@ -381,6 +381,13 @@ band_check(Samples, Cal, Opts) ->
 %% band_check/3's, or {missing, Freq, Level} for a tone 10 dB down or
 %% more (the path lost the band).
 band_shape(Samples, Cal) ->
+    band_shape(Samples, Cal, #{}).
+
+%% band_shape/2 with Opts' tolerance in place of 3.0 dB: Opus keeps a
+%% tone of the probe about 3 dB down beside another tone of the caller's,
+%% so a perceptual codec's path takes 6.0, as band_check/3 says.
+band_shape(Samples, Cal, Opts) ->
+    Tol = maps:get(tolerance, Opts, 3.0),
     case length(Samples) >= ?BAND_WINDOW of
         false ->
             {error, [{too_short, length(Samples)}]};
@@ -391,7 +398,7 @@ band_shape(Samples, Cal) ->
                     ct:log("path gain at 1000 Hz: ~.1f dB", [Gain]),
                     Shifted = maps:map(fun(_, L) -> L + Gain end, Cal),
                     band_check(Samples, Shifted, #{
-                        tolerance => 3.0, alias_db => 30.0
+                        tolerance => Tol, alias_db => 30.0
                     })
             catch
                 error:{bad_calibration, F, L} -> {error, [{missing, F, L}]}
@@ -418,6 +425,7 @@ band_levels(Samples, Freqs) ->
     ],
     [{F, median([L || Ls <- Windows, {G, L} <- Ls, G =:= F])} || F <- Freqs].
 
+%% The median of a list of numbers (the upper one of an even count).
 median(L) ->
     lists:nth((length(L) + 1) div 2, lists:sort(L)).
 

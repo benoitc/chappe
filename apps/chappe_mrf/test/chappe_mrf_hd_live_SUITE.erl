@@ -33,10 +33,11 @@
 -export([native_room_prompt/1, fs_wideband_prompt/1, ivr_prompt_hd/1]).
 -export([speak_hd/1]).
 %% the pjsua callers, the wav files and the windows of a recording, which
-%% chappe_mrf_pin_live_SUITE and chappe_mrf_call_hd_live_SUITE share
+%% chappe_mrf_pin_live_SUITE, chappe_mrf_call_hd_live_SUITE and
+%% chappe_mrf_record_hd_live_SUITE share
 -export([pjsua/4, wait_pjsua/2, target/2, to_fs/0, narrow_tones/1]).
 -export([container/1, ports/1, running/2]).
--export([wav/4, wav_samples/1, window/4, heard/3]).
+-export([wav/4, wav_samples/1, window/4, heard/3, heard_at/2, has/2]).
 
 -define(LIVE, chappe_mrf_live_SUITE).
 
@@ -625,6 +626,17 @@ prompt_file(Config) ->
 %% at its own pace, so where the prompt lands in a recording is not known
 %% in advance. [] when it never came.
 heard(Rec, Rate, Secs) ->
+    case heard_at(Rec, Rate) of
+        none ->
+            [];
+        Ms ->
+            From = Ms * Rate div 1000 + Rate,
+            lists:sublist(Rec, min(From, length(Rec)) + 1, Secs * Rate)
+    end.
+
+%% Where in Rec (at Rate) the 1000 Hz tone first comes, in ms: the start
+%% of its first 200 ms window above -35 dBFS, none when it never does.
+heard_at(Rec, Rate) ->
     Quiet = fun(W) ->
         [{_, L}] = chappe_mix_test_tone:levels(W, [1000], Rate),
         L =< -35.0
@@ -632,11 +644,8 @@ heard(Rec, Rate, Secs) ->
     case
         lists:splitwith(Quiet, chappe_mix_test_tone:windows(Rec, Rate div 5))
     of
-        {_, []} ->
-            [];
-        {Before, _} ->
-            From = length(Before) * (Rate div 5) + Rate,
-            lists:sublist(Rec, min(From, length(Rec)) + 1, Secs * Rate)
+        {_, []} -> none;
+        {Before, _} -> length(Before) * 200
     end.
 
 %% One pjsua caller (Opts as pjsua/4's) through connect_caller/3: the

@@ -206,9 +206,12 @@ if [ -n "$REC" ]; then
 fi
 # pjsua wants SRTP under TLS signaling unless told otherwise
 # (--srtp-secure=1 by default): the lab's SIP is plain UDP
+# one ICE host candidate: on a host whose docker has many bridge
+# networks pjsua offered one on each, and one direction of the call
+# stayed garbled
 if [ "$WEBRTC" = 1 ]; then
-    set -- "$@" --use-ice --use-srtp=2 --srtp-keying=1 --srtp-secure=0 \
-        --rtcp-mux
+    set -- "$@" --use-ice --ice-max-hosts=1 --use-srtp=2 --srtp-keying=1 \
+        --srtp-secure=0 --rtcp-mux
 fi
 if [ -n "$CONTACT" ]; then
     set -- "$@" --contact "sip:$NAME@$CONTACT:$SIP"
