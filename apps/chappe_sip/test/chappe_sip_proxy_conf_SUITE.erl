@@ -298,7 +298,7 @@ stray_response_dropped(_Config) ->
     {EP, [D1]} = setup(1),
     proxy_app(fun(_Req) -> {[dest(D1)], #{}} end),
     Test = self(),
-    peer(D1, fun(Sock) ->
+    Callee = peer(D1, fun(Sock) ->
         {Inv, Src} = recv(Sock, <<"INVITE">>),
         Stray = re:replace(
             Inv,
@@ -319,8 +319,18 @@ stray_response_dropped(_Config) ->
                 sdp()
             )
         ),
-        timer:sleep(500),
-        send(Sock, Src, resp(Inv, 486, <<"Busy Here">>, tag(), [], <<>>))
+        %% The cause of a flake on Linux: the peer slept 500 ms, T1, sent
+        %% the 486 and closed its socket. The INVITE's retransmit at T1
+        %% then met a closed port, and the ICMP error made nta fail the
+        %% branch with 503, which the caller got as 500. The 486 now goes
+        %% before that retransmit, and the socket stays open until the
+        %% case ends.
+        timer:sleep(200),
+        send(Sock, Src, resp(Inv, 486, <<"Busy Here">>, tag(), [], <<>>)),
+        receive
+            stop -> ok
+        after 10000 -> ok
+        end
     end),
     caller(fun(Sock) ->
         send(
@@ -331,7 +341,8 @@ stray_response_dropped(_Config) ->
     receive
         {seen, Seen} -> ?assertEqual([486], lists:usort(Seen) -- [100])
     after 6000 -> ct:fail(no_result)
-    end.
+    end,
+    Callee ! stop.
 
 %% 16.7 step 2: each provisional restarts Timer C, so a callee that keeps
 %% ringing for three times the timer still connects.

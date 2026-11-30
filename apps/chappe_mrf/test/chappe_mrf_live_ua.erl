@@ -20,7 +20,7 @@
 %% {conference, Body}}. Every NOTIFY is answered 200.
 -module(chappe_mrf_live_ua).
 
--export([call/2, callee/1, port/1, stop/1, refer/4, subscribe/3]).
+-export([call/2, callee/1, port/1, call_id/1, stop/1, refer/4, subscribe/3]).
 -export([tone/2, dtmf/2, bye/1, reinvite/1, clear/1, hears/3, silent/3, level/2]).
 -export([write_wav/3, write_wav/4, write_wav/5, write_samples/3, wav_level/2]).
 
@@ -48,6 +48,8 @@ start(Args) ->
     end.
 
 port(Ua) -> req(Ua, port).
+%% the Call-ID of a call/2's INVITE
+call_id(Ua) -> req(Ua, call_id).
 stop(Ua) ->
     exit(Ua, kill),
     ok.
@@ -162,7 +164,7 @@ invite(EP, Ruri, #{sip := Sip, sip_port := P0, rtp_port := RP} = S) ->
         sdp(RP)
     ),
     ok = gen_udp:send(Sip, {127, 0, 0, 1}, EP, Inv),
-    loop(S#{engine => EP, invite => Inv}).
+    loop(S#{engine => EP, invite => Inv, call_id => CallId}).
 
 loop(#{sip := Sip, rtp := Rtp, parent := Parent} = S) ->
     receive
@@ -187,6 +189,9 @@ loop(#{sip := Sip, rtp := Rtp, parent := Parent} = S) ->
             loop(answer(I, Src, Tag, S));
         {port, From} ->
             From ! {self(), port, maps:get(sip_port, S)},
+            loop(S);
+        {call_id, From} ->
+            From ! {self(), call_id, maps:get(call_id, S, undefined)},
             loop(S);
         {samples, From} ->
             Samples = lists:append([

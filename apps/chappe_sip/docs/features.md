@@ -34,6 +34,7 @@ coverage, row by row, is in the [compliance matrix](compliance.md).
 | B2BUA events of the B leg (request sent, provisionals, early dialogs), `a_headers`, redirects on the B leg, funs for the B offer and for auth | [B2BUA](guides/b2bua.md#watch-the-b-leg-ring) |
 | B2BUA re-INVITE and UPDATE relay, SDP hook, late offer, hold events once the other party accepted the hold | [Handle re-INVITE in a B2BUA](guides/b2bua-reinvite.md) |
 | Hold and resume on a leg rtpengine converts (a 16 kHz room) keep the party's codec | [Handle re-INVITE in a B2BUA](guides/b2bua-reinvite.md#hold-and-resume-on-a-converted-leg) |
+| Wideband first (`prefer_wideband`): an anchored call's first offer reaches rtpengine with Opus, G.722 and L16 at 16 kHz or more first, so a PCMU-first phone is answered in wideband; off by default, on in `mixer_params(16000, mixer)` | [Control a live B2BUA call](guides/b2bua-call-control.md#answer-a-caller-in-wideband) |
 | Music on hold on anchored calls (`hold_music`): rtpengine plays a file to the held party in its own codec, wideband for G.722 and Opus, until the resume; an `a=inactive` hold goes to it as `a=sendonly`; a conference leg gets no music: `conference => true` on `create_b2bua/4` or the replace, `set_conference/3`, or a party whose Contact says `isfocus` | [Handle re-INVITE in a B2BUA](guides/b2bua-reinvite.md#play-music-on-hold) |
 | Music to a party on demand (`chappe_sip_b2b:music/3`, or `music_to_peer/2` toward the party facing a dialog), events `{music, Leg, on}`, `{music, Leg, off}` and `{music_failed, Leg, Why}` | [Call control](guides/b2bua-call-control.md#play-music-to-a-party) |
 | B2BUA parallel forking, serial targets, per-branch flow, headers and anchor flags, the answering branch, `pass_failure` hunting under one To-tag | [Fork and hunt](guides/b2bua-forking.md) |
@@ -95,7 +96,8 @@ coverage, row by row, is in the [compliance matrix](compliance.md).
 These functions are exported and supported, but no guide shows them yet.
 
 - Facade: `chappe_sip:message/1` (the MESSAGE handler),
-  `chappe_sip:ws_listen/1` (start or replace the WebSocket listener) and
+  `chappe_sip:ws_listen/1` (start or replace the WebSocket listener, on
+  every interface or on the one address of its `ip`) and
   `chappe_sip:peer_remove/1` (drop a monitored peer).
 - `chappe_sip_req:calling_number/1` (P-Asserted-Identity user, else From
   user), `calling_name/1` and `called_number/1` (the Request-URI user).

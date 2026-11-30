@@ -11,7 +11,8 @@
 %% converts Opus to G.722 with the whole band (G.722 to Opus only
 %% narrowband, a limit of rtpengine 26.3), an HD phone talks to a
 %% PCMU-only one, a WebRTC-style leg (ICE, DTLS-SRTP, Opus) to a plain
-%% Opus phone. Holds
+%% Opus phone. A phone that lists PCMU before G.722 keeps PCMU on a plain
+%% call and is answered G.722 by a 16 kHz room. Holds
 %% and resumes from either side (hd.sh -A) leave each phone on its codec
 %% and its band. A caller moved to another party (the IVR's bridge to a
 %% phone or onto a FreeSWITCH endpoint, replace_b/3, a blind transfer by
@@ -32,6 +33,7 @@
 -export([init_per_testcase/2, end_per_testcase/2]).
 -export([direct_g722/1, anchored_g722/1, anchored_opus/1, anchored_pcmu/1]).
 -export([opus_to_g722_conversion/1, hd_to_pcmu_phone/1]).
+-export([narrow_first_keeps_pcmu/1, room_answers_narrow_first_hd/1]).
 -export([hold_resume_g722/1, hold_resume_opus/1, hold_resume_pcmu/1]).
 -export([ivr_bridge_g722_phone/1, ivr_bridge_pcmu_phone/1]).
 -export([endpoint_bridge_hd/1, move_codec_order/1, transfer_keeps_hd/1]).
@@ -43,7 +45,7 @@
 -export([ivr/1, ivr/2, in_ivr/4, in_ivr/5, joined/0, left/1, check/1]).
 -export([media_ip/0]).
 -export([early/2, tail/2, both_ways/2, same_codec/3, stamp/2, since/2]).
--export([nothing/1]).
+-export([nothing/1, transcode/1, once_up/4, g722/1]).
 
 -define(HD, chappe_mrf_hd_live_SUITE).
 -define(PIN, chappe_mrf_pin_live_SUITE).
@@ -55,6 +57,11 @@
 -define(MOH_HZ, 440).
 %% how long after a DTLS-SRTP phone's SRTP is up it must hear the far end
 -define(FIRST_HEARD_MS, 1500).
+%% how far into its recording a phone must first hear the far end, when
+%% the call has no action
+-define(EARLY_HEARD_MS, 3000).
+%% how long before the case's first action the early window ends
+-define(ACTION_MARGIN_MS, 500).
 
 all() ->
     [
@@ -64,6 +71,8 @@ all() ->
         anchored_pcmu,
         opus_to_g722_conversion,
         hd_to_pcmu_phone,
+        narrow_first_keeps_pcmu,
+        room_answers_narrow_first_hd,
         hold_resume_g722,
         hold_resume_opus,
         hold_resume_pcmu,
@@ -117,7 +126,7 @@ end_per_testcase(Case, Config) ->
 direct_g722(Config) ->
     R = run(Config, two(g722(), g722()), b2b(#{media => direct}), fun info/1),
     ?assertMatch(#{media := direct}, maps:get(during, R)),
-    both_ways(R, fun early/2),
+    both_ways(R, early),
     same_codec(R, [a, b], <<"G722">>).
 
 %% G.722 anchored in rtpengine, both ways. A passthrough subscription
@@ -135,7 +144,7 @@ anchored_g722(Config) ->
             clock(B2b)
         end
     ),
-    both_ways(R, fun early/2),
+    both_ways(R, early),
     same_codec(R, [a, b], <<"G722">>),
     #{during := #{offer := Offer, packets := Pkts}} = R,
     Pts = lists:usort([Pt || {Pt, _, _} <- Pkts]),
@@ -159,13 +168,13 @@ anchored_g722(Config) ->
 %% Opus anchored, both ways.
 anchored_opus(Config) ->
     R = run(Config, two(opus(), opus()), b2b(anchor()), fun nothing/1),
-    both_ways(R, fun early/2),
+    both_ways(R, early),
     same_codec(R, [a, b], <<"OPUS">>).
 
 %% PCMU anchored: the 8 kHz control.
 anchored_pcmu(Config) ->
     R = run(Config, two(pcmu(), pcmu()), b2b(anchor()), fun nothing/1),
-    both_ways(R, fun early/2),
+    both_ways(R, early),
     same_codec(R, [a, b], <<"PCMU">>).
 
 %% A offers Opus only, B takes G.722 only: with transcode toward B in the
@@ -188,8 +197,8 @@ opus_to_g722_conversion(Config) ->
     ),
     #{a := #{rec := RecA}} = R,
     check([
-        hears(R, a, b, fun early/2),
-        {{b, a}, ?PIN:judge(8000, ?RATE, early(RecA, ?RATE))}
+        hears(R, a, b, early),
+        {{b, a}, judge(8000, ?RATE, early(RecA, ?RATE))}
     ]),
     same_codec(R, [a], <<"OPUS">>),
     same_codec(R, [b], <<"G722">>).
@@ -203,8 +212,60 @@ hd_to_pcmu_phone(Config) ->
         b2b(anchor()),
         fun nothing/1
     ),
-    both_ways(R, fun early/2),
+    both_ways(R, early),
     same_codec(R, [a, b], <<"PCMU">>).
+
+%% A lists PCMU before G.722 and B, which prefers G.722, takes both: a
+%% plain anchored call keeps A's order, so both are on PCMU and hear each
+%% other narrowband.
+narrow_first_keeps_pcmu(Config) ->
+    R = run(
+        Config,
+        two(
+            #{codec => "PCMU,G722", rate => ?RATE},
+            #{codec => "G722,PCMU", rate => 8000}
+        ),
+        b2b(anchor()),
+        fun nothing/1
+    ),
+    both_ways(R, early),
+    same_codec(R, [a, b], <<"PCMU">>).
+
+%% A lists PCMU before G.722 and dials a native 16 kHz room, where a G.722
+%% member is: the room's call offers rtpengine A's G.722 first
+%% (prefer_wideband), so A is answered G.722. A holds and resumes, its
+%% re-INVITEs listing PCMU first again: it stays on G.722, and A and the
+%% member hear each other's whole band after the resume.
+room_answers_narrow_first_hd(Config) ->
+    {ok, Conf} = chappe_mrf:conference(<<"call-hd-narrow">>, #{
+        rate => 16000, anchor_params => #{b => host()}
+    }),
+    Test = self(),
+    %% run/4 goes on once a call is up: each join tells it
+    Handler = fun(Req, Res) ->
+        Test ! {joined, chappe_mrf_conf:join(Conf, {call, Req, Res}, #{})},
+        Test ! {call, none, self()}
+    end,
+    R = run(
+        Config,
+        [
+            {b, g722(#{dur => 24}), <<"room">>},
+            {a,
+                #{
+                    codec => "PCMU,G722",
+                    rate => ?RATE,
+                    dur => 22,
+                    actions => [{8, hold}, {11, resume}]
+                },
+                <<"room">>}
+        ],
+        Handler,
+        fun(_B2b) -> [joined(), joined()] end
+    ),
+    ok = chappe_mrf_conf:stop(Conf),
+    ?assertMatch([{ok, _}, {ok, _}], maps:get(during, R)),
+    check([hears(R, a, b, fun tail/2), hears(R, b, a, fun tail/2)]),
+    same_codec(R, [a], <<"G722">>).
 
 %% ---- hold and resume ----
 
@@ -237,7 +298,7 @@ hold_resume(Config, Phone, Codec) ->
     ?assertEqual(
         [{hold, a}, {unhold, a}, {hold, b}, {unhold, b}], holds(R)
     ),
-    both_ways(R, fun early/2),
+    both_ways(R, early),
     both_ways(R, fun tail/2),
     same_codec(R, [a, b], Codec).
 
@@ -341,11 +402,12 @@ move_codec_order(Config) ->
                 anchor_params => #{b => host()}
             }),
             timer:sleep(3000),
-            #{codecs => codecs()}
+            %% the early window ends before C's INVITE
+            #{codecs => codecs(), move_to => c}
         end
     ),
     #{during := #{codecs := Codecs}} = R,
-    check([hears(R, a, b, fun early/2), hears(R, b, a, fun early/2)]),
+    check([hears(R, a, b, early), hears(R, b, a, early)]),
     check([hears(R, a, c, fun tail/2), hears(R, c, a, fun tail/2)]),
     ok = ?PIN:kept_codec(log(R, a), #{answered => <<"G722">>}, Codecs).
 
@@ -378,7 +440,7 @@ transfer_keeps_hd(Config) ->
         [{transfer, b, _}, {replaced, b}, {transferred, b, _}],
         [E || E <- Events, transfer(E)]
     ),
-    check([hears(R, a, b, fun early/2), hears(R, b, a, fun early/2)]),
+    check([hears(R, a, b, early), hears(R, b, a, early)]),
     check([hears(R, a, c, fun tail/2), hears(R, c, a, fun tail/2)]),
     ok = ?PIN:kept_codec(log(R, a), #{answered => <<"G722">>}, Codecs).
 
@@ -505,37 +567,42 @@ webrtc_style_opus(Config) ->
     ct:log("profiles: A ~p, B ~p", [Profiles(a), Profiles(b)]),
     ?assertEqual([<<"UDP/TLS/RTP/SAVP">>], Profiles(a)),
     ?assertEqual([<<"RTP/AVP">>], Profiles(b)),
-    check([hears(R, a, b, fun early/2), once_up(R, srtp_up(log(R, a)))]),
+    check([hears(R, a, b, early), once_up(R, srtp_up(log(R, a)))]),
     same_codec(R, [a, b], <<"OPUS">>).
 
-%% B to A once A's SRTP is up Ms into A's recording: B first heard
-%% within ?FIRST_HEARD_MS of it, then a whole 3 s window from 1 s after
-%% that, judged.
-once_up(R, {ok, Ms}) ->
-    #{a := #{rec := Rec, opts := #{rate := Rate}}} = R,
+%% B to A once A's SRTP is up Ms into A's recording, B's whole band.
+once_up(R, Up) ->
+    once_up(R, {b, a}, ?RATE, Up).
+
+%% From to To once To's media is up Ms into To's recording: From first
+%% heard within ?FIRST_HEARD_MS of it, then a whole 3 s window from 1 s
+%% after that, judged as sent at RateIn (?PIN:judge/3's: 8000 for a path
+%% that keeps the narrow band only).
+once_up(R, {From, To}, RateIn, {ok, Ms}) ->
+    #{To := #{rec := Rec, opts := #{rate := Rate}}} = R,
     Tail = lists:nthtail(min(Ms * Rate div 1000, length(Rec)), Rec),
     At = ?HD:heard_at(Tail, Rate),
-    ct:log("A's SRTP is up ~b ms into its recording, B heard ~p ms after", [
-        Ms, At
+    ct:log("~p's media is up ~b ms into its recording, ~p heard ~p ms after", [
+        To, Ms, From, At
     ]),
     case At of
         none ->
-            {{b, a}, {error, never_heard}};
+            {{From, To}, {error, never_heard}};
         Late when Late > ?FIRST_HEARD_MS ->
-            {{b, a}, {error, {heard_late, Late}}};
+            {{From, To}, {error, {heard_late, Late}}};
         _ ->
             Window = lists:sublist(
                 Tail, (At + 1000) * Rate div 1000 + 1, 3 * Rate
             ),
             case length(Window) of
                 N when N =:= 3 * Rate ->
-                    {{b, a}, ?PIN:judge(?RATE, Rate, Window)};
+                    {{From, To}, ?PIN:judge(RateIn, Rate, Window)};
                 N ->
-                    {{b, a}, {error, {short_window, N}}}
+                    {{From, To}, {error, {short_window, N}}}
             end
     end;
-once_up(_R, error) ->
-    {{b, a}, {error, no_srtp_in_log}}.
+once_up(_R, Way, _RateIn, error) ->
+    {Way, {error, no_media_up_in_log}}.
 
 %% When a DTLS-SRTP phone can hear: the ms from its first media update,
 %% where its recording starts (hd.sh --auto-rec), to the end of its SRTP
@@ -689,7 +756,8 @@ own(Test, Ep) ->
 %% RouteOpts} for a route with options, chappe_sip:handle/3's). Once the
 %% call is up During(B2b) runs. After the phones ended, the lab must be
 %% as it was. #{during => what During returned, events => the call's
-%% events, Name => #{opts, rec, log}}.
+%% events, Name => #{opts, rec, log, exit}}, exit the phone's status. A
+%% phone that wrote no recording fails the case.
 run(Config, Phones, Handler, During) ->
     %% what a case before left is gone (an endpoint lingers 30 s)
     Base = left(#{rtpe => 0, fs1 => 0, fs2 => 0}, lab(), 80),
@@ -702,7 +770,7 @@ run(Config, Phones, Handler, During) ->
         after 40000 -> ct:fail(no_call)
         end,
     Got = During(B2b),
-    [?HD:wait_pjsua(P, 90000) || P <- Ps],
+    Exits = [{N, ?HD:wait_pjsua(P, 90000)} || {N, _} = P <- Ps],
     Owner ! stop,
     Events = events(),
     ct:log("the call's events ~p", [Events]),
@@ -713,10 +781,9 @@ run(Config, Phones, Handler, During) ->
     Got1 = [
         {N, #{
             opts => Opts,
-            rec => ?HD:wav_samples(
-                filename:join(Dir, atom_to_list(N) ++ ".wav")
-            ),
-            log => ?PIN:log(Dir, N)
+            rec => recording(Dir, N),
+            log => phone_log(Dir, N, Opts),
+            exit => proplists:get_value(N, Exits)
         }}
      || {N, Opts, _} <- Phones
     ],
@@ -753,7 +820,10 @@ sdp_lines(Log) ->
 %% 127.0.0.1 in its Contact: this node's SIP socket is bound to loopback,
 %% and reaches a phone of the host network there only (on a Mac its own
 %% address is a VM's). The next one starts once it runs, in another
-%% second (pjsua seeds its Call-ID and tags from the time).
+%% second (pjsua seeds its Call-ID and tags from the time). A phone is a
+%% pjsua (?HD:pjsua/4) unless its Opts name another kind: start, a fun of
+%% the same arguments and result, and container, the name of its
+%% container and of its log (chappe_mrf_browser_live_SUITE's browser).
 start(_Config, []) ->
     [];
 start(Config, [{Name, Opts, User} | Rest]) ->
@@ -768,14 +838,32 @@ start(Config, [{Name, Opts, User} | Rest]) ->
             #{play := File} -> File;
             #{} -> ?PIN:looped(Dir, Name, Opts)
         end,
-    P = ?HD:pjsua(
+    Start = maps:get(start, Opts, fun ?HD:pjsua/4),
+    P = Start(
         Config, Name, Opts#{play => Play, contact => "127.0.0.1"}, Target
     ),
     case Rest of
         [] -> ok;
-        _ -> ok = ?HD:running(?HD:container(Name), 20)
+        _ -> ok = ?HD:running(container(Name, Opts), 20)
     end,
     [P | start(Config, Rest)].
+
+container(Name, Opts) ->
+    maps:get(container, Opts, ?HD:container(Name)).
+
+recording(Dir, Name) ->
+    Path = filename:join(Dir, atom_to_list(Name) ++ ".wav"),
+    case filelib:is_regular(Path) of
+        true -> ?HD:wav_samples(Path);
+        false -> ct:fail({no_recording, Name, Path})
+    end.
+
+%% the log a phone writes next to its recording, named after its container
+phone_log(Dir, Name, Opts) ->
+    {ok, Log} = file:read_file(
+        filename:join(Dir, container(Name, Opts) ++ ".log")
+    ),
+    Log.
 
 nothing(_B2b) -> ok.
 
@@ -885,9 +973,37 @@ rec(R, Name) ->
 log(R, Name) ->
     maps:get(log, maps:get(Name, R)).
 
-%% 3 s of a recording from 2 s in: before any hold or move
+%% 3 s of a recording from 1 s after the far end is first heard, which
+%% must be within EARLY_HEARD_MS of its start (early/3 with no action).
+%% The cause of the flake this replaces: the window was 2 to 5 s of the
+%% recording, which starts at the phone's own first media update, while
+%% the far phone plays from its own call start; under load the far phone
+%% started late and the window took its first second of silence, an Opus
+%% path's most often.
 early(Rec, Rate) ->
-    ?HD:window(Rec, Rate, 2, 5).
+    early(Rec, Rate, ?EARLY_HEARD_MS + 4000).
+
+%% early/2 with the window ending by End ms into the recording: a far end
+%% first heard too late for a whole window by then fails, the window is
+%% never cut short.
+early(Rec, Rate, End) ->
+    case ?HD:heard_at(Rec, Rate) of
+        none ->
+            {error, never_heard};
+        At when At + 4000 > End ->
+            {error, {heard_late, At, End}};
+        At ->
+            ct:log("the far end is first heard ~b ms into the recording", [
+                At
+            ]),
+            Window = lists:sublist(
+                Rec, (At + 1000) * Rate div 1000 + 1, 3 * Rate
+            ),
+            case length(Window) of
+                N when N =:= 3 * Rate -> Window;
+                N -> {error, {short_window, N}}
+            end
+    end.
 
 %% the 3 s of a recording up to 2 s before its end: after every hold,
 %% resume or move, while both phones are still in
@@ -897,10 +1013,43 @@ tail(Rec, Rate) ->
 
 %% whether To heard From's band (its narrow band at 8 kHz) in Window of
 %% its recording
+hears(R, From, To, early) ->
+    End = early_end(R, To),
+    hears(R, From, To, fun(Rec, Rate) -> early(Rec, Rate, End) end);
 hears(R, From, To, Window) ->
     #{From := #{opts := #{rate := RateFrom}}} = R,
     #{To := #{opts := #{rate := RateTo}, rec := Rec}} = R,
-    {{From, To}, ?PIN:judge(RateFrom, RateTo, Window(Rec, RateTo))}.
+    {{From, To}, judge(RateFrom, RateTo, Window(Rec, RateTo))}.
+
+%% How far into To's recording the early window may run: up to
+%% ACTION_MARGIN_MS before the case's first action, else as early/2. The
+%% actions are the phones' -A entries (from the first line of each pjsua
+%% log) and a move to a phone (its INVITE in its log): every time is read
+%% on the clock of the pjsua logs, where To's recording starts at its
+%% first media update.
+early_end(R, To) ->
+    Starts = [
+        T0 + At * 1000
+     || _ := #{opts := #{actions := [{At, _} | _]}, log := L} <- R,
+        {ok, T0} <- [stamp(L, <<>>)]
+    ],
+    Moves = [
+        T
+     || #{move_to := N} <- [maps:get(during, R)],
+        {ok, T} <- [stamp(log(R, N), <<"Request msg INVITE">>)]
+    ],
+    case {Starts ++ Moves, stamp(log(R, To), <<"Audio updated, stream #0">>)} of
+        {[], _} ->
+            ?EARLY_HEARD_MS + 4000;
+        {Acts, {ok, Rec0}} ->
+            since(Rec0, lists:min(Acts)) - ?ACTION_MARGIN_MS;
+        {_, error} ->
+            0
+    end.
+
+%% the judge of a window (?PIN:judge/3), or why there is none
+judge(_RateFrom, _RateTo, {error, _} = Err) -> Err;
+judge(RateFrom, RateTo, Window) -> ?PIN:judge(RateFrom, RateTo, Window).
 
 both_ways(R, Window) ->
     check([hears(R, a, b, Window), hears(R, b, a, Window)]).

@@ -187,7 +187,10 @@ backend_start(Other, _Id, _Opts) ->
 %% onward. rtpengine only. Opts: from_tag, params (rtpengine flags), and
 %% branch => true for one more offer of the same party while the first
 %% waits for its answer (a fork branch with other flags, named by a
-%% via_branch in params).
+%% via_branch in params). prefer_wideband => true in params is chappe's,
+%% not rtpengine's: the offer goes with each audio section's wideband
+%% codecs first (chappe_sip_sdp:prefer_wideband/1), so rtpengine answers
+%% a caller that lists PCMU before G.722 or Opus with the wideband one.
 -spec offer(session(), iodata()) -> {ok, binary()} | {error, term()}.
 offer(S, Sdp) ->
     offer(S, Sdp, #{}).
@@ -293,15 +296,19 @@ conference(S, Room, Opts) ->
 %% mixer leg: rtpengine offers the mixer only the room's format, L16/16000
 %% and telephone-event/16000, and transcodes the caller's codec to it) or
 %% endpoint (the mixer's offer on its way to an endpoint: rtpengine offers
-%% it G.722, PCMU, PCMA and telephone-event/8000 in place of L16). An
-%% 8 kHz room needs none: #{}. Merge them under your own anchor params,
-%% yours winning. A 16 kHz room needs an rtpengine with L16 (tested on
-%% 26.3.1.4; 11.5.1.18 has none; upstream tags have it from 13.4.1.1).
+%% it G.722, PCMU, PCMA and telephone-event/8000 in place of L16). The
+%% mixer side also has prefer_wideband (offer/3): a caller's first offer
+%% goes with its wideband codecs first, so one that lists PCMU before
+%% G.722 or Opus is answered in wideband. An 8 kHz room needs none: #{}.
+%% Merge them under your own anchor params, yours winning. A 16 kHz room
+%% needs an rtpengine with L16 (tested on 26.3.1.4; 11.5.1.18 has none;
+%% upstream tags have it from 13.4.1.1).
 -spec mixer_params(8000 | 16000, mixer | endpoint) -> map().
 mixer_params(8000, _Toward) ->
     #{};
 mixer_params(16000, mixer) ->
     #{
+        prefer_wideband => true,
         codec => #{
             mask => [<<"all">>],
             transcode => [<<"L16/16000/1">>, <<"telephone-event/16000">>]

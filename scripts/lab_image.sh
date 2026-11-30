@@ -14,13 +14,14 @@
 # Usage: scripts/lab_image.sh NAME [TAG]   build NAME as TAG unless up to date
 #        scripts/lab_image.sh --key NAME   print NAME's key
 #        scripts/lab_image.sh --tag NAME   print NAME's default tag
-# NAME: rtpengine, pjsua, sipp, esl-fs, conf-node, conf-dns, demo-cluster.
+# NAME: rtpengine, pjsua, sipp, esl-fs, conf-node, conf-dns, demo-cluster,
+# browser.
 set -eu
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 
 usage() {
-    sed -n '14,17p' "$0" >&2
+    sed -n '14,18p' "$0" >&2
     exit 2
 }
 
@@ -34,6 +35,7 @@ lookup() {
         conf-node) TAG=chappe-conf-node CTX=apps/chappe_sip/interop/conformance/node ;;
         conf-dns) TAG=chappe-conf-dns CTX=apps/chappe_sip/interop/conformance/dns ;;
         demo-cluster) TAG=chappe-demo-cluster CTX=demo/cluster/node ;;
+        browser) TAG=chappe-mrf-browser CTX=apps/chappe_mrf/interop/browser ;;
         *)
             echo "lab_image: unknown image $1" >&2
             usage

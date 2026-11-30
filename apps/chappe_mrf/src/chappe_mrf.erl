@@ -169,7 +169,10 @@ own_uri() ->
 %%               {channel, EventName}
 %%   relay    => options of chappe_sip_b2b:relay/2
 %% and any chappe_sip_b2b:create_b2bua/4 option (media defaults to
-%% anchor, b_headers get X-Chappe-Call). Returns the endpoint and the
+%% anchor, b_headers get X-Chappe-Call). prefer_wideband => true (default
+%% false) has the node answer a caller that lists PCMU before G.722 or
+%% Opus with the wideband one, which the caller then keeps when it is
+%% bridged or moved into a 16 kHz room. Returns the endpoint and the
 %% call's handle; the call runs in its own process (relay_async/2), so
 %% the caller is free to drive the endpoint. A REFER the call hands a
 %% room (chappe_mrf_conf:b2b_event/2) is answered in the caller's dialog.
