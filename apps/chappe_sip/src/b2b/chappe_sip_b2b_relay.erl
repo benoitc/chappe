@@ -93,7 +93,7 @@ leg_call(From, _D, _Req, S) ->
     S.
 
 leg_req(Leg, {conference, Is}) -> {conference, Leg, Is};
-leg_req(Leg, {music_to_peer, What}) -> {music, other(Leg), What};
+leg_req(Leg, {music_to_peer, What}) -> {music_to_peer, other(Leg), What};
 leg_req(_Leg, Req) -> {unknown, Req}.
 
 set_handled(D, Handled) ->
@@ -441,13 +441,13 @@ handle_call(From, info, #{media := M, pending := P} = S) ->
     }),
     S;
 handle_call(From, {music, Leg, What}, #{media := M} = S) ->
-    {Reply, M1} = chappe_sip_b2b_music:demand(Leg, What, M),
-    reply(From, Reply),
-    S#{media := M1};
+    media_reply(From, chappe_sip_b2b_music:demand(Leg, What, undefined, M), S);
+handle_call({Pid, _} = From, {music_to_peer, Leg, What}, #{media := M} = S) ->
+    %% the requester hears when that music ends other than by its own
+    %% request
+    media_reply(From, chappe_sip_b2b_music:demand(Leg, What, Pid, M), S);
 handle_call(From, {conference, Leg, Is}, #{media := M} = S) ->
-    {Reply, M1} = chappe_sip_b2b_music:conference(Leg, Is, M),
-    reply(From, Reply),
-    S#{media := M1};
+    media_reply(From, chappe_sip_b2b_music:conference(Leg, Is, M), S);
 handle_call(From, {set_media, Mode}, #{media := #{mode := Mode}} = S) ->
     reply(From, ok),
     S;
@@ -480,6 +480,11 @@ handle_call(From, _Req, S) ->
     reply(From, {error, badarg}),
     S.
 
+%% the reply of a request on the media state, and the state it left
+media_reply(From, {Reply, M}, S) ->
+    reply(From, Reply),
+    S#{media := M}.
+
 %% ---- replace_b/3 and transfers (see chappe_sip_b2b_replace) ----
 
 %% Replace the party on Leg (b for replace_b/3; a or b for a transfer,
@@ -496,10 +501,10 @@ replace(From, _Leg, {parallel, []}, _Opts, S) ->
     reply(From, {error, none_up}),
     S;
 replace(From, Leg, Target, Opts, #{media := M0} = S0) ->
-    %% the music stops while a party changes; what the hold still calls
-    %% for comes back once the call has its party, decided from its new
-    %% state (music_on/1)
-    S = S0#{media := chappe_sip_b2b_music:off(M0)},
+    %% the music to the party leaving stops, the other party's plays on
+    %% while the new one rings; once the call has its party the music
+    %% follows its new state (music_on/1)
+    S = S0#{media := chappe_sip_b2b_music:off(Leg, M0)},
     KeepSdp = chappe_sip_b2b:remote_sdp(maps:get(other(Leg), S)),
     case chappe_sip_b2b_replace:prepare(From, Leg, Target, KeepSdp, Opts, S) of
         {ok, Step, Fun, M1} ->

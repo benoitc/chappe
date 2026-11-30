@@ -393,8 +393,9 @@ abort(Pid, Ref, {Caller, Tag}) ->
     ok.
 
 %% The new party on Leg answered: rtpengine takes its answer, and the
-%% relay state S moves to it ({ok, S1}); the old party gets a BYE and the
-%% notify process {replaced, Leg}. Keeper, a pid, keeps the old party
+%% relay state S moves to it ({ok, S1}); the app's music to the party
+%% that stays stops (chappe_sip_b2b_music:moved/2), then the old party
+%% gets a BYE and the notify process {replaced, Leg}. Keeper, a pid, keeps the old party
 %% instead: its dialog goes to that process, which ends it (a transfer
 %% that still owes the referrer a NOTIFY). Focus: the new party said it
 %% is a conference focus, so Leg is a conference from now on, whatever
@@ -414,7 +415,7 @@ swap(Leg, New, Answer, Won, Focus, Keeper, #{media := M0, refs := Refs} = S) ->
     Old = maps:get(Leg, S),
     case chappe_sip_b2b_media:answer(Leg, Answer, winner_media(Won, New, M0)) of
         {ok, _ForA, M} ->
-            M1 = focused(Leg, Focus, M),
+            M1 = chappe_sip_b2b_music:moved(Leg, focused(Leg, Focus, M)),
             erlang:demonitor(ref(Leg, Refs), [flush]),
             Refs1 = set_ref(Leg, chappe_sip_dialog:monitor(New), Refs),
             ok = release_old(Old, Keeper),

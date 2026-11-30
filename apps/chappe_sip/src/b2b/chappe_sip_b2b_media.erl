@@ -79,7 +79,7 @@
     conference := #{leg() => boolean()},
     %% what plays to each party, who started it (a hold or the app) and
     %% the party's tag it plays to
-    music := #{leg() => {hold | app, binary(), binary()}},
+    music := #{leg() => {chappe_sip_b2b_music:origin(), binary(), binary()}},
     %% the hold's file rtpengine refused for a party, until that hold ends
     refused := #{leg() => binary()},
     %% a party is changing (replace_b/3, replace_leg/4): the music waits

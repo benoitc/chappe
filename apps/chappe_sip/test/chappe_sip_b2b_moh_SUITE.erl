@@ -45,6 +45,8 @@
     refused_hold_then_replace/1,
     music_on_demand/1,
     music_to_peer_of_a_dialog/1,
+    music_plays_through_move/1,
+    music_kept_on_failed_move/1,
     app_music_over_hold/1,
     music_needs_anchor/1,
     bad_hold_music/1,
@@ -97,6 +99,8 @@ all() ->
         refused_hold_then_replace,
         music_on_demand,
         music_to_peer_of_a_dialog,
+        music_plays_through_move,
+        music_kept_on_failed_move,
         app_music_over_hold,
         music_needs_anchor,
         bad_hold_music,
@@ -358,8 +362,8 @@ rtpengine_refused_resume_keeps_music(_Config) ->
 
 %% B answers A's sendonly hold with a=inactive (RFC 3264 allows it), and
 %% A is then replaced (a blind transfer would). B never held the call:
-%% the music stops with the move, the new A gets none, and neither leg
-%% is on hold.
+%% B hears the music until the new A answered, the new A gets none, and
+%% neither leg is on hold.
 %% req: B2B-03
 answer_never_holds(_Config) ->
     C = call(#{hold_music => ?MUSIC}),
@@ -368,14 +372,15 @@ answer_never_holds(_Config) ->
     ?assertEqual([{hold, a}, {music, b, on}], events(C)),
     _ = drain(),
     ok = chappe_sip_b2b:replace_leg(b2b(C), a, new_party(), #{}),
-    ?assertEqual([{music, b, off}, {replaced, a}, {unhold, a}], events(C)),
+    ?assertEqual([{replaced, a}, {unhold, a}, {music, b, off}], events(C)),
     ?assertMatch(#{hold := #{a := false, b := false}}, info(C)),
     ?assertEqual(#{}, maps:get(music, info(C))),
     ?assertEqual([], cmds(<<"play media">>)).
 
 %% B holds A (music to A); A's own hold is refused, so A is not held, the
 %% owner hears nothing of it, and A's music comes back; then B is
-%% replaced, and with B's hold gone the music stops for good.
+%% replaced: A hears the music while the new B rings, and with B's hold
+%% gone it stops for good once the new B answered.
 %% req: B2B-03
 refused_hold_then_replace(_Config) ->
     C = call(#{hold_music => ?MUSIC}),
@@ -390,7 +395,7 @@ refused_hold_then_replace(_Config) ->
     ),
     _ = drain(),
     ok = chappe_sip_b2b:replace_b(b2b(C), new_party(), #{}),
-    ?assertEqual([{music, a, off}, {replaced, b}, {unhold, b}], events(C)),
+    ?assertEqual([{replaced, b}, {unhold, b}, {music, a, off}], events(C)),
     ?assertMatch(#{hold := #{a := false, b := false}}, info(C)),
     ?assertEqual(#{}, maps:get(music, info(C))),
     ?assertEqual([], cmds(<<"play media">>)).
@@ -424,8 +429,9 @@ replace_restarts_music(_Config) ->
         [maps:get(<<"from-tag">>, X) || X <- Cmds, is_media(X)]
     ).
 
-%% B holds, A hears the music, and B is replaced: the hold left with the
-%% old B, so the music stops and does not come back.
+%% B holds, A hears the music, and B is replaced: A hears it while the
+%% new B rings; the hold left with the old B, so the music stops once the
+%% new B answered and does not come back.
 %% req: B2B-03
 replace_holder_stops_music(_Config) ->
     C = call(#{hold_music => ?MUSIC}),
@@ -437,7 +443,7 @@ replace_holder_stops_music(_Config) ->
     ok = event(C, {unhold, b}),
     no_event(C, {music, a, on}),
     ?assertEqual(
-        [<<"stop media">>, <<"offer">>, <<"answer">>],
+        [<<"offer">>, <<"answer">>, <<"stop media">>],
         [name(X) || X <- drain()]
     ).
 
@@ -987,6 +993,61 @@ music_to_peer_of_a_dialog(_Config) ->
     ?assertEqual({error, badarg}, chappe_sip_b2b:music_to_peer(DB, "file")),
     ok = chappe_sip_b2b:hangup(b2b(C), #{}),
     ?assertEqual({error, noproc}, chappe_sip_b2b:music_to_peer(DB, ?QUEUE)).
+
+%% Music toward A, the party that stays, plays on while B changes: the
+%% new B gets its INVITE with the music still playing, and its answer
+%% stops it, as it was for the party that left, before the old B goes.
+%% The process that started it with music_to_peer/2 hears it ended,
+%% moved.
+%% req: B2B-05
+music_plays_through_move(_Config) ->
+    #{b := DB} = C = call(#{}),
+    ok = chappe_sip_b2b:music_to_peer(DB, ?QUEUE),
+    ok = event(C, {music, a, on}),
+    _ = drain(),
+    ok = chappe_sip_b2b:replace_b(b2b(C), new_party(), #{}),
+    {Ringing, [{invite, new} | Answered]} = lists:splitwith(
+        fun(X) -> X =/= {invite, new} end, [step(X) || X <- trace()]
+    ),
+    ?assertEqual([], [X || <<"stop media">> = X <- Ringing]),
+    ?assertEqual([<<"stop media">>], [X || <<"stop media">> = X <- Answered]),
+    ?assertEqual([{music, a, off}, {replaced, b}], events(C)),
+    ?assertEqual({ended, moved}, peer_music_ended()),
+    ?assertEqual(#{}, maps:get(music, info(C))).
+
+%% A move that fails keeps the music toward A, the party that stays: no
+%% stop reaches rtpengine for it, it is still listed, and its starter
+%% hears nothing of it. The music toward B, the party the move would
+%% have replaced, stopped as the move began, and its starter heard so.
+%% req: B2B-05
+music_kept_on_failed_move(_Config) ->
+    #{a := DA, b := DB} = C = call(#{}),
+    ok = chappe_sip_b2b:music_to_peer(DB, ?QUEUE),
+    ok = chappe_sip_b2b:music_to_peer(DA, ?MUSIC),
+    _ = events(C),
+    _ = drain(),
+    ?assertMatch(
+        {error, _}, chappe_sip_b2b:replace_b(b2b(C), busy_party(), #{})
+    ),
+    ?assertEqual(
+        [<<"btag">>],
+        [maps:get(<<"from-tag">>, X) || X <- cmds(<<"stop media">>)]
+    ),
+    ?assertEqual([{music, b, off}], events(C)),
+    ?assertEqual({ended, moved}, peer_music_ended()),
+    receive
+        {chappe_sip_b2b, music_to_peer, _} = M -> ct:fail({unexpected, M})
+    after 200 -> ok
+    end,
+    ?assertEqual(#{a => ?QUEUE}, maps:get(music, info(C))).
+
+%% what music_to_peer/2 tells the process that started a music that
+%% ended other than by its own request
+peer_music_ended() ->
+    receive
+        {chappe_sip_b2b, music_to_peer, Ev} -> Ev
+    after 5000 -> ct:fail(no_music_ended)
+    end.
 
 %% The app's music replaces the hold's until the app stops it; then the
 %% hold's comes back while the hold is on. A resume leaves the app's

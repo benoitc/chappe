@@ -1295,7 +1295,16 @@ music(_B2b, _Leg, _What) ->
 %% rtpengine's answer to the play or the stop: {error, Why} when it
 %% refuses the file. {error, not_found} when that process carries it on
 %% no leg, {error, noproc} once the dialog or its call is gone, {error,
-%% timeout} past 10 s (a leg lent to a transfer under way).
+%% timeout} past 10 s in all (a leg lent to a transfer under way; a play
+%% the call still makes then may start afterwards). A party change of
+%% the call keeps the music while the new party rings, if it plays to
+%% the party that stays; the calling process gets {chappe_sip_b2b,
+%% music_to_peer, {ended, Why}} when the music stops other than by a
+%% request of its own: moved (a party of the call changed: the music
+%% to the party that left, or to the one that stayed once the new one
+%% answered), conference (the listener became a conference) or replaced
+%% (music/3 or another music_to_peer/2 stopped it or played in its
+%% place).
 -spec music_to_peer(chappe_sip_dialog:dialog(), binary() | stop) ->
     ok | {error, term()}.
 music_to_peer(D, What) when
@@ -1335,12 +1344,18 @@ set_conference(_D, _Is) ->
     {error, badarg}.
 
 %% Req to the leg that carries D, in the call that carries it now: the
-%% relay that owns the dialog finds the leg (chappe_sip_b2b_relay).
--spec leg_ask(chappe_sip_dialog:dialog(), term(), timeout()) -> term().
+%% relay that owns the dialog finds the leg (chappe_sip_b2b_relay). The
+%% dialog's answer and the relay's share Timeout ms.
+-spec leg_ask(chappe_sip_dialog:dialog(), term(), non_neg_integer()) ->
+    term().
 leg_ask(D, Req, Timeout) ->
-    try chappe_sip_dialog:owner(D) of
-        Owner -> ask(Owner, {leg, D}, Req, Timeout)
+    Deadline = erlang:monotonic_time(millisecond) + Timeout,
+    try chappe_sip_dialog:owner(D, Timeout) of
+        Owner ->
+            Left = Deadline - erlang:monotonic_time(millisecond),
+            ask(Owner, {leg, D}, Req, max(0, Left))
     catch
+        exit:{timeout, _} -> {error, timeout};
         exit:_ -> {error, noproc}
     end.
 
