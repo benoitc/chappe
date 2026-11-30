@@ -41,6 +41,7 @@
     attended_other_party_refused/1
 ]).
 -export([blind_to_focus_is_conference/1, attended_join_focus_is_conference/1]).
+-export([attended_music_to_peer/1]).
 -export([
     blind_from_a/1,
     blind_keeps_identity/1,
@@ -72,6 +73,7 @@ all() ->
         blind_from_a,
         blind_to_focus_is_conference,
         attended_join_focus_is_conference,
+        attended_music_to_peer,
         blind_keeps_identity,
         blind_keeps_call_ref,
         blind_progress_notified,
@@ -257,6 +259,23 @@ attended_join_focus_is_conference(_Config) ->
         {error, conference},
         chappe_sip_b2b:music(B2b, b, <<"/media/queue.wav">>)
     ).
+
+%% music_to_peer/2 of Carol's dialog, once the attended transfer moved it
+%% into Alice's call as leg B: the music plays to Alice, in that call.
+%% req: B2B-05
+attended_music_to_peer(_Config) ->
+    {EP, CP} = setup(#{principals => bob()}),
+    NP = route_carol(?UA:pick()),
+    carol(NP),
+    bob_consults(CP, EP, fun(_C2, _BT2, _TT2) -> NP end),
+    caller(EP, fun(_Sock, _D) -> ok end),
+    #{b2b := {_, Ref} = B2b} = got(legs),
+    #{uac := Carol} = got(legs_carol),
+    ok = expect_event(Ref, {transferred, b}),
+    File = <<"/media/queue.wav">>,
+    ok = chappe_sip_b2b:music_to_peer(Carol, File),
+    ok = expect_event(Ref, {music, a}),
+    ?assertMatch(#{music := #{a := File}}, chappe_sip_b2b:info(B2b)).
 
 %% Carol's INVITE presents the identity Bob saw on his leg (the From Bob
 %% got: Alice's), and carries Bob's Referred-By unchanged (RFC 3892 2.2).

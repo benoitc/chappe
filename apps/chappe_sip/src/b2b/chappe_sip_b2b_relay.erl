@@ -82,15 +82,19 @@ run(#{uas := A, uac := B} = Legs, Opts) ->
 detached({loop, S}) -> loop(S);
 detached(Done) -> Done.
 
-%% A request to the leg that carries D (chappe_sip_b2b:set_conference/2):
-%% {conference, Is} marks that leg; a dialog of no leg here is not_found.
-leg_call(From, D, {conference, Is}, #{a := A, b := B} = S) when
-    D =:= A; D =:= B
-->
-    handle_call(From, {conference, leg(D, S), Is}, S);
+%% A request to the leg that carries D (chappe_sip_b2b:set_conference/2,
+%% music_to_peer/2): {conference, Is} marks that leg, {music_to_peer,
+%% What} plays toward the party facing it; a dialog of no leg here is
+%% not_found.
+leg_call(From, D, Req, #{a := A, b := B} = S) when D =:= A; D =:= B ->
+    handle_call(From, leg_req(leg(D, S), Req), S);
 leg_call(From, _D, _Req, S) ->
     reply(From, {error, not_found}),
     S.
+
+leg_req(Leg, {conference, Is}) -> {conference, Leg, Is};
+leg_req(Leg, {music_to_peer, What}) -> {music, other(Leg), What};
+leg_req(_Leg, Req) -> {unknown, Req}.
 
 set_handled(D, Handled) ->
     try
