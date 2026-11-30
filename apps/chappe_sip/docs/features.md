@@ -95,7 +95,8 @@ coverage, row by row, is in the [compliance matrix](compliance.md).
 These functions are exported and supported, but no guide shows them yet.
 
 - Facade: `chappe_sip:message/1` (the MESSAGE handler),
-  `chappe_sip:ws_listen/1` (start or replace the WebSocket listener) and
+  `chappe_sip:ws_listen/1` (start or replace the WebSocket listener, on
+  every interface or on the one address of its `ip`) and
   `chappe_sip:peer_remove/1` (drop a monitored peer).
 - `chappe_sip_req:calling_number/1` (P-Asserted-Identity user, else From
   user), `calling_name/1` and `called_number/1` (the Request-URI user).

@@ -21,6 +21,7 @@
     ws_connection_cap/1,
     ws_origin_allowlist/1,
     ws_start_failure/1,
+    ws_bind_ip/1,
     ws_error_final_has_totag/1,
     ws_invite_100_trying/1
 ]).
@@ -35,6 +36,7 @@ all() ->
         ws_connection_cap,
         ws_origin_allowlist,
         ws_start_failure,
+        ws_bind_ip,
         ws_error_final_has_totag,
         ws_invite_100_trying
     ].
@@ -226,6 +228,42 @@ ws_start_failure(_Config) ->
         ws => #{port => 99999}
     }),
     ?assertMatch({error, {ws, _}}, R).
+
+%% ws => #{ip => Address} binds that address only: the listener on
+%% loopback takes a connect to 127.0.0.1 and refuses one to another
+%% address of this host (when it has one).
+ws_bind_ip(_Config) ->
+    EP = pick(),
+    WP = pick(),
+    ok = chappe_sip:start(#{
+        contact => <<"sip:127.0.0.1:", (integer_to_binary(EP))/binary>>,
+        ws => #{port => WP, ip => {127, 0, 0, 1}}
+    }),
+    {ok, S} = gen_tcp:connect({127, 0, 0, 1}, WP, [], 2000),
+    ok = gen_tcp:close(S),
+    case other_ipv4() of
+        none ->
+            ct:comment("no address but loopback");
+        Ip ->
+            ?assertEqual(
+                {error, econnrefused}, gen_tcp:connect(Ip, WP, [], 2000)
+            )
+    end.
+
+%% an IPv4 address of an interface of this host that is up, not loopback
+other_ipv4() ->
+    {ok, Ifs} = inet:getifaddrs(),
+    Addrs = [
+        A
+     || {_, Opts} <- Ifs,
+        lists:member(up, proplists:get_value(flags, Opts, [])),
+        {addr, {X, _, _, _} = A} <- Opts,
+        X =/= 127
+    ],
+    case Addrs of
+        [A | _] -> A;
+        [] -> none
+    end.
 
 %% F9: the WS connection cap refuses a connect past the limit (cap 0 refuses
 %% any), so the transport bounds concurrent sessions.

@@ -1,0 +1,12 @@
+{
+  "name": "chappe-mrf-browser",
+  "version": "0.1.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "description": "The mrf lab's browser peer: headless Chromium running JsSIP over chappe's WebSocket transport.",
+  "dependencies": {
+    "esbuild": "0.28.2",
+    "jssip": "3.13.9",
+    "playwright-core": "1.65.1"
+  }
+}

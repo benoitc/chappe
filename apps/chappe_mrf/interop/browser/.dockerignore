@@ -1,0 +1,3 @@
+# a local npm install and bundle stay out of the image: it builds its own
+node_modules
+www/jssip.js

@@ -505,7 +505,7 @@ jobs:
     name: chappe_mrf interop (FreeSWITCH, rtpengine)
     needs: [build]
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v5
       - uses: ./.github/actions/setup-beam
@@ -530,6 +530,11 @@ jobs:
       - uses: ./.github/actions/lab-image
         with:
           image: pjsua
+      # built here, not cached: most of its 2.6 GB is the Playwright base,
+      # pulled either way, and the tarball would push the other lab images
+      # out of the repository's Actions cache
+      - name: Browser image
+        run: scripts/lab_image.sh browser
       - run: make interop-mrf
       - name: Test logs
         if: failure()

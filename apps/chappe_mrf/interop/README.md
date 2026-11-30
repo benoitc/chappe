@@ -50,7 +50,8 @@ checks that the fakes tell the truth.
 
 The chappe node listens for SIP on `MRF_SIP_PORT` (17060) and for outbound
 event sockets on `MRF_SOCKET_PORT` (17084), and for the FreeSWITCH audio
-forks of the recording suite on `MRF_AUDIO_PORT` (17085). `MRF_MEDIA_DIR`
+forks of the recording suite on `MRF_AUDIO_PORT` (17085), and for the
+browser's SIP over WebSocket on `MRF_WS_PORT` (17086). `MRF_MEDIA_DIR`
 (`_build/mrf-media`) is `/media` in all three containers. The ports stay below
 32768, out of Linux's ephemeral range.
 
@@ -274,6 +275,46 @@ before its cause fails.
   `end_per_testcase`, so the next one starts on an empty lab.
 - The IVR's handler owns the endpoint and passes its events to the case:
   an endpoint whose owner lives keeps its channel 30 s after the hangup.
+
+## A browser
+
+`apps/chappe_mrf/test/chappe_mrf_browser_live_SUITE.erl` (run by `e2e.sh`
+last) puts a real browser on a call: headless Chromium from the image in
+`browser/` runs JsSIP over the node's WebSocket transport
+(`ws://127.0.0.1:MRF_WS_PORT/ws`), plays the band probe as its microphone
+and records what it hears with WebAudio at 16 kHz. Its leg is ICE and
+DTLS-SRTP, anchored in rtpengine. A lab pjsua is the other party. Each
+direction is judged once the browser's DTLS-SRTP handshake ended: at
+that point of the browser's recording, and at the same instant of the
+phone's (the phone's log and the browser's put on the host's clock).
+The far end must be heard within 1.5 s of it, then a whole 3 s window
+from 1 s after is judged.
+
+| Case | Proves |
+|---|---|
+| `browser_to_g722_phone` | an anchored B2B call from the browser, offering Opus alone, to a G.722 pjsua: rtpengine converts both ways; the phone hears the browser wideband, the browser hears the phone narrowband only (the rtpengine 26.3 limit `opus_to_g722_conversion` holds) |
+| `browser_in_hd_room` | the browser, with every codec it has (Opus first), and a G.722 pjsua in a native 16 kHz room: each hears the other wideband |
+
+- The browser's log must show its DTLS transport connected, Opus
+  received and sent (`codec in audio/opus/48000`, from `getStats`) and
+  the call ended by its own hang-up (`state ended local`), and the
+  browser must exit 0.
+- The browser sends Opus at 64 kbit/s (`browser.sh -b`). At Chromium's
+  default 32 kbit/s libopus codes the probe in its hybrid mode, which
+  drops its 5000 Hz tone by about 23 dB, on a call from Chromium to
+  Chromium too: that is the encoder, not the path. The log keeps the far
+  end's SDP as it came, and a case fails when chappe's answer asks for
+  less than 64 kbit/s, which the browser's rate would otherwise hide.
+- The node's WebSocket listener binds 127.0.0.1 only.
+- Each case ends with rtpengine's calls and the FreeSWITCH channels as
+  they were before it.
+- The browser runs on the host's network, as the pjsua phones do, in a
+  container named `MRF_BROWSER_NAME` (`chappe-browser`) with one CPU
+  (`MRF_BROWSER_CPUS`). Chromium offers one ICE host candidate, the
+  address of the default route, and no mDNS name.
+- The image is about 2.6 GB. The suite builds it before its first case
+  (`scripts/lab_image.sh browser`); a build that fails fails the suite
+  and leaves the node as the next suite expects it.
 
 ## Add a case
 
