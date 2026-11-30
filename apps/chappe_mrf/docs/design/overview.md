@@ -59,6 +59,7 @@ under chappe_esl's supervisor.
 | `chappe_mrf_conf_cluster` | A cluster room: the start in the caller and the lease decisions in the room. |
 | `chappe_mrf_conf_move` | Moving a cluster room's members to the room that owns its name next. |
 | `chappe_mrf_conf_transfer` | Moving a member from one conference to another (`chappe_mrf_conf:transfer/3`). |
+| `chappe_mrf_conf_whisper` | Who hears whom in a room: `relate/4`, and a supervisor's whisper to one member (`whisper/3`, `unwhisper/2`), kept as members join and leave. |
 | `chappe_mrf_conf_refer` | REFER to and from a conference (RFC 4579): the checks, the policy, the answer. |
 | `chappe_mrf_conf_refer_dial` | The parties a REFER brings in (native endpoint or fs bgdial), their progress and the nested REFER of `method=REFER`. |
 | `chappe_mrf_conf_refer_member` | A member's side of REFER: its REFER to the focus, its own transfer in a room without focus, a call whose Replaces names it (the `replaces_policy`), and the call options that let the room take a member's REFERs. |

@@ -90,6 +90,13 @@ that shows you how to use it.
 - **Conference backends** behind the `chappe_mrf_conf_backend` behaviour:
   `native`, `fs`, or a module of your own.
   [Design](design/overview.md#the-backend-behaviour)
+- **Whisper** (`whisper/3`, `unwhisper/2`), both backends: a supervisor
+  heard by one member only, kept as members join and leave.
+  [Conference guide](guides/conference.md#whisper-to-one-member)
+- **Rollout switch**: the `conference_backend` setting picks the backend
+  of new rooms, and `rooms/0` lists the running ones by backend, so new
+  rooms go back to FreeSWITCH while native ones drain.
+  [Rollout guide](guides/conference-rollout.md)
 - **Compliance**: every MRF row passes on fakes ([matrix](compliance.md)).
 
 ## Also exported

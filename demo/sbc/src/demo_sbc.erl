@@ -66,6 +66,14 @@
 %% FreeSWITCH channel is hung up. Three wrong PINs play bad_pin and end
 %% the call.
 %%
+%% A supervisor in an HD room whispers to one member, from the shell:
+%%   demo_sbc:whisper(Room, Supervisor, Member)  only Member hears it
+%%   demo_sbc:unwhisper(Room, Supervisor)        the room hears it again
+%% The native HD rooms (1003, 1005) carry the fs options too, so the
+%% chappe_mrf setting conference_backend set to fs opens them on
+%% FreeSWITCH from then on, while the rooms running stay where they are
+%% (chappe_mrf:rooms/0 lists them by backend).
+%%
 %% route/1 maps a dialled user to where the call goes. It is the one place
 %% to add targets: a FreeSWITCH pool, for one, is a {peer_group, G} there.
 -module(demo_sbc).
@@ -74,7 +82,7 @@
 -export([calls/0, anchor/1, direct/1, peers/0, nodes/0, drain/1, resume/1]).
 -export([route/1]).
 -export([confs/0, members/1, kick/2, recordings/1]).
--export([refer_add/2, refer_remove/2]).
+-export([refer_add/2, refer_remove/2, whisper/3, unwhisper/2]).
 
 -define(CALLS, demo_sbc_calls).
 %% call id => {FreeSWITCH node, channel uuid}
@@ -939,7 +947,9 @@ hd_conf(Room, Backend) ->
 
 %% native: chappe_mix at 16 kHz on this host, behind rtpengine; the room
 %% lays the L16 transcoding under these params (its own keys lose). The
-%% endpoint a REFER dials out from joins it from the docker side.
+%% endpoint a REFER dials out from joins it from the docker side. No
+%% backend option: the conference_backend setting picks it (native by
+%% default), and the fs options are there for when it says fs.
 hd_backend(native) ->
     #{
         rate => 16000,
@@ -947,7 +957,9 @@ hd_backend(native) ->
         endpoint_params => #{
             offer => #{direction => [host, docker]},
             answer => #{direction => [docker, host]}
-        }
+        },
+        profile => <<"wideband">>,
+        bridge => #{anchor_params => to_fs()}
     };
 %% fs: mod_conference at 16 kHz, each caller bridged to an endpoint on
 %% the room's node through rtpengine
@@ -1238,6 +1250,25 @@ members(Name) ->
 kick(Name, Member) ->
     with_conf(Name, fun(C) ->
         chappe_mrf_conf:kick(C, iolist_to_binary(Member))
+    end).
+
+%% Supervisor, a member of the room Name, is heard by Member only, and
+%% still hears the room (chappe_mrf:whisper/3).
+-spec whisper(binary() | string(), binary() | string(), binary() | string()) ->
+    ok | {error, term()}.
+whisper(Name, Supervisor, Member) ->
+    with_conf(Name, fun(C) ->
+        chappe_mrf:whisper(
+            C, iolist_to_binary(Supervisor), iolist_to_binary(Member)
+        )
+    end).
+
+%% Every member of the room Name hears Supervisor again.
+-spec unwhisper(binary() | string(), binary() | string()) ->
+    ok | {error, term()}.
+unwhisper(Name, Supervisor) ->
+    with_conf(Name, fun(C) ->
+        chappe_mrf:unwhisper(C, iolist_to_binary(Supervisor))
     end).
 
 with_conf(Name, Fun) ->

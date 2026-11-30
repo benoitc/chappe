@@ -10,6 +10,7 @@ FreeSWITCH node needs.
 - [Put a caller on hold with music](guides/music-on-hold.md)
 - [Bridge a caller](guides/bridge.md)
 - [Run a conference (native or FreeSWITCH)](guides/conference.md)
+- [Roll native rooms out, and back](guides/conference-rollout.md)
 - [Configuration](configuration.md): app env, call, endpoint and
   conference options
 - [drachtio to chappe](drachtio-mapping.md): the calls you know from
