@@ -219,7 +219,7 @@ end) go to the `notify` option, the handler by default.
 | `fork_audio_pause/1,2`, `fork_audio_resume/1,2` | stop and restart the audio of the forks (all, or `#{bugname => B}`), the WebSocket stays open |
 | `fork_audio_send_text/2,3` | send a text frame to the fork's server |
 | `stop_play/1,2` | stop what the endpoint plays or records now (`uuid_break`); with `all` also what is queued |
-| `hold/2`, `unhold/1` | play music on hold to the caller until `unhold/1`, see [Music on hold](music-on-hold.md) |
+| `hold/2`, `unhold/1` | rtpengine plays music to the caller until `unhold/1`, see [Music on hold](music-on-hold.md) |
 | `modify/2` | `hold`, `unhold` (FreeSWITCH's `uuid_hold`: the caller hears silence), or a new SDP on an endpoint of `create_endpoint/1` |
 | `destroy/1` | hang up and free the endpoint |
 

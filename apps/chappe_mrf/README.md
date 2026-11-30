@@ -48,15 +48,10 @@ listener, with one dialplan extension:
 ```xml
 <extension name="mrf">
   <condition field="destination_number" expression="^mrf$">
-    <action application="set" data="send_silence_when_idle=-1"/>
     <action application="socket" data="10.0.0.5:8084 async full"/>
   </condition>
 </extension>
 ```
-
-`send_silence_when_idle` lets `hold/2` play music to a caller: the socket
-parks the channel, and a parked channel sends frames (which the music
-replaces) only when it is set before park starts.
 
 ## Guides
 

@@ -13,11 +13,7 @@
      codecs are loaded (G722 from mod_spandsp, OPUS from mod_opus) and
      preferred, and mod_conference has a 16 kHz `wideband' profile next to
      the 8 kHz `default' one (the 1004 room). Prompts and recordings live
-     in /media, shared with the host. Music on hold (the IVR's 7) is
-     mod_local_stream's `moh', the hold_music: one stream per rate from
-     /media/moh/<rate>, where the demo node writes a playlist of its
-     music, and FreeSWITCH plays the one at the channel's rate. The demo
-     node is
+     in /media, shared with the host. The demo node is
      behind Docker's NAT as FreeSWITCH sees it (it advertises 127.0.0.1),
      so its requests go back where they came from (apply-nat-acl,
      aggressive-nat-detection). Never ship an allow-all ESL ACL or an unauthenticated
@@ -27,12 +23,6 @@
   <X-PRE-PROCESS cmd="exec-set" data="sip_port=printenv FS_SIP_PORT"/>
   <X-PRE-PROCESS cmd="exec-set" data="ext_ip=printenv FS_EXT_IP"/>
   <X-PRE-PROCESS cmd="exec-set" data="mrf_socket=printenv MRF_SOCKET"/>
-  <!-- the default music of chappe_mrf:hold/2: the moh streams below -->
-  <X-PRE-PROCESS cmd="set" data="hold_music=local_stream://moh"/>
-  <!-- mod_local_stream drops a stream whose folder is missing when it
-       loads, and reads an empty one again every second: the folders are
-       made first, writable by the demo node -->
-  <X-PRE-PROCESS cmd="exec-set" data="moh_dirs=mkdir -p -m 777 /media/moh/8000 /media/moh/16000 /media/moh/48000"/>
 
   <section name="configuration" description="Various Configuration">
     <configuration name="switch.conf" description="Core Configuration">
@@ -62,35 +52,10 @@
         <load module="mod_dialplan_xml"/>
         <load module="mod_tone_stream"/>
         <load module="mod_sndfile"/>
-        <load module="mod_local_stream"/>
         <load module="mod_audio_fork"/>
         <load module="mod_spandsp"/>
         <load module="mod_opus"/>
       </modules>
-    </configuration>
-
-    <!-- music on hold: local_stream://moh plays moh/<channel rate> when
-         there is one, so a G.722 caller hears the 16 kHz stream, an Opus
-         one the 48 kHz one and a G.711 one the 8 kHz one -->
-    <configuration name="local_stream.conf" description="Music on hold">
-      <directory name="moh/8000" path="/media/moh/8000">
-        <param name="rate" value="8000"/>
-        <param name="channels" value="1"/>
-        <param name="interval" value="20"/>
-        <param name="timer-name" value="soft"/>
-      </directory>
-      <directory name="moh/16000" path="/media/moh/16000">
-        <param name="rate" value="16000"/>
-        <param name="channels" value="1"/>
-        <param name="interval" value="20"/>
-        <param name="timer-name" value="soft"/>
-      </directory>
-      <directory name="moh/48000" path="/media/moh/48000">
-        <param name="rate" value="48000"/>
-        <param name="channels" value="1"/>
-        <param name="interval" value="20"/>
-        <param name="timer-name" value="soft"/>
-      </directory>
     </configuration>
 
     <configuration name="console.conf" description="Console Logger">
@@ -203,12 +168,8 @@
           <action application="conference" data="demo@default"/>
         </condition>
       </extension>
-      <!-- mrf: send_silence_when_idle before the socket, which parks the
-           channel: a parked channel writes the frames chappe_mrf:hold/2's
-           music replaces only when it is set when park starts -->
       <extension name="mrf">
         <condition field="destination_number" expression="^mrf$">
-          <action application="set" data="send_silence_when_idle=-1"/>
           <action application="socket" data="$${mrf_socket} async full"/>
         </condition>
       </extension>

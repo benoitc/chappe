@@ -13,8 +13,9 @@
 %%   plays the music to B in B's codec, A's audio blocked; a hold sent as
 %%   a=inactive reaches B as a=sendonly. Without hold_music a hold is as
 %%   before.
-%% - Music on hold on FreeSWITCH: hold/2 plays the node's local_stream
-%%   music at the channel's rate, unhold/1 brings the caller back.
+%% - Music on hold of an endpoint: hold/2 has rtpengine play the music
+%%   to the IVR's caller in its codec, FreeSWITCH told nothing, and
+%%   unhold/1 brings FreeSWITCH back.
 %% - Voicemail: record/3 with a beep, a key that ends it and a rate,
 %%   played back at once and adopted into the store.
 %%
@@ -62,22 +63,13 @@
 %% what the endpoint plays after a hold: a marker tone alone
 -define(AFTER_HOLD, <<"/media/svc-after-hold.wav">>).
 -define(AFTER_MARK, 900).
-%% the music of a B2B call's hold (rtpengine reads /media too), and the
-%% music on hold of FreeSWITCH, a file per rate in /media/moh-src/<rate>
-%% that a playlist in /media/moh/<rate> (local_stream://moh) repeats
-%% MOH_LOOPS times, 10 hours: the probe (its narrow tones at 8 kHz) and a
-%% marker, the music's for the B2B call, one per rate for FreeSWITCH, so a
-%% caller shows which stream it heard. The file lasts 3 s, so each hold
-%% crosses two seams of the playlist.
--define(B2B_MUSIC, <<"/media/svc-b2b-music.wav">>).
--define(MOH_FILE, "svc-moh.wav").
--define(MOH_LIST, "svc-moh.loc").
--define(MOH_SECS, 3).
--define(MOH_LOOPS, 12000).
-%% (each 500 Hz or more from the alias bins of the band check, 2000 and
-%% 3000 Hz: Opus spreads a tone into the bins beside it, and 1700 Hz
-%% raised the 2000 Hz one past its limit)
--define(MOH_MARKS, #{8000 => 1100, 16000 => 1500, 48000 => 400}).
+%% the music on hold, of a B2B call and of an endpoint: one 16 kHz file
+%% in /media, which rtpengine reads and encodes to each caller's codec.
+%% It lasts 4 s, the probe (its narrow tones at 8 kHz) and the music's
+%% marker, so a 6 or 7 s hold crosses a seam of its loop.
+-define(MUSIC, <<"/media/svc-music.wav">>).
+%% (500 Hz or more from the alias bins of the band check, 2000 and 3000
+%% Hz: Opus spreads a tone into the bins beside it)
 -define(MUSIC_MARK, 1500).
 -define(MARK_AMP, 3000).
 
@@ -146,6 +138,8 @@ init_per_testcase(Case, Config) ->
     ?CALL:init_per_testcase(Case, Config).
 
 end_per_testcase(Case, Config) ->
+    %% a moh case's ESL trace, if it failed before stopping it
+    _ = dbg:stop(),
     ok = clear(),
     ?CALL:end_per_testcase(Case, Config).
 
@@ -461,7 +455,7 @@ b2b_moh(Config, Codec) ->
     R = ?CALL:run(
         Config,
         held_phones(Config, Codec),
-        b2b((?CALL:anchor())#{hold_music => ?B2B_MUSIC}),
+        b2b((?CALL:anchor())#{hold_music => ?MUSIC}),
         fun ?CALL:nothing/1
     ),
     #{b := #{rec := RecB}} = R,
@@ -483,7 +477,7 @@ b2b_moh_inactive(Config) ->
         Config,
         held_phones(Config, "G722"),
         b2b((?CALL:anchor())#{
-            hold_music => ?B2B_MUSIC,
+            hold_music => ?MUSIC,
             rewrite_sdp => fun(Leg, Kind, Sdp) ->
                 sends_only(Once, Leg, Kind, Sdp)
             end
@@ -551,12 +545,14 @@ held_phones(Config, Codec) ->
             }), <<"b2b">>}
     ].
 
-%% what the owner hears of the holds and the music, in order
+%% what the owner hears of the holds and the music, in order: a hold
+%% once B answered it, then the music; the music's stop as rtpengine
+%% takes the resume, then the resume once B answered it
 music_events(#{events := Events}) ->
     [E || E <- Events, music_event(E)].
 
 music_events() ->
-    [{hold, a}, {music, b, on}, {unhold, a}, {music, b, off}].
+    [{hold, a}, {music, b, on}, {music, b, off}, {unhold, a}].
 
 music_event({hold, _}) -> true;
 music_event({unhold, _}) -> true;
@@ -601,27 +597,28 @@ back(Rec, Rate, Mark, Music, End) ->
             [{back_after_music_ms, {error, never_back}}]
     end.
 
-%% ---- music on hold on FreeSWITCH ----
+%% ---- music on hold of an endpoint ----
 
-%% A G.722 caller on the IVR, which holds it with hold/2 (the node's
-%% hold_music, local_stream://moh) for 7 s, then unhold/1 and a prompt:
-%% the caller hears the 16 kHz stream (its marker, not the other rates'),
-%% with the whole band, above the floor and with no dropout across the
-%% seams of its playlist, then the prompt and no music.
+%% A G.722 caller on the IVR, which holds it with hold/2 for 7 s, then
+%% unhold/1 and a prompt: rtpengine plays the music to the caller with
+%% the whole band, above the floor and with no dropout across the seams
+%% of its loop; then FreeSWITCH's prompt within ?BACK_MS of the music's
+%% end, and no music. FreeSWITCH gets no hold command: the ESL commands
+%% of the case (traced) hold no hold and no displace.
 moh_g722(Config) ->
-    moh(Config, "G722", 16000).
+    moh(Config, "G722").
 
-%% Opus: FreeSWITCH plays the 48 kHz stream, the phone hears its band.
+%% Opus: rtpengine encodes the 16 kHz file to Opus, the phone hears its
+%% band.
 moh_opus(Config) ->
-    moh(Config, "opus", 48000).
+    moh(Config, "opus").
 
-%% PCMU: the 8 kHz stream.
+%% PCMU: the same file at 8 kHz, its narrow tones above the floor.
 moh_pcmu(Config) ->
-    moh(Config, "PCMU", 8000).
+    moh(Config, "PCMU").
 
-%% Stream: the rate of the moh stream FreeSWITCH plays at the channel's
-%% rate, which its marker shows
-moh(Config, Codec, Stream) ->
+moh(Config, Codec) ->
+    ok = trace_esl(),
     R = ?CALL:run(
         Config,
         [{a, phone(Config, a, Codec, #{dur => 20}), <<"ivr">>}],
@@ -629,7 +626,7 @@ moh(Config, Codec, Stream) ->
         fun(_B2b) ->
             Ep = ?REC:ivr_endpoint(),
             timer:sleep(1000),
-            Held = chappe_mrf:hold(Ep, #{}),
+            Held = chappe_mrf:hold(Ep, #{music => ?MUSIC}),
             timer:sleep(7000),
             Unheld = chappe_mrf:unhold(Ep),
             #{
@@ -639,16 +636,63 @@ moh(Config, Codec, Stream) ->
             }
         end
     ),
+    Esl = esl_cmds(),
+    _ = dbg:stop(),
     #{during := During, a := #{rec := Rec}} = R,
     Rate = rate(Codec),
-    ct:log("~p", [During]),
-    #{Stream := Mark} = Marks = ?MOH_MARKS,
-    Others = [M || _ := M <- maps:remove(Stream, Marks)],
+    ct:log("~p~nESL commands:~n~p", [During, Esl]),
     ?CALL:check(
         [{K, want(ok, maps:get(K, During))} || K <- [held, unheld, played]] ++
-            held(Rec, Rate, {Mark, 5000, []}, Others, ?AFTER_MARK)
+            [
+                {esl_traced,
+                    ?REC:yes(
+                        lists:any(fun(C) -> ?HD:has(C, <<"playback">>) end, Esl)
+                    )},
+                {no_fs_hold, want([], [C || C <- Esl, fs_hold(C)])}
+            ] ++
+            held(Rec, Rate, {?MUSIC_MARK, 5000, []}, [], ?AFTER_MARK)
     ),
     clean().
+
+%% Trace the ESL commands this node sends (chappe_esl_conn:request/4:
+%% api, bgapi, sendmsg), whichever process sends them.
+trace_esl() ->
+    Test = self(),
+    {ok, _} = dbg:tracer(
+        process, {
+            fun(M, ok) ->
+                Test ! {esl_trace, M},
+                ok
+            end,
+            ok
+        }
+    ),
+    {ok, _} = dbg:p(all, [c]),
+    {ok, _} = dbg:tpl(chappe_esl_conn, request, 4, []),
+    ok.
+
+%% the ESL commands traced so far, in order
+esl_cmds() ->
+    receive
+        {esl_trace, {trace, _, call, {chappe_esl_conn, request, [_, Cmd | _]}}} ->
+            [iolist_to_binary(Cmd) | esl_cmds()];
+        {esl_trace, _} ->
+            esl_cmds()
+    after 500 -> []
+    end.
+
+%% an ESL command that holds the channel, replaces its audio, or sets the
+%% idle frames such a replacement needs (by its name: a file name may
+%% hold the word hold)
+fs_hold(Cmd) ->
+    lists:any(fun(Name) -> ?HD:has(Cmd, Name) end, [
+        <<"uuid_hold">>,
+        <<"uuid_displace">>,
+        <<"execute-app-name: hold\n">>,
+        <<"execute-app-name: soft_hold">>,
+        <<"execute-app-name: displace_session">>,
+        <<"send_silence_when_idle">>
+    ]).
 
 %% ---- voicemail ----
 
@@ -924,16 +968,7 @@ clean() ->
 
 %% ---- the media ----
 
-%% The prompts and the music, in the shared /media. FreeSWITCH's music on
-%% hold: mod_local_stream plays the files of moh/<rate> in turn, and waits
-%% 1 s each time it starts the folder over (mod_local_stream.c, the yield
-%% after it opens the folder), a silence a caller on hold hears. So the
-%% folder holds a playlist (.loc) that repeats the 3 s file of
-%% moh-src/<rate> for 10 hours: the stream runs from the module's load,
-%% and the pause comes once per 10 hours, where a single file would bring
-%% it every 4 s. A hold crosses the playlist's seams, which must not be
-%% heard. A file is named by its marker and written once (a stream may be
-%% reading it); a music file of an older run in moh/<rate> is removed.
+%% The prompts and the music, in the shared /media.
 write_media(Media) ->
     _ = ?HD:wav(Media, "svc-prompt.wav", ?REC:probe(?PROMPT_SECS), ?RATE),
     _ = ?HD:wav(
@@ -942,32 +977,8 @@ write_media(Media) ->
         chappe_mix_test_tone:tone(?AFTER_MARK, 5000, 3 * ?RATE, ?RATE),
         ?RATE
     ),
-    _ = ?HD:wav(
-        Media, "svc-b2b-music.wav", music(?RATE, 4, ?MUSIC_MARK), ?RATE
-    ),
-    maps:foreach(
-        fun(Rate, Mark) -> moh_files(Media, Rate, Mark) end, ?MOH_MARKS
-    ).
-
-moh_files(Media, Rate, Mark) ->
-    R = integer_to_list(Rate),
-    File = "svc-moh-" ++ integer_to_list(Mark) ++ ".wav",
-    Src = filename:join([Media, "moh-src", R]),
-    ok = filelib:ensure_path(Src),
-    _ =
-        filelib:is_regular(filename:join(Src, File)) orelse
-            ?HD:wav(Src, File, music(Rate, ?MOH_SECS, Mark), Rate),
-    Dir = filename:join([Media, "moh", R]),
-    ok = filelib:ensure_path(Dir),
-    _ = file:delete(filename:join(Dir, ?MOH_FILE)),
-    List = iolist_to_binary(
-        lists:duplicate(?MOH_LOOPS, ["/media/moh-src/", R, "/", File, "\n"])
-    ),
-    Loc = filename:join(Dir, ?MOH_LIST),
-    case file:read_file(Loc) of
-        {ok, List} -> ok;
-        _ -> ok = file:write_file(Loc, List)
-    end.
+    _ = ?HD:wav(Media, "svc-music.wav", music(?RATE, 4, ?MUSIC_MARK), ?RATE),
+    ok.
 
 %% Secs of the music at Rate: the probe's tones that Rate carries (all
 %% four from 16 kHz up, 1000 and 2500 Hz at 8 kHz), 5000 of amplitude

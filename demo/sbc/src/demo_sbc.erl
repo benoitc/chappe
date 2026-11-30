@@ -29,11 +29,11 @@
 %% rtpengine (chappe_sip_b2b:music/3), 2 is an echo endpoint, 3 joins a
 %% conference on
 %% chappe_mix (native), 4 one on FreeSWITCH (PIN 1234), 7 holds the
-%% caller with FreeSWITCH's music for 10 s, 8 forks the caller's audio
-%% into chappe_audio, which prints its level as the caller speaks, 9
-%% leaves a message: a beep, # to end it, recorded at 16 kHz and played
-%% back. The music on hold is the demo's own, a file per rate in
-%% moh/<rate> of the media folder. The fork and the message land in the
+%% caller for 10 s with music rtpengine plays (chappe_mrf:hold/2), 8
+%% forks the caller's audio into chappe_audio, which prints its level as
+%% the caller speaks, 9 leaves a message: a beep, # to end it, recorded
+%% at 16 kHz and played back. The music on hold is the demo's own, one
+%% 16 kHz file in the media folder. The fork and the message land in the
 %% recording store (recordings/ next to this file), under the call's
 %% call_ref.
 %%   demo_sbc:recordings(Ref)  a call's recordings, by its call_ref
@@ -81,14 +81,12 @@
 -define(FS, demo_sbc_fs).
 %% the IVR's prompt files: 16 kHz, for HD phones
 -define(PROMPT_RATE, 16000).
-%% the music on hold, a file per rate in moh-src/<rate> of the media
-%% folder, which a playlist in moh/<rate> (FreeSWITCH's local_stream://moh)
-%% repeats; rtpengine plays the 16 kHz one on the calls to bob
+%% the music on hold, one 16 kHz file in the media folder: rtpengine
+%% plays it to every caller, in the caller's codec (the IVR's 7, a call
+%% to bob)
 -define(MOH_FILE, "demo-moh.wav").
--define(MOH_LIST, "demo-moh.loc").
--define(MOH_LOOPS, 4500).
--define(MOH_RATES, [8000, 16000, 48000]).
--define(HOLD_MUSIC, <<"/media/moh-src/16000/demo-moh.wav">>).
+-define(MOH_RATE, 16000).
+-define(HOLD_MUSIC, <<"/media/demo-moh.wav">>).
 
 %% Start with the settings of File (demo/sbc/demo.config).
 -spec start(file:filename()) -> ok.
@@ -598,11 +596,11 @@ fs_conf(B2b, CallId) ->
             chappe_sip_b2b:hangup(B2b, #{})
     end.
 
-%% 7: hold the caller for 10 s with FreeSWITCH's music
-%% (local_stream://moh, its hold_music): the stream at the caller's rate,
-%% so an HD phone hears it in wideband. A hangup meanwhile ends it.
+%% 7: hold the caller for 10 s with the demo's music: rtpengine plays
+%% it in the caller's codec, so an HD phone hears it in wideband, and
+%% FreeSWITCH is told nothing. A hangup meanwhile ends it.
 hold(Ep, CallId) ->
-    case chappe_mrf:hold(Ep, #{}) of
+    case chappe_mrf:hold(Ep, #{music => ?HOLD_MUSIC}) of
         ok ->
             log("call ~s: on hold for 10 s", [CallId]),
             receive
@@ -818,36 +816,15 @@ write_wav(Path, Samples, Rate) ->
             2:16/little, 16:16/little, "data", Size:32/little, Data/binary>>
     ).
 
-%% The music on hold, one file per rate in moh-src/<rate> of the media
-%% folder, written once: FreeSWITCH's local_stream://moh plays the one at
-%% the caller's rate (8000 for G.711, 16000 for G.722, 48000 for Opus),
-%% none of them resampled, and rtpengine the 16 kHz one (?HOLD_MUSIC).
-%% FreeSWITCH plays the files of moh/<rate> in turn and waits 1 s each
-%% time it starts that folder over, so the folder holds a playlist that
-%% repeats the 8 s file for 10 hours: the stream runs from the module's
-%% load, and the pause comes once per 10 hours, not every 9 s.
+%% The music on hold, one 16 kHz file in the media folder, written once:
+%% rtpengine (--audio-player=play-media) encodes it to each caller's
+%% codec, G.722 and Opus in wideband, G.711 at 8 kHz.
 music(Dir) ->
-    lists:foreach(
-        fun(Rate) ->
-            R = integer_to_list(Rate),
-            Src = filename:join([Dir, "moh-src", R]),
-            ok = filelib:ensure_path(Src),
-            Path = filename:join(Src, ?MOH_FILE),
-            _ =
-                filelib:is_regular(Path) orelse
-                    write_wav(Path, arpeggio(Rate), Rate),
-            ok = file:change_mode(Path, 8#644),
-            D = filename:join([Dir, "moh", R]),
-            ok = filelib:ensure_path(D),
-            List = filename:join(D, ?MOH_LIST),
-            Line = ["/media/moh-src/", R, "/", ?MOH_FILE, "\n"],
-            _ =
-                filelib:is_regular(List) orelse
-                    file:write_file(List, lists:duplicate(?MOH_LOOPS, Line)),
-            file:change_mode(List, 8#644)
-        end,
-        ?MOH_RATES
-    ).
+    Path = filename:join(Dir, ?MOH_FILE),
+    _ =
+        filelib:is_regular(Path) orelse
+            write_wav(Path, arpeggio(?MOH_RATE), ?MOH_RATE),
+    file:change_mode(Path, 8#644).
 
 %% 8 s of an arpeggio (C, A minor, F, G), a plucked note each 250 ms with
 %% its harmonics up to 7 kHz or what Rate carries: an HD phone hears the

@@ -74,10 +74,9 @@ capability exists before you reach for it.
   and text, say, speak, and tone and fax detection, as call commands.
 - A call carries an opaque `ref` (the caller's call reference) and returns
   it in its events.
-- Barge-in (`playback/3` with `terminators`, `break/1,2`), music on hold
-  on the channel (`hold/2`, `unhold/1`), and voicemail options on
-  `record/3` (`beep`, `terminators`, `rate`), each given to that one
-  application, never set on the channel.
+- Barge-in (`playback/3` with `terminators`, `break/1,2`) and voicemail
+  options on `record/3` (`beep`, `terminators`, `rate`), each given to
+  that one application, never set on the channel.
   [Call control guide](guides/call-control.md#let-a-key-stop-a-playback)
 - Requirement catalogue in `docs/compliance/requirements.tsv`.
 

@@ -59,8 +59,9 @@ With `media => anchor` both go through rtpengine, the offer first.
 
 ## React to hold
 
-Pass `notify` to get an event each time an offer puts the call on hold (no
-stream left receiving, RFC 3264 8.4) or takes it off:
+Pass `notify` to get an event each time a party puts the call on hold (no
+stream left receiving, RFC 3264 8.4) or takes it off, once the other party
+accepted it:
 
 ```erlang
 {ok, #{b2b := {_, Ref} = B2b} = Legs} =
@@ -75,9 +76,10 @@ end.
 ```
 
 The events are `{hold, a | b}` and `{unhold, a | b}`; `a` is the caller.
-An event comes with the offer; when the offer is refused (by the other
-leg, rtpengine or your hook), the call keeps its hold as it was and you
-get the event back: `{unhold, a}` after a refused `{hold, a}`.
+An event comes with the answer that accepts the offer (the 2xx to the
+re-INVITE), not with the offer. When the offer or its answer is refused
+(by the other leg, rtpengine or your hook), the call keeps its hold as it
+was and you get no event.
 For music on hold with no code of your own, use `hold_music` (next
 section).
 
@@ -112,8 +114,9 @@ chappe_sip:create_b2bua(Req, Res, Callee, #{
 - A hold or a resume that fails changes nothing: the other party refuses
   it (491 on crossing re-INVITEs, 488), rtpengine or your `rewrite_sdp`
   refuses it or its answer, or a `set_media/2` it came with fails. The
-  call keeps its hold and its music, and `notify` gets the hold event
-  back (`{unhold, Leg}` after a refused hold).
+  call keeps its hold and its music, and `notify` hears no hold event.
+- On resume, `notify` gets `{music, Leg, off}` as the music stops, then
+  `{unhold, Leg}` once the other party answered the resume.
 - The music stops when the call ends, and while a party changes
   (`replace_b/3`, `replace_leg/4`, a transfer). Once the call has its new
   party, the music follows the hold as it is then. A blind transferee

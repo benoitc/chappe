@@ -58,7 +58,10 @@ says how apps are released.
   cannot play the file; the hold goes through either way. Without the
   option, holds work as before.
 - Your app can start and stop music to either party of a bridged call
-  itself, for a queue or a park.
+  itself, for a queue or a park. It can also play music to whoever faces
+  a call leg it knows, in the call that carries that leg now, even after
+  a transfer moved it, and it learns at once when rtpengine refuses the
+  file.
 
 ### Changed
 
@@ -79,7 +82,10 @@ says how apps are released.
   it had gone through: the other party refused it (two re-INVITEs that
   crossed, a 488), your SDP hook or rtpengine refused it or its answer,
   or a switch to direct media it came with failed. The call now keeps its
-  hold as it was, and your app is told the hold went back.
+  hold as it was.
+- Your app was told of a hold or a resume as soon as a party asked for
+  it, before the other party had accepted it. It is now told once the
+  other party accepted it, and nothing at all when it is refused.
 - When a bridged call moved to a new party (a replaced leg, a transfer),
   the party that stayed could be reported as holding the call, only
   because it had answered the other party's hold with "inactive". A

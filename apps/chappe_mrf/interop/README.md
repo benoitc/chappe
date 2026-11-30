@@ -239,11 +239,12 @@ stream's audio maps to the clock across a move.
 
 `apps/chappe_mrf/test/chappe_mrf_services_hd_live_SUITE.erl` (run by
 `e2e.sh` last) proves the everyday FreeSWITCH services in HD with lab
-pjsua phones on G.722, Opus and PCMU: barge-in, echo, music on hold on a
-B2B call (rtpengine) and on FreeSWITCH, and a voicemail played back at
-once. Each phone plays the band probe and its marker, as in the
-recording suite; the music carries the probe and a marker of its own
-(1500 Hz), so a recording shows whose audio it holds.
+pjsua phones on G.722, Opus and PCMU: barge-in, echo, music on hold from
+rtpengine on a B2B call and on an endpoint, and a voicemail played back
+at once. Each phone plays the band probe and its marker, as in the
+recording suite; the music, one 16 kHz file of 4 s in `/media`, carries
+the probe and a marker of its own (1500 Hz), so a recording shows whose
+audio it holds.
 
 A span that should carry audio passes `band_shape` with 6 dB of tolerance
 at 16 kHz (1000 and 2500 Hz above -40 dBFS at 8 kHz), keeps the probe's
@@ -261,26 +262,16 @@ before its cause fails.
 | `barge_in_g722`, `_opus`, `_pcmu` | a 20 s prompt with `terminators => <<"#">>`: 5 reaches the node and the prompt goes on for 1 s at least, heard with no dropout until #; # stops it after the phone sent it and within 300 ms of its RFC 4733 end packet (180 ms after its first, which pjsua logs: its digits last 200 ms), and `play/3` returns `{ok, {stopped, <<"#">>}}`. Each call was answered one telephone-event, `/48000` for Opus, so the Opus phone sent its digits on the 48 kHz clock |
 | `stop_play_from_app` | the app stops a prompt with `stop_play/1` after 4 s: FreeSWITCH's PLAYBACK_STOP says `break`, and it and `play/3`'s `ok` come after the app asked and within 300 ms of `stop_play/1` returning; the caller heard the prompt as long as FreeSWITCH played it (PLAYBACK_START to PLAYBACK_STOP), within 300 ms |
 | `echo_g722`, `_opus`, `_pcmu` | FreeSWITCH's `echo` on the IVR endpoint sends the phone its own probe and marker back: band, level, no dropout from 2 s to 10 s |
-| `b2b_moh_g722`, `_opus`, `_pcmu` | an anchored call with `hold_music` (a 16 kHz file): while A holds, B hears the music once, 4 s at least, with its band (narrowband for PCMU), level and no dropout, and none of A's marker; A again within 500 ms of the music's end, and no music after; the owner gets the hold, `{music, b, on}`, the resume and `{music, b, off}`. The music is where its marker (1500 Hz, in no probe or phone) is heard and A's is not: A's audio garbled by Opus on a loaded host puts energy in every bin, but still carries A's marker |
+| `b2b_moh_g722`, `_opus`, `_pcmu` | an anchored call with `hold_music` (a 16 kHz file): while A holds, B hears the music once, 4 s at least, with its band (narrowband for PCMU), level and no dropout, and none of A's marker; A again within 500 ms of the music's end, and no music after; the owner gets the hold once B answered it, `{music, b, on}`, `{music, b, off}` as rtpengine takes the resume, and the resume once B answered it. The music is where its marker (1500 Hz, in no probe or phone) is heard and A's is not: A's audio garbled by Opus on a loaded host puts energy in every bin, but still carries A's marker |
 | `b2b_moh_inactive` | A holds with `a=inactive` (pjsua does when it only receives: B's answer reaches it sendonly through `rewrite_sdp`): B gets the hold as `a=sendonly`, answers `a=recvonly` and hears the music, then A |
 | `b2b_moh_off` | the same G.722 call without `hold_music` is as before: the hold and the resume, no music event and no music, both phones wideband before the hold and after the resume, on G.722 |
-| `moh_g722`, `_opus`, `_pcmu` | `hold/2` with the node's `hold_music` (`local_stream://moh`) for 7 s: the caller hears the stream at its channel's rate, by the marker of that stream (16 kHz 1500 Hz, 48 kHz 400 Hz, 8 kHz 1100 Hz) and none of the others, with its band, level and no dropout across the seams of the playlist, then after `unhold/1` the endpoint's next prompt within 500 ms of the music's end, and no music |
+| `moh_g722`, `_opus`, `_pcmu` | `hold/2` on the IVR's endpoint with the 16 kHz music for 7 s: rtpengine plays it to the caller, who hears it with its band (narrowband for PCMU), level and no dropout across the seams of its loop, then after `unhold/1` the endpoint's next prompt within 500 ms of the music's end, and no music. The ESL commands of the case, traced, hold no hold and no displace: FreeSWITCH is told nothing |
 | `voicemail_g722`, `_opus`, `_pcmu` | `record/3` with `beep`, `terminators => <<"#">>` and, for Opus, `rate => 16000`: the caller hears the beep (1000 Hz alone, 300 to 800 ms), the recording ends after # and within 1 s of it, the file is 16000 Hz (8000 for PCMU) with the caller's band, level and no dropout; played back at once the caller hears it the same way, and the file is adopted into the store |
 
 - Each case ends with no rtpengine call and no FreeSWITCH channel. A
   case that fails hangs up its calls, stops its handlers, kills the
   FreeSWITCH channels and deletes the rtpengine calls left in
   `end_per_testcase`, so the next one starts on an empty lab.
-- The music on hold of FreeSWITCH is a 3 s file per rate in
-  `/media/moh-src/<rate>`, and the lab's `moh` folders `/media/moh/8000`,
-  `16000` and `48000` each hold a playlist (`svc-moh.loc`) that repeats it
-  for 10 hours, so each hold crosses two seams of the playlist.
-  mod_local_stream waits 1 s each time it starts its folder over, a
-  silence the caller hears: the stream runs from the module's load, so
-  the pause comes once per 10 hours, where a single file alone in the
-  folder would bring it every few seconds.
-- `e2e.sh` makes the `moh` folders before FreeSWITCH starts, as
-  mod_local_stream drops a stream whose folder is missing.
 - The IVR's handler owns the endpoint and passes its events to the case:
   an endpoint whose owner lives keeps its channel 30 s after the hangup.
 

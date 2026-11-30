@@ -21,8 +21,8 @@
 # rtpengine inside this compose network: rtpengine has a `host' interface (advertised as
 # DEMO_IP, for the softphones) and a `docker' one (its own address, for
 # FreeSWITCH), and the demo picks the pair per call.
-# --audio-player=play-media encodes the music on hold of a call to bob
-# (hold_music) into the caller's own codec, G.722 and Opus in wideband.
+# --audio-player=play-media encodes the music on hold (the IVR's 7, a
+# call to bob) into the caller's own codec, G.722 and Opus in wideband.
 name: chappe-demo
 
 x-freeswitch: &freeswitch
