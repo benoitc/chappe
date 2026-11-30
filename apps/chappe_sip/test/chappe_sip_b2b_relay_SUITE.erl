@@ -74,6 +74,9 @@
     replace_leg_a_keeps_b_codec/1,
     transfer_keeps_a_codec/1,
     reinvite_toward_mixer_keeps_codec/1,
+    prefer_wideband_first_offer/1,
+    prefer_wideband_off_keeps_order/1,
+    prefer_wideband_toward_room/1,
     reinvite_plain_untouched/1,
     replace_b_rewrites_before_the_cut/1,
     reinvite_toward_mixer_rewrites_before_the_cut/1,
@@ -164,6 +167,9 @@ all() ->
         replace_leg_a_keeps_b_codec,
         transfer_keeps_a_codec,
         reinvite_toward_mixer_keeps_codec,
+        prefer_wideband_first_offer,
+        prefer_wideband_off_keeps_order,
+        prefer_wideband_toward_room,
         reinvite_plain_untouched,
         replace_b_rewrites_before_the_cut,
         reinvite_toward_mixer_rewrites_before_the_cut,
@@ -2139,6 +2145,44 @@ reinvite_toward_mixer_keeps_codec(_Config) ->
         maps:get(<<"codec">>, Offer)
     ).
 
+%% prefer_wideband => true: the caller lists PCMU before G.722, and its
+%% first offer goes to rtpengine with G.722 first, so the callee is
+%% offered G.722 first; the key itself never reaches rtpengine. A later
+%% re-offer goes as A wrote it.
+%% req: B2B-06
+prefer_wideband_first_offer(_Config) ->
+    {_B2b, A, First} = first_offer_call(
+        #{prefer_wideband => true}, narrow_first()
+    ),
+    #{<<"sdp">> := Sdp} = First,
+    ?assert(has(Sdp, <<"m=audio 40000 RTP/AVP 9 0 101\r\n">>), Sdp),
+    ?assertNot(maps:is_key(<<"prefer-wideband">>, First)),
+    A ! {reinvite, codec_sdp(<<"caller">>, <<"1">>, narrow_first())},
+    _ = got(a_200),
+    [#{<<"sdp">> := Re} = Offer] = offers(),
+    ?assert(has(Re, <<"m=audio 40000 RTP/AVP 0 9 101\r\n">>), Re),
+    ?assertNot(maps:is_key(<<"prefer-wideband">>, Offer)).
+
+%% Without the option the first offer keeps the caller's order.
+%% req: B2B-06
+prefer_wideband_off_keeps_order(_Config) ->
+    {_B2b, _A, #{<<"sdp">> := Sdp}} = first_offer_call(#{}, narrow_first()),
+    ?assert(has(Sdp, <<"m=audio 40000 RTP/AVP 0 9 101\r\n">>), Sdp).
+
+%% A 16 kHz room's flags (chappe_sip_media:mixer_params(16000, mixer))
+%% ask for it toward the room's leg: the caller's first offer goes with
+%% G.722 first and the room's codec flags, without the key.
+%% req: B2B-06
+prefer_wideband_toward_room(_Config) ->
+    Room = chappe_sip_media:mixer_params(16000, mixer),
+    {_B2b, _A, First} = first_offer_call(
+        #{anchor_params => #{b => Room}}, narrow_first()
+    ),
+    #{<<"sdp">> := Sdp} = First,
+    ?assert(has(Sdp, <<"m=audio 40000 RTP/AVP 9 0 101\r\n">>), Sdp),
+    ?assertMatch(#{<<"mask">> := [<<"all">>]}, maps:get(<<"codec">>, First)),
+    ?assertNot(maps:is_key(<<"prefer-wideband">>, First)).
+
 %% Without a mask the phones renegotiate themselves: A's hold and resume
 %% re-INVITEs go to rtpengine whole and with no codec flags, before a
 %% move and after one (the move's transcode was for its own offer only).
@@ -2294,6 +2338,10 @@ g722() ->
 pcmu() ->
     [{<<"0">>, <<"PCMU/8000">>}].
 
+%% what a phone that lists PCMU before G.722 offers
+narrow_first() ->
+    pcmu() ++ g722().
+
 %% what an HD phone offers: Opus and PCMU before G.722
 hd_codecs() ->
     [{<<"96">>, <<"opus/48000/2">>} | pcmu()] ++ g722().
@@ -2336,12 +2384,18 @@ codec_call() ->
     codec_call(#{}).
 
 codec_call(Opts) ->
+    {B2b, A, _First} = first_offer_call(Opts, hd_codecs()),
+    {B2b, A}.
+
+%% codec_call/1 with a caller that offers Codecs: {B2b, A, the first
+%% offer rtpengine got}.
+first_offer_call(Opts, Codecs) ->
     rtpe(),
     {EP, CP} = setup(Opts#{media => anchor}),
     callee(CP, #{sdp => codec_sdp(<<"callee">>, g722())}, fun(Sock, _D) ->
         serve_codecs(Sock, <<"callee">>, g722())
     end),
-    Hd = codec_sdp(<<"caller">>, hd_codecs()),
+    Hd = codec_sdp(<<"caller">>, Codecs),
     caller(EP, #{body => Hd}, fun(Sock, D) ->
         tell({a_ready, self()}),
         party(Sock, #{
@@ -2356,8 +2410,8 @@ codec_call(Opts) ->
     end),
     #{b2b := B2b} = got(legs),
     A = got(a_ready),
-    _ = drain(),
-    {B2b, A}.
+    [First | _] = offers(),
+    {B2b, A, First}.
 
 %% a party that answers each re-INVITE with Codecs (a new o= version
 %% each time), each NOTIFY, and a BYE, with 200

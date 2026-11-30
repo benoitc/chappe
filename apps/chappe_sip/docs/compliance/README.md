@@ -19,7 +19,8 @@ claim each row into [compliance.md](../compliance.md). How rows, tiers,
   `chappe_sip` as its source and `-` as its line: a moved call keeps its
   codec (B2B-01), a re-INVITE toward a converted leg keeps it too (B2B-02),
   music on hold plays to the held party (B2B-03), an inactive hold reaches
-  it as sendonly (B2B-04), and `music/3` plays on demand (B2B-05).
+  it as sendonly (B2B-04), `music/3` plays on demand (B2B-05), and
+  `prefer_wideband` answers a PCMU-first party in wideband (B2B-06).
 - A promise of SIPREC in HD that no RFC states has a `SIPREC-<n>` row the
   same way: the client offers L16 for a wideband party (SIPREC-01), the
   server takes it (SIPREC-02), a 16 kHz room is recorded (SIPREC-03).

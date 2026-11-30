@@ -60,11 +60,12 @@ start(#{call_id := CallId}, Opts) ->
 %% party's dialog tag (identity, overridable via Opts). branch => true
 %% sends one more offer of the same party while the first still waits
 %% for its answer: another fork branch, told apart by the via_branch in
-%% its params.
+%% its params. prefer_wideband => true in its params sends the offer with
+%% its wideband codecs first (chappe_sip_sdp:prefer_wideband/1).
 -spec offer(pid(), identity(), iodata(), map()) ->
     {ok, binary()} | {error, term()}.
 offer(Pid, Id, Sdp, Opts) ->
-    Params = tag_param(from_tag, Id, Opts, #{sdp => Sdp}),
+    Params = tag_param(from_tag, Id, Opts, #{sdp => wideband(Sdp, Opts)}),
     case maps:get(branch, Opts, false) of
         true -> reply_sdp(chappe_rtpengine_session:cmd(Pid, offer, Params));
         false -> reply_sdp(chappe_rtpengine_session:offer(Pid, Params))
@@ -242,10 +243,18 @@ pin_node(CallId) ->
 
 %% internal
 
+%% prefer_wideband is chappe's (offer/4), never sent to rtpengine
 tag_param(Key, Id, Opts, Params) ->
     Tag = maps:get(Key, Opts, maps:get(Key, Id, undefined)),
     Merged = maybe_put(Key, Tag, Params),
-    maps:merge(Merged, maps:get(params, Opts, #{})).
+    maps:merge(
+        Merged, maps:remove(prefer_wideband, maps:get(params, Opts, #{}))
+    ).
+
+wideband(Sdp, #{params := #{prefer_wideband := true}}) ->
+    chappe_sip_sdp:prefer_wideband(iolist_to_binary(Sdp));
+wideband(Sdp, _Opts) ->
+    Sdp.
 
 maybe_put(_Key, undefined, Map) -> Map;
 maybe_put(Key, Value, Map) -> Map#{Key => Value}.

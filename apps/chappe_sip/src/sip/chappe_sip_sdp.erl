@@ -10,8 +10,9 @@
 %% endpoint (DTLS-SRTP with ICE, RFC 8829). rtpengine rewrites SDP; the
 %% stack only changes its own offer's direction for a hold (hold/2) and
 %% cuts a party's offer to what it was answered with, for a re-offer that
-%% party never sees (answered/2), and names the codecs an SDP offers in
-%% rtpengine's form (codecs/2).
+%% party never sees (answered/2), names the codecs an SDP offers in
+%% rtpengine's form (codecs/2) and puts an offer's wideband codecs first
+%% (prefer_wideband/1).
 -module(chappe_sip_sdp).
 
 -export([parse/1, address/1, words/1, rtcp_address/2]).
@@ -20,7 +21,7 @@
 -export([hold/2, next_version/1]).
 -export([set_direction/2, set_directions/3, inactive_audio/1]).
 -export([answered/2, codecs/2]).
--export([formats/1, split_codec/1]).
+-export([formats/1, split_codec/1, prefer_wideband/1]).
 
 -export_type([media/0]).
 
@@ -424,15 +425,24 @@ eol(Sdp) ->
 %% when Answer has no media.
 -spec answered(binary(), binary()) -> binary().
 answered(Offer, Answer) ->
-    {Session, Offered} = sections(Offer),
     {_, Answered} = sections(Answer),
-    case cut_media(Offered, Answered) of
-        Offered ->
-            Offer;
+    with_media(fun(Offered) -> cut_media(Offered, Answered) end, Offer).
+
+%% Sdp with its media sections (sections/1) as F returns them: Sdp as it
+%% is when F changes none, else rebuilt with Sdp's own line ends.
+with_media(F, Sdp) ->
+    {Session, Media} = sections(Sdp),
+    case F(Media) of
         Media ->
-            Eol = eol(Offer),
-            iolist_to_binary([[L, Eol] || L <- Session ++ lists:append(Media)])
+            Sdp;
+        New ->
+            Eol = eol(Sdp),
+            iolist_to_binary([[L, Eol] || L <- Session ++ lists:append(New)])
     end.
+
+%% an m= line of Kind (m=audio), Port, Proto and Fmts
+mline(Kind, Port, Proto, Fmts) ->
+    iolist_to_binary(lists:join(<<" ">>, [Kind, Port, Proto | Fmts])).
 
 cut_media([O | Os], [A | As]) -> [cut_section(O, A) | cut_media(Os, As)];
 cut_media(Os, []) -> Os;
@@ -450,10 +460,10 @@ cut_section([MO | Lines] = O, [MA | ALines]) ->
             case rtp(Proto) andalso Media andalso Keep =/= Fmts of
                 true ->
                     Gone = Fmts -- Keep,
-                    M = iolist_to_binary(
-                        lists:join(<<" ">>, [Kind, Port, Proto | Keep])
-                    ),
-                    [M | [L || L <- Lines, not lists:member(fmt_of(L), Gone)]];
+                    [
+                        mline(Kind, Port, Proto, Keep)
+                        | [L || L <- Lines, not lists:member(fmt_of(L), Gone)]
+                    ];
                 false ->
                     O
             end;
@@ -576,6 +586,40 @@ split_codec(Codec) ->
             {Name, chappe_sip_lib:to_int(Rate, 0),
                 max(1, chappe_sip_lib:to_int(Channels, 1))}
     end.
+
+%% Sdp with the wideband formats of each live (port not 0) RTP audio
+%% section first: Opus, G.722 and L16 at 16 kHz or more (formats/1), in
+%% the order Sdp lists them, then the others as listed, telephone-event
+%% and comfort noise among them. rtpengine answers an offer with the
+%% first codec it can use or convert to, so a phone that lists PCMU
+%% before G.722 is answered PCMU; this offer has it answered G.722.
+%% Sdp comes back as it is when no section changes (no wideband codec,
+%% or wideband codecs first already).
+-spec prefer_wideband(binary()) -> binary().
+prefer_wideband(Sdp) ->
+    with_media(fun(Media) -> [wideband_first(S) || S <- Media] end, Sdp).
+
+wideband_first([M | Lines] = Section) ->
+    case words(M) of
+        [<<"m=audio">> = Kind, Port, Proto | Fmts] when Port =/= <<"0">> ->
+            Wide = [F || {F, Codec} <- formats(Section), wideband(Codec)],
+            case rtp(Proto) andalso Wide ++ (Fmts -- Wide) of
+                false ->
+                    Section;
+                Fmts ->
+                    Section;
+                Order ->
+                    [mline(Kind, Port, Proto, Order) | Lines]
+            end;
+        _ ->
+            Section
+    end.
+
+%% a codec (split_codec/1) that carries more than the telephone band
+wideband({<<"opus">>, _Rate, _Channels}) -> true;
+wideband({<<"g722">>, _Rate, _Channels}) -> true;
+wideband({<<"l16">>, Rate, _Channels}) -> Rate >= 16000;
+wideband(_Codec) -> false.
 
 %% {codec, name} of each format of a section that names one
 section_codecs(Fmts, Lines) ->

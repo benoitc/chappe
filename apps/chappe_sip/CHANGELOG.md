@@ -8,6 +8,10 @@ says how apps are released.
 
 ### Breaking
 
+- A call into a 16 kHz room now answers a caller that lists PCMU first
+  but also offers G.722 or Opus in wideband; before, it got PCMU. The
+  room's flags carry the new wideband option, so remove it from them to
+  keep the caller's order.
 - Moving a call to a party that takes none of the caller's current codecs
   now needs an rtpengine that can transcode (the stock packages can).
   Without it the move is refused and the call stays with the old party.
@@ -20,6 +24,10 @@ says how apps are released.
 
 ### New
 
+- An anchored B2BUA call can now prefer wideband codecs: with the new
+  `prefer_wideband` option, a phone that lists PCMU before G.722 or Opus
+  is answered with the wideband codec. Only the first offer changes, the
+  caller's own SDP is untouched, and the option is off by default.
 - A conference focus now handles a REFER that asks it to refer a
   participant into the conference (a Refer-To with method=REFER, RFC 4579
   5.7); before, such a REFER was refused with 403, although the guide

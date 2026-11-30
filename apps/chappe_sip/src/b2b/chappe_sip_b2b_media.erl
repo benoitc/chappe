@@ -27,6 +27,15 @@
 %% rtpengine converts it (a re-offer toward a leg whose flags mask every
 %% codec): see keep() and offer/4.
 %%
+%% A session's first offer may go to rtpengine with its wideband codecs
+%% first (chappe_sip_sdp:prefer_wideband/1), when the call's
+%% prefer_wideband option or the flags toward the other leg (a 16 kHz
+%% room's, chappe_sip_media:mixer_params/2) ask for it: rtpengine answers
+%% with the first codec it can use, so a phone that lists PCMU before
+%% G.722 is answered G.722. The party never sees its own offer changed.
+%% Moves and re-offers keep the codec their party uses (keep()) and are
+%% never reordered.
+%%
 %% Music on hold (the hold_music option) rides on the offers and answers
 %% here: see chappe_sip_b2b_music. A leg whose party is a conference
 %% (replace_b/3's conference option) gets no music.
@@ -91,7 +100,10 @@
     %% the offer on its way whose inactive audio went to the other party
     %% as sendonly: its leg and those m-lines (from 1), which every answer
     %% to it keeps inactive
-    inactive := {leg(), [pos_integer()]} | undefined
+    inactive := {leg(), [pos_integer()]} | undefined,
+    %% the session's first offer goes with its wideband codecs first
+    %% (create_b2bua/4's prefer_wideband)
+    prefer_wideband := boolean()
 }.
 %% The media side of a fork branch: whether B is a WebRTC endpoint, the
 %% anchor params of the call with the branch's over them, and the
@@ -104,8 +116,9 @@
 
 %% Init: #{mode, call_id, a_tag, b_webrtc, a_webrtc, a_focus, ref,
 %% call_ref, related} plus the app's Opts (rewrite_sdp, anchor_params,
-%% notify, hold_music, conference). A is a conference when its INVITE's
-%% Contact says isfocus (a_focus), B when Opts' conference says so.
+%% notify, hold_music, conference, prefer_wideband). A is a conference
+%% when its INVITE's Contact says isfocus (a_focus), B when Opts'
+%% conference says so.
 -spec new(map(), map()) -> state().
 new(Init, Opts) ->
     #{
@@ -137,7 +150,8 @@ new(Init, Opts) ->
         refused => #{},
         moving => false,
         undo => undefined,
-        inactive => undefined
+        inactive => undefined,
+        prefer_wideband => maps:get(prefer_wideband, Opts, false)
     }.
 
 %% The calling process serves the call of M as its B2BUA, under the
@@ -348,7 +362,7 @@ fork_offer(Sdp, Ps, M) ->
     | {reject, 300..699, offered}.
 fork_offer(Sdp, [P0 | _] = Ps, M0, Keep) ->
     Keys = [toward(b, branch(P, M0)) || P <- Ps],
-    case distinct(Keys) of
+    case lists:uniq(Keys) of
         [_, _ | _] = Distinct when map_get(mode, M0) =:= anchor, Sdp =/= <<>> ->
             M = (seen(a, Sdp, chappe_sip_b2b_hold:offered(a, Sdp, Keep, M0)))#{
                 inactive := undefined
@@ -358,12 +372,14 @@ fork_offer(Sdp, [P0 | _] = Ps, M0, Keep) ->
                     Rej;
                 Out ->
                     {Cut, Extra} = keep(Keep, Out, #{}),
-                    With = fun(K) -> maps:merge(K, extra(K, Extra)) end,
+                    With = fun(K) ->
+                        wideband(maps:merge(K, extra(K, Extra)), Keep, M0)
+                    end,
                     profile_offers(
                         Cut,
                         Ps,
                         lists:map(With, Keys),
-                        lists:map(With, Distinct),
+                        lists:uniq(lists:map(With, Distinct)),
                         M
                     )
             end;
@@ -461,20 +477,6 @@ profile_offers(Sdp, Ps, Keys, Distinct, #{session := S} = M0) ->
             {reject, 500, offered}
     end.
 
-distinct(Keys) ->
-    lists:reverse(
-        lists:foldl(
-            fun(K, Acc) ->
-                case lists:member(K, Acc) of
-                    true -> Acc;
-                    false -> [K | Acc]
-                end
-            end,
-            [],
-            Keys
-        )
-    ).
-
 run_hook(Leg, Kind, Sdp, #{rewrite := Rw}) ->
     case Rw(Leg, Kind, Sdp) of
         {reject, Code} when is_integer(Code), Code >= 300, Code =< 699 ->
@@ -496,7 +498,8 @@ anchor_offer(X, Sdp0, #{session := S} = M0, Keep) ->
             #{origin := undefined} -> M0#{origin := X};
             _ -> M0
         end,
-    #{params := P} = Opts = offer_opts(X, M),
+    #{params := P0} = Opts = offer_opts(X, M),
+    P = wideband(P0, Keep, M0),
     {Sdp, Extra} = keep(Keep, Sdp0, P),
     case
         chappe_sip_media:offer(S, Sdp, Opts#{params := maps:merge(P, Extra)})
@@ -560,6 +563,18 @@ answer_opts(Y, #{tags := Tags, via := Via} = M) ->
 
 other(a) -> b;
 other(b) -> a.
+
+%% The flags of an offer made toward Flags, as Keep keeps its party's
+%% codec (offer/4): prefer_wideband (chappe_sip_media:offer/3 puts the
+%% offer's wideband codecs first) on the session's first offer, when the
+%% call's option or the flags toward the other leg ask for it; never on
+%% a later one, a move or a re-offer, whose party keeps its codec.
+wideband(Flags, none, #{origin := undefined, prefer_wideband := true}) ->
+    Flags#{prefer_wideband => true};
+wideband(#{prefer_wideband := true} = Flags, none, #{origin := undefined}) ->
+    Flags;
+wideband(Flags, _Keep, _M) ->
+    maps:remove(prefer_wideband, Flags).
 
 %% The SDP rtpengine gets for the offer Sdp (the hook's output) made
 %% toward Flags, and the params added to Flags for it (offer/4)
