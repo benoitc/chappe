@@ -80,8 +80,16 @@ ok = chappe_mrf:unwhisper(Conf, Sup).
 - Native sets `nohear` in chappe_mix; fs sends mod_conference's
   `relate <member> <supervisor> nohear`, and `clear` to undo it.
 - A member hears the supervisor for the moment of its join, until it is
-  in. A whisper stays in its room: a member moved to another room is a
-  plain member there.
+  in.
+- A supervisor moved to another room (`transfer/3`, a cluster rehome or
+  handoff) takes its whisper along. There it is heard by its target
+  only, when the target is in that room already; otherwise by nobody,
+  as if its target had left, and that room's receivers get
+  `{whisper_ended, Sup, Target}`, `Target` being the id the target had in
+  the room the supervisor left.
+- On fs, `unwhisper/2` is fine for a member you let hear the supervisor
+  yourself (`relate/4` with `hear`): mod_conference refuses to clear a
+  relation it no longer has.
 
 ## Native rooms
 

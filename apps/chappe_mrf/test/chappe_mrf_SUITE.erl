@@ -96,6 +96,8 @@
     native_whisper/1,
     whisper_target_leaves/1,
     fs_whisper/1,
+    fs_whisper_moved/1,
+    whisper_rehomed/1,
     conference_backend_setting/1,
     rooms_by_backend/1,
     fs_conference_pin/1,
@@ -247,6 +249,8 @@ all() ->
         native_whisper,
         whisper_target_leaves,
         fs_whisper,
+        fs_whisper_moved,
+        whisper_rehomed,
         conference_backend_setting,
         rooms_by_backend,
         fs_conference_pin,
@@ -3709,6 +3713,11 @@ fs_whisper(Config) ->
     ok = fs_cmds([Relate(M2, Sup, "nohear")]),
     {M4, E4} = Join(),
     ok = fs_cmds([Relate(M4, Sup, "nohear")]),
+    %% the app lets M2 hear the supervisor itself: unwhisper/2's clear of
+    %% that relation, which mod_conference no longer has, is refused there
+    %% and still fine here
+    ok = chappe_mrf_conf:relate(Conf, M2, Sup, hear),
+    ok = fs_cmds([Relate(M2, Sup, "clear")]),
     ok = chappe_mrf:unwhisper(Conf, Sup),
     ok = fs_cmds([Relate(M2, Sup, "clear"), Relate(M4, Sup, "clear")]),
     %% relate/4 too, now that fs has it
@@ -3772,6 +3781,64 @@ rooms_by_backend(_Config) ->
     ok = chappe_mrf_conf:stop(A),
     #{native := N2} = chappe_mrf:rooms(),
     ?assertEqual([<<"rooms-b">>], N2 -- N0).
+
+%% A supervisor moved to another room (transfer/3) takes its whisper
+%% along, there to be heard by its target only. Its target is not in
+%% that room: nobody there hears it (none), a member who joins next
+%% neither, and the receivers hear the whisper ended, as for any end of
+%% a whisper.
+%% req: MRF-37
+fs_whisper_moved(Config) ->
+    {ok, A} = chappe_mrf:conference(<<"fswa">>, #{backend => fs, node => fs1}),
+    {ok, B} = chappe_mrf:conference(<<"fswb">>, #{backend => fs, node => fs1}),
+    Join = fun(Conf) ->
+        {ok, Ep} = chappe_mrf:create_endpoint(#{
+            targets => [{fs1, fs_uri(Config)}]
+        }),
+        {ok, Id} = chappe_mrf_conf:join(Conf, Ep, #{}),
+        {Id, Ep}
+    end,
+    Nohear = fun(L, Sp) ->
+        <<"api conference fswb relate ", L/binary, " ", Sp/binary, " nohear">>
+    end,
+    {Target, E1} = Join(A),
+    {Sup, E2} = Join(A),
+    {Customer, E3} = Join(B),
+    ok = chappe_mrf:whisper(A, Sup, Target),
+    {ok, Sup2} = chappe_mrf_conf:transfer(A, Sup, B),
+    ok = fs_cmds([Nohear(Customer, Sup2)]),
+    conf_event(B, {whisper_ended, Sup2, Target}),
+    {Next, E4} = Join(B),
+    ok = fs_cmds([Nohear(Next, Sup2)]),
+    [ok = chappe_mrf:destroy(E) || E <- [E1, E2, E3, E4]].
+
+%% A cluster move (a rehome, a handoff) moves every member of a room at
+%% once, so a supervisor may reach the new room after its target: it
+%% whispers to its target there, and the customer, moved too, does not
+%% hear it.
+%% req: MRF-37
+whisper_rehomed(Config) ->
+    ivr(Config),
+    {ok, A} = chappe_mrf:conference(<<"whisper-lost">>, #{}),
+    {ok, B} = chappe_mrf:conference(<<"whisper-next">>, #{}),
+    [Target, Customer, Sup] = native_members(Config, A, 3),
+    ok = chappe_mrf:whisper(A, Sup, Target),
+    %% the supervisor's move left this room (marked, handed over), the
+    %% others move meanwhile, then it reaches the new room
+    {ok, {native, Call, Opts}} =
+        chappe_mrf_conf:call(A, {transfer, out, Sup}, 5000),
+    Deadline = erlang:monotonic_time(millisecond) + 30000,
+    ok = chappe_mrf_conf_move:transfer_all(A, [Target, Customer], B, Deadline),
+    {ok, Sup2} = chappe_mrf_conf:join(B, Call, Opts),
+    ok = chappe_mrf_conf:call(A, {transfer, done, Sup}, 5000),
+    %% a member keeps its name, its id here by default
+    #{Target := T2, Customer := C2} =
+        #{
+            N => Id
+         || #{id := Id, name := N} <- chappe_mrf_conf:members(B)
+        },
+    ?assertEqual(#{T2 => [], C2 => [Sup2], Sup2 => []}, nohear(B)),
+    ok = chappe_mrf_conf:stop(B).
 
 %% N callers joined to the native room Conf: their member ids
 native_members(Config, Conf, N) ->

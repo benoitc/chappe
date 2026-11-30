@@ -76,7 +76,7 @@
 -export([module/1, optional/3, callbacks/1, has/3, supported/4]).
 -export([unsupported/1]).
 -export([bstate/1, bstate/2, name/1, members/1, member_by/3]).
--export([member/3, put_member/3, joined/3, public/2, relate/4]).
+-export([member/3, put_member/3, joined/3, public/2, relate/4, handover/3]).
 -export([emit/2, publish/1, talking/3, gone/2, gone/3, drop_member/3]).
 -export([close_if_empty/1, admission/1, refer_progress/3, refer_final/3]).
 
@@ -274,9 +274,14 @@ member(Opts, Id, Base0) ->
     %% none); joining, referred: how it came (a dial-out, a referred
     %% INVITE) for the roster (RFC 4575 5.7.2), private: its caller asked
     %% for privacy (RFC 4579 6), refer: the REFER op that dials it, which
-    %% keeps it out of sight until it answered
+    %% keeps it out of sight until it answered; whisper: the whisper a
+    %% supervisor moved here takes along, until it is in
+    %% (chappe_mrf_conf_whisper)
     Base = maps:merge(
-        maps:with([uri, b2b, joining, referred, private, refer], Opts), Base0
+        maps:with(
+            [uri, b2b, joining, referred, private, refer, whisper], Opts
+        ),
+        Base0
     ),
     Base#{
         name => chappe_mrf_lib:to_bin(maps:get(name, Opts, Id)),
@@ -295,9 +300,11 @@ joined(Id, #{refer := _} = Mb, S) ->
     %% a party a REFER dials: out of sight until it answered
     chappe_mrf_conf_refer_dial:hidden(Id, Mb, S);
 joined(Id, Mb, S) ->
-    %% it does not hear a supervisor's whisper, from its first event on
-    S1 = chappe_mrf_conf_whisper:joined(Id, put_member(Id, Mb, S)),
-    publish(emit({joined, Id, public(Id, Mb)}, S1)).
+    %% it does not hear a supervisor's whisper, from its first event on;
+    %% a supervisor moved here whispers again
+    {S1, Ended} = chappe_mrf_conf_whisper:joined(Id, put_member(Id, Mb, S)),
+    S2 = publish(emit({joined, Id, public(Id, Mb)}, S1)),
+    lists:foldl(fun emit/2, S2, Ended).
 
 -spec public(member(), member_info()) -> map().
 public(Id, Mb) ->
@@ -362,6 +369,23 @@ relate(L, Sp, Rel, #state{members = M, mod = Mod} = S) ->
         #{} ->
             {error, not_member}
     end.
+
+%% What member Id (Mb) leaving for another room takes (transfer/3's
+%% step in the room): the backend's handover/1, and the join options it
+%% takes along besides its own (its whisper,
+%% chappe_mrf_conf_whisper:carried/2).
+-spec handover(member(), member_info(), room()) ->
+    {ok, tuple(), boolean(), map()} | {error, term()}.
+handover(Id, Mb, #state{mod = Mod} = S) ->
+    case has(handover, 1, S) of
+        true -> along(Mod:handover(Mb), Id, S);
+        false -> unsupported(S)
+    end.
+
+along({ok, H, Watch}, Id, S) ->
+    {ok, H, Watch, chappe_mrf_conf_whisper:carried(Id, S)};
+along({error, _} = Err, _Id, _S) ->
+    Err.
 
 %% Drop member Id for Reason (leave/2, kick/2, a REFER's method=BYE).
 -spec drop_member(member(), atom(), room()) -> {reply, ok, room()}.

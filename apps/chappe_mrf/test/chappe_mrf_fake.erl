@@ -514,7 +514,37 @@ esl_cmd(Block, #{tcp := Tcp} = C) ->
 api(<<"uuid_kill ", _/binary>>, #{tcp := Tcp} = C) ->
     tcp(Tcp, api_resp(<<"+OK">>)),
     end_channel(C, <<"NORMAL_CLEARING">>, true);
-api(<<"conference ", Rest/binary>>, #{tcp := Tcp, node := #{opts := Opts}} = C) ->
+api(<<"conference ", Rest/binary>>, #{tcp := Tcp} = C) ->
+    case binary:split(Rest, <<" ">>, [global]) of
+        [Room, <<"relate">>, L, Sp, Rel] -> relate({Room, L, Sp}, Rel, Tcp, C);
+        _ -> conference(Rest, C)
+    end;
+api(_Cmd, #{tcp := Tcp} = C) ->
+    tcp(Tcp, api_resp(<<"+OK">>)),
+    C.
+
+%% mod_conference's relate, on the listener's call: a nohear is kept, and
+%% a clear of a relation it does not have is refused
+relate(Key, <<"nohear">>, Tcp, C) ->
+    tcp(Tcp, api_resp(<<"+OK">>)),
+    C#{relations => (maps:get(relations, C, #{}))#{Key => true}};
+relate({_Room, L, Sp} = Key, <<"clear">>, Tcp, C) ->
+    case maps:take(Key, maps:get(relations, C, #{})) of
+        {true, Rs} ->
+            tcp(Tcp, api_resp(<<"+OK">>)),
+            C#{relations => Rs};
+        error ->
+            Err =
+                <<"-ERR relationship ", L/binary, "->", Sp/binary,
+                    " not found.">>,
+            tcp(Tcp, api_resp(Err)),
+            C
+    end;
+relate(_Key, _Rel, Tcp, C) ->
+    tcp(Tcp, api_resp(<<"+OK">>)),
+    C.
+
+conference(Rest, #{tcp := Tcp, node := #{opts := Opts}} = C) ->
     case binary:split(Rest, <<" ">>, [global]) of
         [_Room, <<"dial">> | _] ->
             %% mod_conference's dial originates before it answers
@@ -540,10 +570,7 @@ api(<<"conference ", Rest/binary>>, #{tcp := Tcp, node := #{opts := Opts}} = C) 
             C;
         _ ->
             C
-    end;
-api(_Cmd, #{tcp := Tcp} = C) ->
-    tcp(Tcp, api_resp(<<"+OK">>)),
-    C.
+    end.
 
 execute(H, C) ->
     case maps:get(<<"call-command">>, H, undefined) of

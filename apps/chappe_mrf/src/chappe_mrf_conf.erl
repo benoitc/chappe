@@ -50,10 +50,12 @@
 %%                              {error, Reason}
 %%   {whisper_ended, Supervisor, Target}
 %%                              the target or the supervisor of a
-%%                              whisper/3 left (after its {left, ...}); a
-%%                              supervisor still in stays unheard by every
-%%                              member until unwhisper/2 or another
-%%                              whisper/3
+%%                              whisper/3 left (after its {left, ...}),
+%%                              or a supervisor moved here without its
+%%                              target (after its {joined, ...}; Target:
+%%                              its id in the room left); a supervisor
+%%                              still in stays unheard by every member
+%%                              until unwhisper/2 or another whisper/3
 %%
 %% With the chappe_mrf `cluster' setting chappe_cluster, a room's name has
 %% one owner in the region, and start/2 on any node returns the room of
@@ -273,7 +275,9 @@ events(Conf, Pid) ->
 %% join_timeout came, with it out) hangs the endpoint up (its media is
 %% gone). On
 %% fs, it must be on the conference's node. Opts: name, mute,
-%% deaf, moderator; fs also flags (more mod_conference member flags).
+%% deaf, moderator; fs also flags (more mod_conference member flags). A
+%% move (transfer/3, a cluster move) adds whisper, the whisper a
+%% supervisor takes along (chappe_mrf_conf_whisper:carried/2).
 %%
 %% Both backends take a PIN: pin (the PIN to enter first), pin_prompt
 %% (the file asking for it, silence_stream://250), pin_tries (3),
@@ -364,8 +368,10 @@ relate(Conf, Listener, Speaker, Rel) ->
 %% Member or Supervisor leaves ({whisper_ended, Supervisor, Member} to the
 %% receivers); the supervisor stays unheard until unwhisper/2. A member
 %% joining may hear the supervisor while it joins, until it is in. A
-%% whisper stays in its room: a member moved to another one
-%% (transfer/3, a cluster handoff) is a plain member there. {error,
+%% supervisor moved to another room (transfer/3, a cluster rehome or
+%% handoff) takes its whisper along: there it is heard by its target
+%% only when the target is in already, else by nobody, and that room's
+%% receivers hear the whisper ended (chappe_mrf_conf_whisper). {error,
 %% not_member} for either not in, {error, badarg} to oneself, {error,
 %% {unsupported, Backend}} on a backend without relate/4.
 -spec whisper(conf(), member(), member()) -> ok | {error, term()}.
@@ -914,15 +920,9 @@ record_req({start, Path, Opts}, S) ->
 transfer_step(move, Mode, _Pid, S) ->
     move_req(Mode, S);
 transfer_step(Step, Arg, Pid, #state{members = M, pending = P} = S) ->
-    Handover = fun(Mb) -> handover(Mb, S) end,
+    Handover = fun(Id, Mb) -> chappe_mrf_conf_backend:handover(Id, Mb, S) end,
     {Reply, M1, Actions} = chappe_mrf_conf_transfer:step(
         Step, Arg, {Pid, Handover}, {M, P}
     ),
     {reply, Reply,
         chappe_mrf_conf_transfer:run(Actions, S#state{members = M1})}.
-
-handover(Mb, #state{mod = Mod} = S) ->
-    case chappe_mrf_conf_backend:has(handover, 1, S) of
-        true -> Mod:handover(Mb);
-        false -> chappe_mrf_conf_backend:unsupported(S)
-    end.

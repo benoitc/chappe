@@ -148,7 +148,9 @@ says how apps are released.
   whole room. Members who join later do not hear it either. When the
   member or the supervisor leaves, the whisper ends and you are told; a
   supervisor left without its member stays unheard until you change it.
-  It works on native and FreeSWITCH rooms.
+  A supervisor moved to another room takes its whisper along: only its
+  member hears it there, or nobody when that member is not in the room,
+  and you are told. It works on native and FreeSWITCH rooms.
 - A new setting, `conference_backend`, picks where a room started
   without a backend runs: native (the default) or FreeSWITCH. Changing
   it sends the new rooms to the other backend and leaves the running

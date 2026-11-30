@@ -199,10 +199,19 @@ lock(Lock, S) ->
     ok.
 
 %% Whether the listener hears the speaker: mod_conference's relate,
-%% nohear, or clear to undo it (which refuses a relation it does not
-%% have).
+%% nohear, or clear to undo it. A clear of a relation mod_conference does
+%% not have (the app cleared it, say) is refused there and fine here: the
+%% listener hears the speaker.
 relate(#{id := L} = LMb, #{id := Sp}, Rel, S) ->
-    chappe_mrf_lib:api_ok(api(LMb, [<<"relate">>, L, Sp, relate_cmd(Rel)], S)).
+    related(Rel, api(LMb, [<<"relate">>, L, Sp, relate_cmd(Rel)], S)).
+
+related(hear, {error, <<"-ERR relationship ", _/binary>> = Err} = Reply) ->
+    case binary:match(Err, <<"not found">>) of
+        nomatch -> Reply;
+        _ -> ok
+    end;
+related(_Rel, Reply) ->
+    chappe_mrf_lib:api_ok(Reply).
 
 relate_cmd(nohear) -> <<"nohear">>;
 relate_cmd(hear) -> <<"clear">>.

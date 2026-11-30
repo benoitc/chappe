@@ -91,7 +91,8 @@ that shows you how to use it.
   `native`, `fs`, or a module of your own.
   [Design](design/overview.md#the-backend-behaviour)
 - **Whisper** (`whisper/3`, `unwhisper/2`), both backends: a supervisor
-  heard by one member only, kept as members join and leave.
+  heard by one member only, kept as members join and leave, and taken
+  along when the supervisor moves to another room.
   [Conference guide](guides/conference.md#whisper-to-one-member)
 - **Rollout switch**: the `conference_backend` setting picks the backend
   of new rooms, and `rooms/0` lists the running ones by backend, so new

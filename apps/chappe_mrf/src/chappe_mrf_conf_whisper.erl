@@ -16,11 +16,18 @@
 %% whisper/3, so that nothing the supervisor says reaches the room
 %% unasked. The receivers hear {whisper_ended, Supervisor, Target} when
 %% the target or the supervisor leaves.
+%%
+%% A supervisor moved to another room (transfer/3, a cluster move) takes
+%% its whisper along in its join options (carried/2): the call of its
+%% target, or none. There it is heard by the member on that call only,
+%% when it is in; else by nobody (none), and that room's receivers hear
+%% {whisper_ended, Supervisor, Target}, Target the id it had in the room
+%% it left.
 -module(chappe_mrf_conf_whisper).
 
 -include("chappe_mrf_conf.hrl").
 
--export([call/2, joined/2, gone/2]).
+-export([call/2, joined/2, gone/2, carried/2]).
 
 %% relate/4 ({set, L, Sp, Rel}), whisper/3 ({whisper, Sup, Target}) and
 %% unwhisper/2 ({unwhisper, Sup}), in the room: each needs the backend's
@@ -89,23 +96,78 @@ relate_all(Changes, S) ->
 first_error(ok, R) -> R;
 first_error(Err, _R) -> Err.
 
-%% Member Id is in: it does not hear the supervisors that whisper.
--spec joined(binary(), #state{}) -> #state{}.
-joined(_Id, #state{whispers = W} = S) when map_size(W) =:= 0 ->
+%% Member Id is in: it does not hear the supervisors that whisper. A
+%% supervisor moved here with its whisper (a whisper join option) whispers
+%% again; the events to emit once its joined is out come back.
+-spec joined(binary(), #state{}) -> {#state{}, [tuple()]}.
+joined(Id, #state{members = M} = S) ->
+    case maps:take(whisper, maps:get(Id, M)) of
+        {Carried, Mb} ->
+            arrived(
+                Id, Carried, hears_not(Id, S#state{members = M#{Id := Mb}})
+            );
+        error ->
+            {hears_not(Id, S), []}
+    end.
+
+hears_not(_Id, #state{whispers = W} = S) when map_size(W) =:= 0 ->
     S;
-joined(Id, #state{whispers = W} = S) ->
+hears_not(Id, #state{whispers = W} = S) ->
     _ = [
-        log(chappe_mrf_conf_backend:relate(Id, Sup, nohear, S), Sup)
+        log(chappe_mrf_conf_backend:relate(Id, Sup, nohear, S), Id, Sup)
      || Sup <- maps:keys(W), Sup =/= Id
     ],
     S.
 
-log(ok, _Sup) ->
+%% Supervisor Sup came with what carried/2 gave: heard by the member on
+%% its target's call only, when it is here; else by nobody, and the
+%% whisper ended.
+arrived(Sup, Carried, #state{members = M, whispers = W} = S) ->
+    {Target, Ended} =
+        case Carried of
+            {Call, Old} ->
+                case on_call(Call, S) of
+                    {ok, T} when T =/= Sup -> {T, []};
+                    _ -> {none, [{whisper_ended, Sup, Old}]}
+                end;
+            _None ->
+                {none, []}
+        end,
+    _ = [
+        log(chappe_mrf_conf_backend:relate(L, Sup, nohear, S), L, Sup)
+     || L <- maps:keys(M), L =/= Sup, L =/= Target
+    ],
+    {S#state{whispers = W#{Sup => Target}}, Ended}.
+
+on_call({b2b, B2b}, S) -> chappe_mrf_conf_backend:member_by(b2b, B2b, S);
+on_call({ep, Ep}, S) -> chappe_mrf_conf_backend:member_by(ep, Ep, S);
+on_call(_Call, _S) -> error.
+
+log(ok, _L, _Sup) ->
     ok;
-log({error, _} = Err, Sup) ->
-    logger:notice("chappe_mrf_conf: a joiner may hear supervisor ~s: ~0p", [
-        Sup, Err
+log({error, _} = Err, L, Sup) ->
+    logger:notice("chappe_mrf_conf: ~s may hear supervisor ~s: ~0p", [
+        L, Sup, Err
     ]).
+
+%% What member Id takes along to another room, as join options: a
+%% supervisor its whisper, {Call, Target} (Call the target's call,
+%% {b2b, B2b} or {ep, Ep}, Target its id here) or none when its target
+%% left or has no call; any other member nothing.
+-spec carried(binary(), #state{}) -> map().
+carried(Id, #state{whispers = W, members = M}) ->
+    case W of
+        #{Id := none} -> #{whisper => none};
+        #{Id := T} -> #{whisper => call_of(T, M)};
+        #{} -> #{}
+    end.
+
+call_of(T, M) ->
+    case M of
+        #{T := #{b2b := B2b}} -> {{b2b, B2b}, T};
+        #{T := #{ep := Ep}} -> {{ep, Ep}, T};
+        #{} -> none
+    end.
 
 %% Member Id left: the whispers it was the supervisor or the target of
 %% end, each told to the receivers; a supervisor left without its target
