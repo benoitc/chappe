@@ -79,6 +79,19 @@ run(#{uas := A, uac := B} = Legs, Opts) ->
             end
     }).
 
+detached({loop, S}) -> loop(S);
+detached(Done) -> Done.
+
+%% A request to the leg that carries D (chappe_sip_b2b:set_conference/2):
+%% {conference, Is} marks that leg; a dialog of no leg here is not_found.
+leg_call(From, D, {conference, Is}, #{a := A, b := B} = S) when
+    D =:= A; D =:= B
+->
+    handle_call(From, {conference, leg(D, S), Is}, S);
+leg_call(From, _D, _Req, S) ->
+    reply(From, {error, not_found}),
+    S.
+
 set_handled(D, Handled) ->
     try
         chappe_sip_dialog:set_handled(D, Handled)
@@ -151,10 +164,11 @@ loop(#{a := A, b := B, refs := {RefA, RefB}, ref := Ref, pending := P} = S) ->
         {chappe_sip_b2b, Ref, {call, From, {hangup, Opts}}} ->
             hangup(From, Opts, S);
         {chappe_sip_b2b, Ref, {call, From, {detach, D}}} ->
-            case chappe_sip_b2b_join:detach(From, D, S) of
-                {loop, S1} -> loop(S1);
-                Done -> Done
-            end;
+            detached(chappe_sip_b2b_join:detach(From, D, S));
+        {chappe_sip_b2b, Ref, {call, From, {detach, D, conference}}} ->
+            detached(chappe_sip_b2b_join:detach(From, {D, conference}, S));
+        {chappe_sip_b2b, {leg, D}, {call, From, Req}} ->
+            loop(leg_call(From, D, Req, S));
         {chappe_sip_b2b, Ref, {call, From, Req}} ->
             loop(handle_call(From, Req, S));
         {chappe_sip_uac, _, {ok, Late}} ->
@@ -266,7 +280,7 @@ answer_locally(update, <<>>, _Dlg, Res) ->
     ok;
 answer_locally(_Event, _Offer, Dlg, Res) ->
     Sdp = chappe_sip_b2b:local_sdp(Dlg),
-    _ = chappe_sip_res:send(Res, 200, sdp_reply(Sdp)),
+    _ = chappe_sip_res:send(Res, 200, chappe_sip_b2b_hdr:sdp_reply(Sdp)),
     ok.
 
 %% 500 with Retry-After: another offer, or transfer, of the call is
@@ -314,7 +328,9 @@ step({answer, X, Res}, {ok, Answer}, #{media := M} = S) ->
     Y = other(X),
     case chappe_sip_b2b_media:answer(Y, Answer, M) of
         {ok, Out, M1} ->
-            _ = chappe_sip_res:send(Res, 200, sdp_reply(Out)),
+            _ = chappe_sip_res:send(
+                Res, 200, chappe_sip_b2b_hdr:sdp_reply(Out)
+            ),
             S#{media := M1};
         {reject, Code} ->
             _ = chappe_sip_res:send(Res, Code, #{}),
@@ -330,7 +346,9 @@ step({peer_offer, X, Res}, {ok, PeerOffer}, #{media := M} = S) ->
     Y = other(X),
     case chappe_sip_b2b_media:offer(Y, PeerOffer, M) of
         {ok, Out, M1} ->
-            _ = chappe_sip_res:send(Res, 200, sdp_reply(Out)),
+            _ = chappe_sip_res:send(
+                Res, 200, chappe_sip_b2b_hdr:sdp_reply(Out)
+            ),
             S#{media := M1, pending := #{step => {ack, X}}};
         {reject, Code} ->
             _ = chappe_sip_res:send(Res, Code, #{}),
@@ -422,6 +440,10 @@ handle_call(From, {music, Leg, What}, #{media := M} = S) ->
     {Reply, M1} = chappe_sip_b2b_music:demand(Leg, What, M),
     reply(From, Reply),
     S#{media := M1};
+handle_call(From, {conference, Leg, Is}, #{media := M} = S) ->
+    {Reply, M1} = chappe_sip_b2b_music:conference(Leg, Is, M),
+    reply(From, Reply),
+    S#{media := M1};
 handle_call(From, {set_media, Mode}, #{media := #{mode := Mode}} = S) ->
     reply(From, ok),
     S;
@@ -493,8 +515,8 @@ music_on(#{media := M} = S) ->
 
 %% the new party answered and carries the call, or the old one keeps it
 %% and rtpengine gets the old party's SDP back as the answer
-replaced(From, {Leg, Old, Moved, Keeper}, {ok, New, Answer, Won}, S) ->
-    case chappe_sip_b2b_replace:swap(Leg, New, Answer, Won, Keeper, S) of
+replaced(From, {Leg, Old, Moved, Keeper}, {ok, New, Answer, Won, Focus}, S) ->
+    case chappe_sip_b2b_replace:swap(Leg, New, Answer, Won, Focus, Keeper, S) of
         {ok, #{principal := Ps} = S1} ->
             reply(From, chappe_sip_b2b_replace:result(Won)),
             %% the new party is not who the app authenticated there
@@ -515,7 +537,8 @@ keep_old(Leg, {Old, true}, S) ->
 keep_old(Leg, {Old, false}, S) ->
     restore(Leg, old_params(Old, S)).
 
-%% the old party keeps the call, and the anchor_params and flags it had
+%% the old party keeps the call, and the anchor_params, flags and
+%% conference mark it had
 old_params(Old, #{media := M} = S) ->
     S#{media := maps:merge(M, Old)}.
 
@@ -606,27 +629,10 @@ send_offer(update, Peer, Sdp) ->
         {ok, Msg} ->
             case chappe_sip_msg:status(Msg) of
                 St when St >= 200, St < 300 -> {ok, chappe_sip_msg:body(Msg)};
-                St -> {error, sip_error(St, Msg)}
+                St -> {error, chappe_sip_b2b_hdr:sip_error(St, Msg)}
             end;
         Err ->
             Err
     catch
         exit:Why -> {error, Why}
     end.
-
-sdp_reply(<<>>) ->
-    #{reason => <<"OK">>};
-sdp_reply(Sdp) ->
-    #{
-        reason => <<"OK">>,
-        headers => [{<<"Content-Type">>, <<"application/sdp">>}],
-        body => Sdp
-    }.
-
-sip_error(Status, Msg) ->
-    Reason =
-        case chappe_sip_msg:reason(Msg) of
-            undefined -> <<>>;
-            R -> R
-        end,
-    #chappe_sip_error{status = Status, reason = Reason, response = Msg}.

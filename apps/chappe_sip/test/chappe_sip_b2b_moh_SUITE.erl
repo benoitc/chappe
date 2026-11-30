@@ -28,6 +28,15 @@
     hangup_stops_music/1,
     replace_restarts_music/1,
     replace_holder_stops_music/1,
+    room_member_hold_plays_nothing/1,
+    room_replace_stops_music/1,
+    music_toward_room_refused/1,
+    room_mark_kept_on_failed_move/1,
+    room_stops_app_music_left_playing/1,
+    created_as_conference/1,
+    focus_answer_is_conference/1,
+    set_conference_on_a_leg/1,
+    conference_mark_survives_failed_switch/1,
     refused_hold_rolls_back/1,
     refused_resume_keeps_music/1,
     rtpengine_refused_resume_keeps_music/1,
@@ -69,6 +78,15 @@ all() ->
         hangup_stops_music,
         replace_restarts_music,
         replace_holder_stops_music,
+        room_member_hold_plays_nothing,
+        room_replace_stops_music,
+        music_toward_room_refused,
+        room_mark_kept_on_failed_move,
+        room_stops_app_music_left_playing,
+        created_as_conference,
+        focus_answer_is_conference,
+        set_conference_on_a_leg,
+        conference_mark_survives_failed_switch,
         refused_hold_rolls_back,
         refused_resume_keeps_music,
         rtpengine_refused_resume_keeps_music,
@@ -398,6 +416,176 @@ replace_holder_stops_music(_Config) ->
         [<<"stop media">>, <<"offer">>, <<"answer">>],
         [name(X) || X <- drain()]
     ).
+
+%% B is replaced by a conference (conference => true) and A holds: no
+%% music goes into the room, where every member would hear it, and the
+%% room gets A's hold as A sent it (inactive, not made sendonly). The
+%% resume plays nothing either.
+%% req: B2B-03 B2B-04
+room_member_hold_plays_nothing(_Config) ->
+    C = call(#{hold_music => ?MUSIC}),
+    ok = chappe_sip_b2b:replace_b(b2b(C), new_party(), #{conference => true}),
+    ok = event(C, {replaced, b}),
+    _ = drain(),
+    _ = flush_invites(),
+    R = reinvite(a, dir(<<"caller">>, <<"1">>, <<"inactive">>)),
+    ?assertEqual(200, ?UA:status(R)),
+    Offer = ?UA:body(got_invite(new)),
+    ?assert(has(Offer, <<"a=inactive">>)),
+    ?assertNot(has(Offer, <<"a=sendonly">>)),
+    reinvite(a, dir(<<"caller">>, <<"2">>, <<"sendrecv">>)),
+    ?assertEqual([{hold, a}, {unhold, a}], events(C)),
+    ?assertEqual(
+        [<<"offer">>, <<"answer">>, <<"offer">>, <<"answer">>], names()
+    ),
+    ?assertEqual(#{}, maps:get(music, info(C))).
+
+%% A holds, the music plays to B, and B is replaced by a conference: the
+%% music stops before the move and does not come back, and the room is
+%% offered A's hold as A sent it. B then becomes a plain party again
+%% while A still holds: the music is back toward it.
+%% req: B2B-03 B2B-04
+room_replace_stops_music(_Config) ->
+    C = call(#{hold_music => ?MUSIC}),
+    reinvite(a, dir(<<"caller">>, <<"1">>, <<"inactive">>)),
+    ok = event(C, {music, b, on}),
+    _ = drain(),
+    _ = flush_invites(),
+    ok = chappe_sip_b2b:replace_b(b2b(C), new_party(), #{conference => true}),
+    ok = event(C, {music, b, off}),
+    ok = event(C, {replaced, b}),
+    no_event(C, {music, b, on}),
+    Room = ?UA:body(got_invite(new)),
+    ?assert(has(Room, <<"a=inactive">>)),
+    ?assertNot(has(Room, <<"a=sendonly">>)),
+    ?assertEqual([<<"stop media">>, <<"offer">>, <<"answer">>], names()),
+    ?assertEqual(#{}, maps:get(music, info(C))),
+    ok = chappe_sip_b2b:replace_b(b2b(C), new_party(), #{}),
+    ok = event(C, {replaced, b}),
+    ok = event(C, {music, b, on}),
+    Plain = ?UA:body(got_invite(new)),
+    ?assert(has(Plain, <<"a=sendonly">>)),
+    ?assertEqual([<<"offer">>, <<"answer">>, <<"play media">>], names()),
+    ?assertMatch(#{music := #{b := ?MUSIC}}, info(C)).
+
+%% music/3 toward a conference is refused, as every member would hear
+%% it; a stop there is no error, and the caller still gets its music. A
+%% conference option that is not a boolean is badarg.
+%% req: B2B-05
+music_toward_room_refused(_Config) ->
+    C = call(#{}),
+    B2b = b2b(C),
+    ?assertEqual(
+        {error, badarg},
+        chappe_sip_b2b:replace_b(B2b, new_party(), #{conference => yes})
+    ),
+    ok = chappe_sip_b2b:replace_b(B2b, new_party(), #{conference => true}),
+    ok = event(C, {replaced, b}),
+    _ = drain(),
+    ?assertEqual({error, conference}, chappe_sip_b2b:music(B2b, b, ?QUEUE)),
+    ok = chappe_sip_b2b:music(B2b, b, stop),
+    ok = chappe_sip_b2b:music(B2b, a, ?QUEUE),
+    ok = event(C, {music, a, on}),
+    ?assertEqual(
+        [{<<"play media">>, <<"atag">>}],
+        [{name(X), maps:get(<<"from-tag">>, X)} || X <- drain()]
+    ).
+
+%% B is a conference, and a move to a plain party fails (486): B is
+%% still the room, so music/3 there is still refused and A's hold plays
+%% nothing.
+%% req: B2B-03
+room_mark_kept_on_failed_move(_Config) ->
+    C = call(#{hold_music => ?MUSIC}),
+    B2b = b2b(C),
+    ok = chappe_sip_b2b:replace_b(B2b, new_party(), #{conference => true}),
+    ok = event(C, {replaced, b}),
+    ?assertMatch({error, _}, chappe_sip_b2b:replace_b(B2b, busy_party(), #{})),
+    _ = drain(),
+    ?assertEqual({error, conference}, chappe_sip_b2b:music(B2b, b, ?QUEUE)),
+    reinvite(a, dir(<<"caller">>, <<"1">>, <<"sendonly">>)),
+    ok = event(C, {hold, a}),
+    no_event(C, {music, b, on}),
+    ?assertEqual([], cmds(<<"play media">>)).
+
+%% The app's music plays to B and rtpengine fails to stop it when B is
+%% moved into a room (its tag stays, one offer): once B is the room, the
+%% stop is asked again, whoever started the music.
+%% req: B2B-03 B2B-05
+room_stops_app_music_left_playing(_Config) ->
+    C = call(#{}, #{b_tag => <<"x-fail-b">>}),
+    B2b = b2b(C),
+    ok = chappe_sip_b2b:music(B2b, b, ?QUEUE),
+    ok = event(C, {music, b, on}),
+    _ = drain(),
+    ok = chappe_sip_b2b:replace_b(B2b, new_party(), #{conference => true}),
+    ok = event(C, {replaced, b}),
+    ?assertEqual(
+        [<<"stop media">>, <<"offer">>, <<"answer">>, <<"stop media">>],
+        names()
+    ).
+
+%% create_b2bua/4 with conference => true: B is a conference from the
+%% start, A's hold plays nothing there and music/3 toward it is refused.
+%% A conference option that is not a boolean is refused (A gets 500).
+%% req: B2B-03 B2B-05
+created_as_conference(_Config) ->
+    C = call(#{hold_music => ?MUSIC, conference => true}),
+    reinvite(a, dir(<<"caller">>, <<"1">>, <<"sendonly">>)),
+    ok = event(C, {hold, a}),
+    no_event(C, {music, b, on}),
+    ?assertEqual([], cmds(<<"play media">>)),
+    ?assertEqual(
+        {error, conference}, chappe_sip_b2b:music(b2b(C), b, ?QUEUE)
+    ),
+    ?assertEqual(badarg, created(#{conference => yes})).
+
+%% B answers as a conference focus (isfocus in its 2xx Contact, RFC 4579
+%% 4.2): B is a conference without the app saying so.
+%% req: B2B-05
+focus_answer_is_conference(_Config) ->
+    C = call(#{}, #{b_focus => true}),
+    ?assertEqual(
+        {error, conference}, chappe_sip_b2b:music(b2b(C), b, ?QUEUE)
+    ),
+    ok = chappe_sip_b2b:music(b2b(C), a, ?QUEUE),
+    ok = event(C, {music, a, on}).
+
+%% set_conference/3 marks a leg of a running call: the music that plays
+%% there stops, and none goes there until the mark is taken off, when the
+%% hold's music comes back. A leg other than a or b, or a mark other than
+%% a boolean, is badarg.
+%% req: B2B-03 B2B-05
+set_conference_on_a_leg(_Config) ->
+    C = call(#{hold_music => ?MUSIC}),
+    B2b = b2b(C),
+    reinvite(a, dir(<<"caller">>, <<"1">>, <<"sendonly">>)),
+    ?assertEqual([{hold, a}, {music, b, on}], events(C)),
+    ok = chappe_sip_b2b:set_conference(B2b, b, true),
+    ?assertEqual([{music, b, off}], events(C)),
+    ?assertEqual({error, conference}, chappe_sip_b2b:music(B2b, b, ?QUEUE)),
+    ok = chappe_sip_b2b:set_conference(B2b, b, false),
+    ?assertEqual([{music, b, on}], events(C)),
+    ?assertEqual({error, badarg}, chappe_sip_b2b:set_conference(B2b, c, true)),
+    ?assertEqual({error, badarg}, chappe_sip_b2b:set_conference(B2b, b, 1)).
+
+%% B is marked a conference while a set_media/2 switch runs (A is slow
+%% to answer its offerless re-INVITE), and B then refuses the switch:
+%% the call goes back to its media, and B is still a conference.
+%% req: B2B-03
+conference_mark_survives_failed_switch(_Config) ->
+    C = call(#{hold_music => ?MUSIC}),
+    B2b = b2b(C),
+    next(a, {slow, 1500, ok}),
+    next(b, 488),
+    Test = self(),
+    _ = spawn(fun() ->
+        Test ! {switched, chappe_sip_b2b:set_media(B2b, direct)}
+    end),
+    timer:sleep(500),
+    ok = chappe_sip_b2b:set_conference(B2b, b, true),
+    ?assertMatch({error, _}, got(switched)),
+    ?assertEqual({error, conference}, chappe_sip_b2b:music(B2b, b, ?QUEUE)).
 
 %% A failed replace on a call without hold_music answers its caller
 %% before rtpengine gets the old party's SDP back, as it always did.
@@ -803,7 +991,8 @@ call(Opts) ->
 
 %% T: callee_sdp, B's SDP in its 2xx; early_sdp, the SDP of a 183 B
 %% sends first; caller_sdp, A's INVITE body; b_tag, B's To tag (default
-%% btag); relay or relay_async, the options of relay/2 or relay_async/2
+%% btag); b_focus, B's 2xx Contact with isfocus; relay or relay_async,
+%% the options of relay/2 or relay_async/2
 %% (the result goes to the test as {relayed, R} when they refuse them);
 %% parallel, B called as a fork of one; no_drain, the setup's commands
 %% left for the case.
@@ -854,7 +1043,7 @@ call(Opts, T) ->
                 200,
                 <<"OK">>,
                 BTag,
-                [contact(Sock)],
+                [contact(Sock, maps:get(b_focus, T, false))],
                 maps:get(callee_sdp, T, ?UA:sdp(<<"callee">>))
             )
         ),
@@ -924,6 +1113,30 @@ refused(Bad) ->
     500 = got(a_final),
     got(created).
 
+%% create_b2bua/4 with Opts refused before B is called: badarg once A
+%% got 500
+created(Opts) ->
+    {EP, CP} = start(),
+    Test = self(),
+    Callee = <<"sip:callee@127.0.0.1:", (integer_to_binary(CP))/binary>>,
+    ok = chappe_sip:invite(fun(Req, Res) ->
+        Test !
+            {created,
+                chappe_sip:create_b2bua(
+                    Req, Res, Callee, Opts#{media => anchor}
+                )}
+    end),
+    _ = ?UA:peer(0, fun(Sock) ->
+        Inv = ?UA:invite(Sock, EP, #{
+            call_id => ?UA:callid(), from_tag => ?UA:tag()
+        }),
+        ?UA:send(Sock, EP, Inv),
+        Test ! {a_final, ?UA:status(?UA:recv_any(Sock, 6000))}
+    end),
+    500 = got(a_final),
+    {error, Why} = got(created),
+    Why.
+
 %% the 2xx of our INVITE; each provisional with SDP before it goes to
 %% the test
 final_2xx(Sock) ->
@@ -962,8 +1175,8 @@ reinvite(Who, Sdp) ->
     after 10000 -> ct:fail({no_final, Who})
     end.
 
-%% How Who answers the next INVITE it gets: Status (no SDP), or 200 with
-%% {dir, Dir}
+%% How Who answers the next INVITE it gets: Status (no SDP), 200 with
+%% {dir, Dir}, or {slow, Ms, Spec}: as Spec, Ms later
 next(Who, Spec) ->
     maps:get(Who, get(parties)) ! {next, Spec},
     ok.
@@ -1019,6 +1232,9 @@ party(Sock, #{who := Who, marker := Marker, next := Next} = P, V) ->
             party(Sock, P, V)
     end.
 
+response(Re, {slow, Ms, Spec}, Marker, V, Sock) ->
+    timer:sleep(Ms),
+    response(Re, Spec, Marker, V, Sock);
 response(Re, Status, _Marker, _V, _Sock) when is_integer(Status) ->
     ?UA:resp(Re, Status, <<"Refused">>, <<>>, [], <<>>);
 response(Re, {dir, Dir}, Marker, V, Sock) ->
@@ -1116,9 +1332,16 @@ busy_party() ->
     <<"sip:busy@127.0.0.1:", (integer_to_binary(NP))/binary>>.
 
 contact(Sock) ->
+    contact(Sock, false).
+
+%% with Focus, the Contact of a conference focus (isfocus, RFC 4579 4.2)
+contact(Sock, Focus) ->
     {<<"Contact">>,
         <<"<sip:peer@127.0.0.1:", (integer_to_binary(?UA:lport(Sock)))/binary,
-            ">">>}.
+            ">", (focus_param(Focus))/binary>>}.
+
+focus_param(true) -> <<";isfocus">>;
+focus_param(false) -> <<>>.
 
 %% ---- what rtpengine, the parties and the owner got ----
 

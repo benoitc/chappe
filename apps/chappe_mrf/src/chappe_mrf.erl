@@ -226,6 +226,7 @@ connect(Req, Res, Opts) ->
                         )
                     ),
                     ok = chappe_mrf_conf_refer_member:keep_dialog(B2b, Legs),
+                    _ = chappe_mrf_endpoint:bridged(Ep, maps:get(uac, Legs)),
                     Timeout = maps:get(attach_timeout, Opts, 10000),
                     case chappe_mrf_endpoint:await(Ep, Timeout) of
                         {ok, _Uuid} ->

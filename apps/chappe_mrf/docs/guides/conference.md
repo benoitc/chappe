@@ -694,6 +694,40 @@ hear each other, with nothing to tell them. Refusing keeps one room per
 name whenever a quorum exists, and calls already in a room are not
 touched.
 
+## Keep hold music out of the room
+
+A call made with `hold_music` plays it to the other party when its caller
+holds. In a room that party is the room, and every member would hear it.
+Every join marks the leg that faces the room as a conference
+(`chappe_sip_b2b`'s `conference`), on both backends:
+
+- a call (`B2b`): its leg B, once it is moved into the room;
+- an incoming call the room answers (`{call, Req, Res}`): its leg B, from
+  the start;
+- an endpoint a call carries (`connect_caller/3`, `bridge/3`, or a call
+  an attended transfer moved it to), when it joins an fs room: the leg
+  of that call the endpoint is, A or B;
+- a transfer into a focus room, by REFER to its URI or attended: the
+  transferred leg, as the room answers with `isfocus`.
+
+```erlang
+{ok, Member} = chappe_mrf_conf:join(Conf, B2b, #{}),
+%% the caller holds: no music goes into the room
+{error, conference} = chappe_sip_b2b:music(B2b, b, <<"/media/queue.wav">>).
+```
+
+- Music that played to the call's old leg B (its IVR) stops with the move.
+- If the call leaves the room for a plain party while its caller still
+  holds, the music comes back toward that party.
+- An endpoint you made with `create_endpoint/1` and bridged to nothing
+  has no call to mark.
+- When the mark cannot be set, an fs join of an endpoint fails at once
+  with `{error, {not_marked, Why}}`: `busy` while its call changes a
+  party (join again once it is done), `gone` once its channel hung up.
+- An endpoint of yours that does not get in (a wrong PIN, a full or
+  locked room), or that leaves the room (a kick, `leave/2`), has the
+  mark taken off its call. A transfer to another room keeps it.
+
 ## Notes
 
 - The room ends with `chappe_mrf_conf:stop/1`, or with the `owner` process

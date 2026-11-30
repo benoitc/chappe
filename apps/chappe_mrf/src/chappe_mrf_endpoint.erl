@@ -52,6 +52,7 @@
 
 -export([start/1, start_link/1]).
 -export([attach/3, await/2, call/1, info/1, watch/2, set_dialog/2]).
+-export([bridged/2, mark_call/2]).
 -export([handed/1, destroy/1, check_events/1, set_owner/2]).
 -export([track_recording/4]).
 -export([callback_mode/0, init/1, waiting/3, ready/3, gone/3, terminate/3]).
@@ -82,6 +83,9 @@
     uuid :: binary() | undefined,
     dialog :: chappe_sip_dialog:dialog() | undefined,
     handed = false :: boolean(),
+    %% the call leg that is the channel when the call made it
+    %% (connect_caller/3): not the endpoint's dialog, which it has none of
+    leg :: chappe_sip_dialog:dialog() | undefined,
     watchers = #{} :: #{pid() => reference()},
     subscribed = [] :: [term()],
     %% the events the owner asked for, beyond dtmf and hangup
@@ -160,6 +164,25 @@ set_owner(Ep, Owner) when is_pid(Owner) ->
     ok | {error, term()}.
 set_dialog(Ep, Dialog) ->
     safe(Ep, {set_dialog, Dialog}, 5000).
+
+%% The channel is Dialog, a leg of the call that made it
+%% (connect_caller/3); the endpoint has no dialog of its own.
+-spec bridged(endpoint(), chappe_sip_dialog:dialog()) -> ok | {error, term()}.
+bridged(Ep, Dialog) ->
+    safe(Ep, {bridged, Dialog}, 5000).
+
+%% The call that carries the endpoint's dialog now, whichever it is (one
+%% an attended transfer moved it to) and on whichever leg, marks that leg
+%% a conference (Is) or a plain party (chappe_sip_b2b:set_conference/2).
+%% Runs in the caller. ok for an endpoint no call carries; {error, gone}
+%% once its channel hung up, as its call has another party by then.
+-spec mark_call(endpoint(), boolean()) -> ok | {error, term()}.
+mark_call(Ep, Is) ->
+    case safe(Ep, call_leg, 5000) of
+        {ok, D} -> chappe_sip_b2b:set_conference(D, Is);
+        none -> ok;
+        {error, _} = Err -> Err
+    end.
 
 %% The dialog was handed to a call (bridge/2): it is not the endpoint's
 %% to tear down any more.
@@ -284,6 +307,10 @@ common({call, From}, {set_owner, Owner}, _State, Data) ->
     demonitor(Data#state.owner_mon, [flush]),
     Data1 = Data#state{owner = Owner, owner_mon = monitor(process, Owner)},
     {keep_state, Data1, [{reply, From, ok}]};
+common({call, From}, {bridged, D}, _State, Data) ->
+    {keep_state, Data#state{leg = D}, [{reply, From, ok}]};
+common({call, From}, call_leg, State, Data) ->
+    {keep_state_and_data, [{reply, From, call_leg(State, Data)}]};
 common({call, From}, {set_dialog, D}, _State, Data) ->
     {keep_state, Data#state{dialog = D, handed = false}, [{reply, From, ok}]};
 common({call, From}, handed, _State, #state{dialog = D, handed = H} = Data) ->
@@ -568,6 +595,16 @@ node_of(Channel, [{First, _} | _] = Candidates) ->
         [Node | _] -> Node;
         [] -> First
     end.
+
+%% the dialog that is the channel in a call: the call's own leg, or the
+%% endpoint's dialog once handed to a call (bridge/3)
+call_leg(gone, _Data) ->
+    {error, gone};
+call_leg(_State, #state{leg = L}) when L =/= undefined -> {ok, L};
+call_leg(_State, #state{dialog = D, handed = true}) when D =/= undefined ->
+    {ok, D};
+call_leg(_State, _Data) ->
+    none.
 
 info_map(State, Data) ->
     #{

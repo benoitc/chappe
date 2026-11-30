@@ -154,6 +154,53 @@ To mix the music while the call converts a party, run rtpengine with
 To play music yourself, call `chappe_sip_b2b:music/3` (see [Call
 control](b2bua-call-control.md#play-music-to-a-party)).
 
+### Keep music out of a conference
+
+When you move a call into a mixer room, tell `replace_b/3` that the new B
+is a conference. No music then goes to it, since every member of the
+room would hear it:
+
+```erlang
+ok = chappe_sip_b2b:replace_b(B2b, RoomUri, #{conference => true}).
+```
+
+- A hold from A reaches the room as A sent it (`a=inactive` stays
+  inactive), and nothing plays toward the room.
+- Music that played to the old B stops with the move and stays off while
+  B is the room.
+- `music/3` toward the room returns `{error, conference}`. A `stop` there
+  is fine, and A can still be played to.
+- A later `replace_b/3` without `conference` makes B a plain party again:
+  if A still holds, the hold's music plays to the new B.
+- A move that fails keeps the mark the old B had. `conference` is a
+  boolean; anything else is `{error, badarg}`.
+- chappe_mrf rooms set it when a call joins (`chappe_mrf_conf:join/3`).
+
+The other ways a party becomes a conference:
+
+- `create_b2bua/4` with `conference => true`: B is one from the start.
+- A party whose Contact says `isfocus` (RFC 4579 4.2) is one without
+  any option: A when its INVITE says so, B or a new party when its 2xx
+  says so. That covers a transfer by REFER to a focus room's URI.
+- A leg an attended transfer joins to the call stays a conference if it
+  was one in the call it came from.
+- A party you moved into a room some other way: mark it on the running
+  call. The music that plays there stops, and `false` takes the mark off.
+
+```erlang
+ok = chappe_sip_b2b:set_conference(B2b, b, true).
+```
+
+`set_conference/3` returns `{error, busy}` while a party of the call
+changes, and `{error, badarg}` for a leg other than `a` or `b`. When you
+hold a leg's dialog but not the call (a transfer may have moved it),
+`set_conference/2` marks the leg that carries the dialog, in the call
+that carries it now:
+
+```erlang
+ok = chappe_sip_b2b:set_conference(Dialog, true).
+```
+
 ## Hold and resume on a converted leg
 
 On a plain anchored call the two phones renegotiate themselves: a hold or a

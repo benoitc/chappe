@@ -40,6 +40,7 @@
     attended_remote_replaces/1,
     attended_other_party_refused/1
 ]).
+-export([blind_to_focus_is_conference/1, attended_join_focus_is_conference/1]).
 -export([
     blind_from_a/1,
     blind_keeps_identity/1,
@@ -69,6 +70,8 @@ all() ->
     [
         blind_from_b,
         blind_from_a,
+        blind_to_focus_is_conference,
+        attended_join_focus_is_conference,
         blind_keeps_identity,
         blind_keeps_call_ref,
         blind_progress_notified,
@@ -210,6 +213,50 @@ blind_from_a(_Config) ->
     ok = ?UA:expect(callee_no_reinvite, 6000),
     ok = expect_event(Ref, {replaced, a}),
     ok = expect_event(Ref, {transferred, a}).
+
+%% On a call with hold_music, Alice transfers it to a conference focus
+%% (Carol's 2xx Contact carries isfocus, RFC 4579 4.2): the new leg A is
+%% a conference, so no music goes there (music/3 toward it is refused),
+%% while Bob, a plain party, can still be played to.
+blind_to_focus_is_conference(_Config) ->
+    {EP, CP} = setup(#{hold_music => <<"/media/moh.wav">>}),
+    NP = ?UA:pick(),
+    callee(CP, fun(_Sock) -> ok end),
+    target(NP, focus),
+    caller(EP, fun(Sock, D) ->
+        {Refer, _} = ?UA:in_dialog(
+            D, <<"REFER">>, [{<<"Refer-To">>, refer_to(NP)}], <<>>
+        ),
+        ?UA:send(Sock, EP, Refer),
+        serve(Sock, <<>>)
+    end),
+    #{b2b := {_, Ref} = B2b} = got(legs),
+    ok = expect_event(Ref, {replaced, a}),
+    ok = expect_event(Ref, {transferred, a}),
+    ?assertEqual(
+        {error, conference},
+        chappe_sip_b2b:music(B2b, a, <<"/media/queue.wav">>)
+    ),
+    ?assertEqual(ok, chappe_sip_b2b:music(B2b, b, <<"/media/queue.wav">>)).
+
+%% Bob's consultation call reached a conference focus (Carol answers
+%% with isfocus): when the attended transfer joins Carol's leg to Alice's
+%% call, the leg is still a conference there.
+attended_join_focus_is_conference(_Config) ->
+    {EP, CP} = setup(#{
+        principals => bob(), hold_music => <<"/media/moh.wav">>
+    }),
+    NP = route_carol(?UA:pick()),
+    carol(NP, focus),
+    bob_consults(CP, EP, fun(_C2, _BT2, _TT2) -> NP end),
+    caller(EP, fun(_Sock, _D) -> ok end),
+    #{b2b := {_, Ref} = B2b} = got(legs),
+    _ = got(legs_carol),
+    ok = expect_event(Ref, {transferred, b}),
+    ?assertEqual(
+        {error, conference},
+        chappe_sip_b2b:music(B2b, b, <<"/media/queue.wav">>)
+    ).
 
 %% Carol's INVITE presents the identity Bob saw on his leg (the From Bob
 %% got: Alice's), and carries Bob's Referred-By unchanged (RFC 3892 2.2).
@@ -1188,7 +1235,14 @@ route_carol(NP) ->
 carol(NP) ->
     carol(NP, accept_reinvite).
 
+%% How: accept_reinvite, refuse_reinvite, or focus (Carol answers as a
+%% conference focus, isfocus in her Contact, and accepts re-INVITEs)
+carol(NP, focus) ->
+    carol(NP, accept_reinvite, true);
 carol(NP, How) ->
+    carol(NP, How, false).
+
+carol(NP, How, Focus) ->
     ?UA:peer(NP, fun(Sock) ->
         {Inv, Src} = ?UA:recv_req(Sock, <<"INVITE">>),
         Tag = ?UA:tag(),
@@ -1200,7 +1254,7 @@ carol(NP, How) ->
                 200,
                 <<"OK">>,
                 Tag,
-                [contact(Sock)],
+                [contact(Sock, Focus)],
                 ?UA:sdp(<<"carol">>)
             )
         ),
@@ -1357,7 +1411,7 @@ target(Port, How) ->
         tell({target_invite, Inv}),
         Tag = ?UA:tag(),
         case How of
-            answer ->
+            _ when How =:= answer; How =:= focus ->
                 ?UA:send(
                     Sock,
                     Src,
@@ -1366,7 +1420,7 @@ target(Port, How) ->
                         200,
                         <<"OK">>,
                         Tag,
-                        [contact(Sock)],
+                        [contact(Sock, How =:= focus)],
                         ?UA:sdp(<<"carol">>)
                     )
                 ),
@@ -1493,9 +1547,18 @@ caller(EP, Fun) ->
     ok = ?UA:expect(b2b_up).
 
 contact(Sock) ->
+    contact(Sock, false).
+
+%% with Focus, a conference focus's Contact (isfocus, RFC 4579 4.2)
+contact(Sock, Focus) ->
+    Param =
+        case Focus of
+            true -> <<";isfocus">>;
+            false -> <<>>
+        end,
     {<<"Contact">>,
         <<"<sip:peer@127.0.0.1:", (integer_to_binary(?UA:lport(Sock)))/binary,
-            ">">>}.
+            ">", Param/binary>>}.
 
 got(Tag) ->
     receive

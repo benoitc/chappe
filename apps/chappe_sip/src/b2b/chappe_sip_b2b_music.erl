@@ -29,12 +29,20 @@
 %% that when it stops. The notify process gets {music, Leg, on | off}
 %% and {music_failed, Leg, Why}.
 %%
+%% No music ever goes to a leg whose party is a conference (a mixer room:
+%% the conference option of create_b2bua/4 or replace_b/3,
+%% set_conference/3, or a Contact with isfocus): every member would hear
+%% it. A hold toward it passes as without hold_music, demand/3 refuses a
+%% file there, and what still plays there (a stop rtpengine failed) is
+%% stopped again at each settle; the hold's music comes back when that
+%% leg gets a plain party again while the hold is still on.
+%%
 %% rtpengine (mr26.3) plays a play media to the party its from-tag names,
 %% from that party's own stream, and only when that party's SDP receives;
 %% the loop is its repeat counter.
 -module(chappe_sip_b2b_music).
 
--export([valid/1, demand/3, on/1, off/1, playing/1]).
+-export([valid/1, demand/3, conference/3, mark/3, on/1, off/1, playing/1]).
 -export([offered/1, settle/1, sendable/3, kept_inactive/3, holder_answer/3]).
 
 %% How many times rtpengine plays the music: as often as its counter goes
@@ -55,7 +63,8 @@ valid(_Opts) -> true.
 %% it is stopped, in place of what plays there; stop stops what plays
 %% there. Once the app's music is stopped, or refused, the hold's comes
 %% back if the hold calls for it. {error, busy} while a party changes,
-%% {error, not_anchored} without an rtpengine session.
+%% {error, not_anchored} without an rtpengine session, {error,
+%% conference} for a file toward a conference.
 -spec demand(
     chappe_sip_b2b_media:leg(), binary() | stop, chappe_sip_b2b_media:state()
 ) ->
@@ -66,8 +75,31 @@ demand(_Leg, _What, #{session := undefined} = M) ->
     {{error, not_anchored}, M};
 demand(_Leg, _What, #{mode := direct} = M) ->
     {{error, not_anchored}, M};
+demand(Leg, File, #{conference := Conf} = M) when
+    is_binary(File), map_get(Leg, Conf)
+->
+    {{error, conference}, M};
 demand(Leg, What, #{refused := Refused} = M) ->
     demanded(Leg, What, M#{refused := maps:remove(Leg, Refused)}).
+
+%% Leg's party is a conference (Is) or a plain party
+%% (chappe_sip_b2b:set_conference/3): the music follows at once. {error,
+%% busy} while a party changes, whose move sets the mark itself.
+-spec conference(
+    chappe_sip_b2b_media:leg(), boolean(), chappe_sip_b2b_media:state()
+) ->
+    {ok | {error, busy}, chappe_sip_b2b_media:state()}.
+conference(_Leg, _Is, #{moving := true} = M) ->
+    {{error, busy}, M};
+conference(Leg, Is, M) ->
+    {ok, settle(mark(Leg, Is, M))}.
+
+%% Leg's party is a conference (Is), or no more. The music follows on the
+%% next settle.
+-spec mark(chappe_sip_b2b_media:leg(), boolean(), chappe_sip_b2b_media:state()) ->
+    chappe_sip_b2b_media:state().
+mark(Leg, Is, #{conference := Conf} = M) ->
+    M#{conference := Conf#{Leg := Is}}.
 
 demanded(Leg, stop, #{music := Music} = M) when is_map_key(Leg, Music) ->
     case stop(Leg, M) of
@@ -129,9 +161,10 @@ offered(M) ->
 
 %% What each party hears matches the hold flags: the hold's music where
 %% they call for it and nothing plays (but a file rtpengine refused for
-%% this hold), none where they do not. The app's music stays. Music that
-%% plays to a tag the leg no longer has (its party changed under a new
-%% one) is stopped as well as rtpengine can and dropped: that party left.
+%% this hold), none where they do not. The app's music stays, but toward
+%% a conference, where nothing may play. Music that plays to a tag the
+%% leg no longer has (its party changed under a new one) is stopped as
+%% well as rtpengine can and dropped: that party left.
 -spec settle(chappe_sip_b2b_media:state()) -> chappe_sip_b2b_media:state().
 settle(#{moving := true} = M) ->
     M;
@@ -146,7 +179,20 @@ settle(Leg, #{tags := Tags, music := Music} = M) ->
             follow(Leg, M)
     end.
 
-follow(Leg, #{refused := Refused} = M) ->
+follow(Leg, M) ->
+    case hears(Leg, M) of
+        true -> follow_hold(Leg, M);
+        false -> silence(Leg, M)
+    end.
+
+%% a conference: what still plays there is stopped, whoever started it
+%% (the app's music when the leg became one, a stop rtpengine failed)
+silence(Leg, #{music := Music} = M) when is_map_key(Leg, Music) ->
+    element(2, stop(Leg, M));
+silence(_Leg, M) ->
+    M.
+
+follow_hold(Leg, #{refused := Refused} = M) ->
     case {origin(Leg, M), wanted(Leg, M), maps:get(Leg, Refused, none)} of
         {hold, undefined, _} ->
             element(2, stop(Leg, M));
@@ -167,12 +213,15 @@ follow(Leg, #{refused := Refused} = M) ->
 %% Out, rtpengine's SDP of X's offer for the other party: with hold_music,
 %% while X holds, the live audio m-lines rtpengine wrote inactive go
 %% sendonly, so that party answers recvonly and rtpengine may send it the
-%% music. Without hold_music, Out as it is.
+%% music. Without hold_music, or toward a conference, Out as it is.
 -spec sendable(
     chappe_sip_b2b_media:leg(), binary(), chappe_sip_b2b_media:state()
 ) -> {binary(), chappe_sip_b2b_media:state()}.
 sendable(X, Out, #{hold_music := File, hold := H} = M) when is_binary(File) ->
-    case maps:get(X, H) andalso chappe_sip_sdp:inactive_audio(Out) of
+    case
+        maps:get(X, H) andalso hears(other(X), M) andalso
+            chappe_sip_sdp:inactive_audio(Out)
+    of
         [_ | _] = Ns ->
             {chappe_sip_sdp:set_directions(Out, Ns, <<"sendonly">>), M#{
                 inactive := {X, Ns}
@@ -200,16 +249,19 @@ kept_inactive(_Y, Out, _M) ->
 %% does not, an inactive answer (a phone that holds with a=inactive
 %% answers so) would tell rtpengine to send that party nothing, and it
 %% would drop the music: those audio m-lines go sendonly, so the music
-%% still flows and that party is answered sendonly.
+%% still flows and that party is answered sendonly. Not when that party
+%% is a conference, which gets no music.
 -spec holder_answer(
     chappe_sip_b2b_media:leg(), binary(), chappe_sip_b2b_media:state()
 ) -> binary().
-holder_answer(Y, Answer, #{hold_music := File, hold := H, mode := anchor}) when
+holder_answer(
+    Y, Answer, #{hold_music := File, hold := H, mode := anchor} = M
+) when
     is_binary(File)
 ->
     case
         maps:get(Y, H) andalso not maps:get(other(Y), H) andalso
-            chappe_sip_sdp:inactive_audio(Answer)
+            hears(other(Y), M) andalso chappe_sip_sdp:inactive_audio(Answer)
     of
         [_ | _] = Ns ->
             chappe_sip_sdp:set_directions(Answer, Ns, <<"sendonly">>);
@@ -222,16 +274,25 @@ holder_answer(_Y, Answer, _M) ->
 %% ---- internal ----
 
 %% The music Leg should hear from a hold: the call's hold_music while the
-%% other party holds and Leg does not.
-wanted(Leg, #{hold_music := File, hold := H, mode := anchor, session := S}) when
+%% other party holds and Leg does not, unless Leg is a conference.
+wanted(
+    Leg, #{hold_music := File, hold := H, mode := anchor, session := S} = M
+) when
     is_binary(File), S =/= undefined
 ->
-    case maps:get(other(Leg), H) andalso not maps:get(Leg, H) of
+    case
+        maps:get(other(Leg), H) andalso not maps:get(Leg, H) andalso
+            hears(Leg, M)
+    of
         true -> File;
         false -> undefined
     end;
 wanted(_Leg, _M) ->
     undefined.
+
+%% whether music may go to Leg's party: not to a conference
+hears(Leg, #{conference := Conf}) ->
+    not maps:get(Leg, Conf).
 
 %% who started what plays toward Leg: hold, app or none
 origin(Leg, #{music := Music}) ->

@@ -386,11 +386,17 @@ join_b2b(B2b, Opts, From, S) ->
     Uri = chappe_mrf:loop_target(Token),
     Self = self(),
     {_, Mon} = spawn_monitor(fun() ->
-        Result = chappe_sip_b2b:replace_b(B2b, Uri, #{anchor_params => AP}),
+        Result = chappe_sip_b2b:replace_b(B2b, Uri, into_room(AP)),
         Self ! {join_result, Token, Result}
     end),
     J = #{from => From, b2b => B2b, opts => Opts, mon => Mon, swap => true},
     {noreply, pending(Token, J, S)}.
+
+%% replace_b/3's options of a call's move into the mixer: the room's
+%% flags, and leg B marked a conference, so the call's hold music never
+%% plays into the room
+into_room(AP) ->
+    #{anchor_params => AP, conference => true}.
 
 %% A call's join behind a PIN: a helper the room watches has the caller
 %% enter it on the endpoint Ep the call is on (chappe_mrf_conf_pin:check/2),
@@ -414,7 +420,7 @@ join_pin(B2b, Ep, Opts, From, S) ->
                     chappe_mrf_conf:call(
                         Room, {backend, {pin_ok, Token}}, infinity
                     ),
-                chappe_sip_b2b:replace_b(B2b, Uri, #{anchor_params => AP})
+                chappe_sip_b2b:replace_b(B2b, Uri, into_room(AP))
             end,
         Room ! {join_result, Token, Result}
     end),

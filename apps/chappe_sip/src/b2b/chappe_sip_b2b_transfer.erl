@@ -331,16 +331,17 @@ holder([B | Rest], D2, Info) ->
 
 %% join: the target's leg leaves its call (the referrer's leg there gets a
 %% BYE) and takes the referrer's place in this one with a re-INVITE from
-%% rtpengine; the transferee sees nothing. The call that holds the target
-%% only lends its leg until this call took it: when the re-INVITE fails
-%% (the target refuses it, this call is busy or gone), the leg goes back
-%% and both calls stay as they were.
+%% rtpengine; the transferee sees nothing. A target that was a conference
+%% in its call (a room) is one in this call too. The call that holds the
+%% target only lends its leg until this call took it: when the re-INVITE
+%% fails (the target refuses it, this call is busy or gone), the leg goes
+%% back and both calls stay as they were.
 join(#{leg := Leg} = Info, Refer, #{b2b := B2b} = S) ->
     case chappe_sip_b2b_join:lend(Info) of
-        {ok, Lender, Target} ->
+        {ok, Lender, Target, Conference} ->
             case
                 chappe_sip_b2b:replace_leg(B2b, Leg, {dialog, Target}, #{
-                    keep_old => true
+                    keep_old => true, conference => Conference
                 })
             of
                 ok ->

@@ -27,7 +27,8 @@
 %% codec): see keep() and offer/4.
 %%
 %% Music on hold (the hold_music option) rides on the offers and answers
-%% here: see chappe_sip_b2b_music.
+%% here: see chappe_sip_b2b_music. A leg whose party is a conference
+%% (replace_b/3's conference option) gets no music.
 -module(chappe_sip_b2b_media).
 
 -export([new/2, start/1, stop/1, mode/1, set_mode/2, session/1]).
@@ -70,6 +71,11 @@
     via := binary() | undefined,
     %% the file rtpengine plays to a party the other one holds
     hold_music := binary() | undefined,
+    %% whether a leg's party is a conference (the conference option of
+    %% create_b2bua/4 or replace_b/3, set_conference/3, or a party whose
+    %% Contact says isfocus; chappe_sip_b2b_music:mark/3): no music goes
+    %% there, every member would hear it
+    conference := #{leg() => boolean()},
     %% what plays to each party, who started it (a hold or the app) and
     %% the party's tag it plays to
     music := #{leg() => {hold | app, binary(), binary()}},
@@ -94,8 +100,10 @@
     via => binary() | undefined
 }.
 
-%% Init: #{mode, call_id, a_tag, b_webrtc, a_webrtc, ref, call_ref,
-%% related} plus the app's Opts (rewrite_sdp, anchor_params, notify).
+%% Init: #{mode, call_id, a_tag, b_webrtc, a_webrtc, a_focus, ref,
+%% call_ref, related} plus the app's Opts (rewrite_sdp, anchor_params,
+%% notify, hold_music, conference). A is a conference when its INVITE's
+%% Contact says isfocus (a_focus), B when Opts' conference says so.
 -spec new(map(), map()) -> state().
 new(Init, Opts) ->
     #{
@@ -119,6 +127,10 @@ new(Init, Opts) ->
         origin => undefined,
         via => undefined,
         hold_music => maps:get(hold_music, Opts, undefined),
+        conference => #{
+            a => maps:get(a_focus, Init, false),
+            b => maps:get(conference, Opts, false)
+        },
         music => #{},
         refused => #{},
         moving => false,
@@ -661,14 +673,15 @@ unanswered(M) ->
 %% the state the switch reached): the hold flags are Old's, and the
 %% notify process hears each one the switch's offer changed go back; the
 %% music is what plays now (M's, when the switch kept Old's session), and
-%% then follows the flags.
+%% then follows the flags; the conference marks are M's, as the switch
+%% changed no party.
 -spec revert(state(), state()) -> state().
 revert(Old, M) ->
     ok = chappe_sip_b2b_hold:back(Old, M),
     Now =
         case session(Old) =:= session(M) of
-            true -> maps:with([music, refused], M);
-            false -> #{}
+            true -> maps:with([music, refused, conference], M);
+            false -> maps:with([conference], M)
         end,
     chappe_sip_b2b_music:settle(
         maps:merge(Old#{undo := undefined, inactive := undefined}, Now)

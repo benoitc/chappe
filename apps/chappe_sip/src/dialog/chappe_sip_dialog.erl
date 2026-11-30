@@ -59,6 +59,7 @@
     remote_addr/1,
     local_addr/1,
     call_ref/1,
+    owner/1,
     set_handled/2,
     set_owner/2,
     wait/1,
@@ -337,6 +338,12 @@ local_sdp(#dialog{pid = Pid}) ->
 -spec local_contact(dialog()) -> binary() | undefined.
 local_contact(#dialog{pid = Pid}) ->
     gen_statem:call(Pid, local_contact).
+
+%% The process the dialog's events go to: the B2BUA relay of the call
+%% that carries it, say.
+-spec owner(dialog()) -> pid().
+owner(#dialog{pid = Pid}) ->
+    gen_statem:call(Pid, owner).
 
 %% The peer's address in the dialog: its From (a UAS dialog) or To (a UAC
 %% dialog), a name-addr with its tag. The identity the dialog was formed

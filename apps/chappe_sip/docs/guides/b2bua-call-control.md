@@ -246,7 +246,9 @@ ok = chappe_sip_b2b:music(B2b, a, stop).
   `{error, Why}` and `{music_failed, Leg, Why}`; so does a stop rtpengine
   fails, and the music then stays in `info/1`.
 - `{error, not_anchored}` on a direct call, `{error, busy}` while a party
-  of the call changes, `{error, badarg}` for an empty file name.
+  of the call changes, `{error, badarg}` for an empty file name, and
+  `{error, conference}` toward a conference (see [Keep music out of a
+  conference](b2bua-reinvite.md#keep-music-out-of-a-conference)).
 - A hold or a resume leaves this music playing, and the listener keeps
   hearing only the music: stop it when the call resumes. The end of the
   call stops it, and so does a change of party (`replace_b/3`, a

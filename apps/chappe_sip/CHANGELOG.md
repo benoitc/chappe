@@ -69,6 +69,12 @@ says how apps are released.
 
 ### Fixed
 
+- A caller moved into a conference room who put the call on hold had the
+  hold music played into the room, so every member heard it. You can now
+  mark a party as a conference when you create or move a call, or on a
+  running call, and a party that answers as a conference focus counts as
+  one, also after a transfer. No music is ever played toward that party:
+  a hold plays nothing, and a request to play music there is refused.
 - A hold or a resume that failed on a bridged call still counted, as if
   it had gone through: the other party refused it (two re-INVITEs that
   crossed, a 488), your SDP hook or rtpengine refused it or its answer,

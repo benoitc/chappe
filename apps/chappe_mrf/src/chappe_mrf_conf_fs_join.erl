@@ -36,8 +36,9 @@ join_call(Conf, #{node := Node, bridge := Bridge} = Info, Req, Res, Opts0) ->
     Member = chappe_mrf_conf_refer_member:member_opts(
         Conf, maps:get(entity, Info, undefined)
     ),
+    %% leg B, the endpoint that joins, is a conference from the start
     CallOpts = maps:merge(maps:with([anchor_params], Bridge), Member#{
-        node => Node, owner => Conf
+        node => Node, owner => Conf, conference => true
     }),
     case chappe_mrf:connect_caller(Req, Res, CallOpts) of
         {ok, Ep, B2b} -> enter(Conf, Info, Ep, true, Opts#{b2b => B2b});
@@ -46,7 +47,8 @@ join_call(Conf, #{node := Node, bridge := Bridge} = Info, Req, Res, Opts0) ->
 
 %% Ep, on the room's node, enters the PIN if the join asks one, then the
 %% room, waiting past the room's join_timeout (its answer comes first);
-%% an endpoint made for the join goes if it does not get in.
+%% an endpoint made for the join goes if it does not get in, and one of
+%% the app's that does not has the mark of its call taken off.
 enter(Conf, Info, Ep, Owned, Opts) ->
     case chappe_mrf_conf_pin:check(Ep, Opts) of
         ok ->
@@ -66,19 +68,41 @@ enter(Conf, Info, Ep, Owned, Opts) ->
                     %% refused (full, locked meanwhile): the endpoint
                     %% made for the join goes
                     _ = Owned andalso chappe_mrf:destroy(Ep),
-                    Err
+                    not_in(Ep, Owned, Err)
             end;
         {error, _} = Err ->
             %% no PIN (a wrong one, the caller gone): the endpoint made
             %% for the join goes, after pin_fail_prompt on a wrong one
             _ = Owned andalso chappe_mrf_conf_pin:refuse(Ep, Err, Opts),
-            Err
+            not_in(Ep, Owned, Err)
     end.
 
+%% the app's endpoint stays out: its call's leg is a plain party again
+not_in(Ep, false, Err) ->
+    _ = chappe_mrf_endpoint:mark_call(Ep, false),
+    Err;
+not_in(_Ep, true, Err) ->
+    Err.
+
+%% An endpoint joined as it is: the call that carries its dialog marks
+%% that leg a conference (chappe_mrf_endpoint:mark_call/2), so the call's
+%% hold music never reaches mod_conference; an endpoint no call carries
+%% has none. A mark that cannot be set (the call changes a party, busy;
+%% the endpoint is gone) fails the join with {not_marked, Why} at once:
+%% no music may reach the room while it is in.
+conference_call(Ep) ->
+    case chappe_mrf_endpoint:mark_call(Ep, true) of
+        ok -> {ok, Ep, false};
+        {error, Why} -> {error, {not_marked, Why}}
+    end.
+
+%% A call is bridged to an endpoint made for the join, its leg B marked
+%% a conference (replace_b/3), so the call's hold music never plays into
+%% the room the endpoint joins.
 endpoint(Conf, Node, Bridge, B2b) when is_tuple(B2b) ->
     case chappe_mrf:create_endpoint(#{node => Node, owner => Conf}) of
         {ok, Ep} ->
-            case chappe_mrf:bridge(B2b, Ep, Bridge) of
+            case chappe_mrf:bridge(B2b, Ep, Bridge#{conference => true}) of
                 ok ->
                     {ok, Ep, true};
                 {error, _} = Err ->
@@ -90,7 +114,7 @@ endpoint(Conf, Node, Bridge, B2b) when is_tuple(B2b) ->
     end;
 endpoint(_Conf, Node, _Bridge, Ep) when is_pid(Ep) ->
     case chappe_mrf:node(Ep) of
-        {ok, Node} -> {ok, Ep, false};
+        {ok, Node} -> conference_call(Ep);
         {ok, Other} -> {error, {wrong_node, Other}};
         Err -> Err
     end.

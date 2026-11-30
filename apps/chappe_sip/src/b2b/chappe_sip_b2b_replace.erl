@@ -27,7 +27,7 @@
 -module(chappe_sip_b2b_replace).
 
 -export([valid/2, reopen/2, result/1]).
--export([swap/6, abort/3, prepare/6]).
+-export([swap/7, abort/3, prepare/6]).
 
 -export_type([won/0]).
 
@@ -59,6 +59,7 @@
 -spec valid(term(), term()) -> boolean().
 valid(Target, Opts) when is_map(Opts) ->
     valid_target(Target) andalso valid_opts(Opts) andalso
+        is_boolean(maps:get(conference, Opts, false)) andalso
         chappe_sip_b2b_hdr:valid_from(Opts) andalso
         chappe_sip_call:valid_opts(Opts);
 valid(_Target, _Opts) ->
@@ -135,7 +136,9 @@ offer(Leg, Target, {KeepSdp, Answered}, _Opts, M) ->
 %% calls the new party, and the media state after rtpengine's offer for
 %% the side that stays (from its SDP KeepSdp), which keeps the addresses
 %% it sends to. keep_old in Opts: the caller (From) ends the old party
-%% itself, a transfer that NOTIFYs the referrer first.
+%% itself, a transfer that NOTIFYs the referrer first. conference in Opts
+%% marks the new party as a conference (no music goes to it) from the
+%% offer on; a failure gives Leg back the mark it had.
 -spec prepare(
     {pid(), term()},
     chappe_sip_b2b_media:leg(),
@@ -152,13 +155,17 @@ prepare({Caller, _} = From, Leg, Target, KeepSdp, Opts, #{media := M0} = S) ->
     %% the new party may sit on another network than the old one (a media
     %% server): its anchor_params replace the call's for each leg named
     Params = latched(Keep, maps:get(params, M0)),
+    #{conference := Conf} = M0,
     M = M0#{
         params := latched(
             Keep, maps:merge(Params, maps:get(anchor_params, Opts, #{}))
-        )
+        ),
+        conference := Conf#{Leg => maps:get(conference, Opts, false)}
     },
     %% what the old party goes back to on a failure
-    Old = #{params => Params, webrtc => maps:get(webrtc, M0)},
+    Old = #{
+        params => Params, webrtc => maps:get(webrtc, M0), conference => Conf
+    },
     Keeper =
         case maps:get(keep_old, Opts, false) of
             true -> Caller;
@@ -232,11 +239,13 @@ reopen(Leg, #{media := M} = S) ->
 result(undefined) -> ok;
 result(#{winner := Winner}) -> {ok, #{winner => Winner}}.
 
-%% The new B answers Sdp (rtpengine's offer): {ok, Dialog, Answer, Won} or
-%% {error, _}; Won is undefined but for a fork. Relay owns the new dialog;
+%% The new B answers Sdp (rtpengine's offer): {ok, Dialog, Answer, Won,
+%% Focus} or {error, _}; Won is undefined but for a fork, Focus whether
+%% the 2xx of a new INVITE says the new party is a conference focus
+%% (isfocus in its Contact, RFC 4579 4.2). Relay owns the new dialog;
 %% Handled are its handled_events.
 -spec call(term(), binary(), map(), pid()) ->
-    {ok, chappe_sip_dialog:dialog(), binary(), won() | undefined}
+    {ok, chappe_sip_dialog:dialog(), binary(), won() | undefined, boolean()}
     | {error, term()}.
 call({dialog, D}, Sdp, #{handled := Handled}, Relay) ->
     try
@@ -244,7 +253,7 @@ call({dialog, D}, Sdp, #{handled := Handled}, Relay) ->
         ok = chappe_sip_dialog:set_owner(D, Relay),
         ok = chappe_sip_dialog:set_handled(D, Handled),
         case chappe_sip_dialog:modify(D, Sdp) of
-            {ok, Answer} -> {ok, D, Answer, undefined};
+            {ok, Answer} -> {ok, D, Answer, undefined, false};
             {error, _} = Err -> Err
         end
     catch
@@ -267,33 +276,38 @@ call(Uri, Sdp, Opts, Relay) when is_binary(Uri) ->
             Deadline =
                 erlang:monotonic_time(millisecond) +
                     chappe_sip_b2b:timer_c(Opts),
-            ring(URef, Deadline, maps:get(on_progress, Opts, undefined));
+            ring(URef, Deadline, maps:get(on_progress, Opts, undefined), false);
         Err ->
             Err
     end.
 
+%% the 2xx comes as {answer, Msg} before the dialog (report_answer), to
+%% tell a conference focus
 uac_opts(#{handled := Handled} = Opts, Relay) ->
     maps:merge(maps:with(?UAC_OPTS, Opts), #{
         headers => maps:get(headers, Opts, []),
         owner => Relay,
         notify => self(),
-        handled_events => Handled
+        handled_events => Handled,
+        report_answer => true
     }).
 
 %% the new B rings until it answers, Timer C, or the relay ends (abort/3);
 %% OnProgress (replace_leg/4's on_progress, a transfer's NOTIFY) hears of
-%% each 1xx above 100
-ring(URef, Deadline, OnProgress) ->
+%% each 1xx above 100; Focus, whether its 2xx says it is a focus
+ring(URef, Deadline, OnProgress, Focus) ->
     receive
         {chappe_sip_uac, URef, {ok, D}} ->
-            answered(D, undefined);
+            answered(D, undefined, Focus);
         {chappe_sip_uac, URef, {error, _} = Err} ->
             Err;
         {chappe_sip_uac, URef, {provisional, Msg}} ->
             ok = progress(OnProgress, chappe_sip_msg:status(Msg)),
-            ring(URef, Deadline, OnProgress);
+            ring(URef, Deadline, OnProgress, Focus);
+        {chappe_sip_uac, URef, {answer, Msg}} ->
+            ring(URef, Deadline, OnProgress, focus(Msg));
         {chappe_sip_uac, URef, _} ->
-            ring(URef, Deadline, OnProgress);
+            ring(URef, Deadline, OnProgress, Focus);
         abort ->
             %% CANCEL it, BYE a 2xx that still comes
             ok = chappe_sip_uac:abandon(URef, #{}),
@@ -329,20 +343,28 @@ fork_ring(#{branches := Branches, deadline := Deadline} = W) ->
 
 fork_event(BRef, {ok, D}, #{branches := Branches} = W) ->
     #{BRef := #{dest := #{profile := Profile}}} = Branches,
-    Won = chappe_sip_b2b_fork:won(BRef, D, W),
-    answered(D, #{
-        winner => chappe_sip_b2b_fork:winner(Won),
-        profile => Profile
-    });
+    #{answer := Answer} = Won = chappe_sip_b2b_fork:won(BRef, D, W),
+    answered(
+        D,
+        #{winner => chappe_sip_b2b_fork:winner(Won), profile => Profile},
+        focus(Answer)
+    );
+fork_event(BRef, {answer, Msg}, W) ->
+    fork_ring(chappe_sip_b2b_fork:answer(BRef, Msg, W));
 fork_event(BRef, {error, Why}, W) ->
     fork_next(chappe_sip_b2b_fork:failed(BRef, Why, W));
 fork_event(_BRef, _Other, W) ->
     fork_ring(W).
 
+%% whether a 2xx (undefined: none came) says its party is a conference
+%% focus
+focus(undefined) -> false;
+focus(Msg) -> chappe_sip_msg:focus(Msg).
+
 %% the new B's answer; a dialog already gone leaves the call with the old B
-answered(D, Won) ->
+answered(D, Won, Focus) ->
     try chappe_sip_dialog:remote_sdp(D) of
-        Sdp -> {ok, D, Sdp, Won}
+        Sdp -> {ok, D, Sdp, Won, Focus}
     catch
         exit:Why -> {error, {new_b_down, Why}}
     end.
@@ -356,7 +378,7 @@ abort(Pid, Ref, {Caller, Tag}) ->
     MRef = erlang:monitor(process, Pid),
     Pid ! abort,
     receive
-        {relay_result, Ref, {ok, D, _, _}} ->
+        {relay_result, Ref, {ok, D, _, _, _}} ->
             _ = spawn(fun() -> chappe_sip_b2b:destroy_quietly(D, []) end),
             ok;
         {relay_result, Ref, _} ->
@@ -374,21 +396,25 @@ abort(Pid, Ref, {Caller, Tag}) ->
 %% relay state S moves to it ({ok, S1}); the old party gets a BYE and the
 %% notify process {replaced, Leg}. Keeper, a pid, keeps the old party
 %% instead: its dialog goes to that process, which ends it (a transfer
-%% that still owes the referrer a NOTIFY). {error, _} when rtpengine
+%% that still owes the referrer a NOTIFY). Focus: the new party said it
+%% is a conference focus, so Leg is a conference from now on, whatever
+%% the replace's conference option said. {error, _} when rtpengine
 %% refuses the answer (the new party is then torn down).
 -spec swap(
     chappe_sip_b2b_media:leg(),
     chappe_sip_dialog:dialog(),
     binary(),
     won() | undefined,
+    boolean(),
     pid() | undefined,
     map()
 ) ->
     {ok, map()} | {error, term()}.
-swap(Leg, New, Answer, Won, Keeper, #{media := M0, refs := Refs} = S) ->
+swap(Leg, New, Answer, Won, Focus, Keeper, #{media := M0, refs := Refs} = S) ->
     Old = maps:get(Leg, S),
     case chappe_sip_b2b_media:answer(Leg, Answer, winner_media(Won, New, M0)) of
-        {ok, _ForA, M1} ->
+        {ok, _ForA, M} ->
+            M1 = focused(Leg, Focus, M),
             erlang:demonitor(ref(Leg, Refs), [flush]),
             Refs1 = set_ref(Leg, chappe_sip_dialog:monitor(New), Refs),
             ok = release_old(Old, Keeper),
@@ -404,6 +430,9 @@ swap(Leg, New, Answer, Won, Keeper, #{media := M0, refs := Refs} = S) ->
             _ = spawn(fun() -> chappe_sip_b2b:destroy_quietly(New, []) end),
             {error, {rejected, Code}}
     end.
+
+focused(Leg, true, M) -> chappe_sip_b2b_music:mark(Leg, true, M);
+focused(_Leg, false, M) -> M.
 
 ref(a, {RefA, _}) -> RefA;
 ref(b, {_, RefB}) -> RefB.

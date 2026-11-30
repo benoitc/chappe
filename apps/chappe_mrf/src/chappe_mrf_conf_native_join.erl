@@ -54,9 +54,11 @@ join_call(Conf, Req, Res, Opts0) ->
             %% the room's REFERs come to the room (chappe_mrf_conf_refer);
             %% a focus room answers with the conference URI and isfocus
             %% as the member's Contact (RFC 4579 4.2)
+            %% leg B, the mixer, is a conference from the start
             B2bOpts = (chappe_mrf_conf_refer_member:member_opts(Conf, Entity))#{
                 media => anchor,
-                anchor_params => AP
+                anchor_params => AP,
+                conference => true
             },
             Result =
                 case chappe_sip:create_b2bua(Req, Res, Uri, B2bOpts) of

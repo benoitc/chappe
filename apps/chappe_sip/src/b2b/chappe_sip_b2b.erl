@@ -55,6 +55,7 @@
 
 -export([create_b2bua/4, relay/1, relay/2, relay_async/2, set_media/2, info/1]).
 -export([hangup/2, replace_b/3, replace_leg/4, music/3]).
+-export([set_conference/2, set_conference/3]).
 -export([call/2, call/3, contact/0, contact/1]).
 %% helpers of the chappe_sip_b2b_* modules
 -export([timer_c/1, remote_tag/1, remote_sdp/1, local_sdp/1]).
@@ -247,13 +248,24 @@
 %%                            before the resume goes on, when the call
 %%                            ends and while a party changes (replace_b/3,
 %%                            replace_leg/4, a transfer), and follows the
-%%                            call again after the change. A refused hold
+%%                            call again after the change. None goes to a
+%%                            conference (see conference). A refused hold
 %%                            or resume changes nothing. The notify
 %%                            process gets {music, Leg, on | off}, and
 %%                            {music_failed, Leg, Why} when rtpengine
 %%                            refuses the file; the hold goes through
 %%                            either way. Without it the SDP of a hold
 %%                            passes as before
+%%   conference            => boolean() (default false): B is a
+%%                            conference (a mixer room). No music ever goes
+%%                            to a conference, as every member would hear
+%%                            it: a hold toward it passes as without
+%%                            hold_music, and music/3 toward it is
+%%                            {error, conference}. A party whose Contact
+%%                            says isfocus (RFC 4579 4.2: A's INVITE, B's
+%%                            2xx) is one without the option; see also
+%%                            set_conference/3. Not a boolean: as a bad
+%%                            from
 %%   notify                => pid(): gets {chappe_sip_b2b, Ref, Event}.
 %%                            While B rings it also gets, per branch:
 %%                            {b_request, #{call_id, uri, method, cseq,
@@ -296,7 +308,8 @@ create_b2bua(Req, Res, Uri, Opts) ->
     case
         chappe_sip_b2b_hdr:valid_from(Opts) andalso
             chappe_sip_call:valid_opts(Opts) andalso
-            chappe_sip_b2b_transfer:valid(Opts)
+            chappe_sip_b2b_transfer:valid(Opts) andalso
+            is_boolean(maps:get(conference, Opts, false))
     of
         true -> check_music(Req, Res, Uri, Opts);
         false -> chappe_sip_b2b_fork:refuse(Res, badarg, Opts)
@@ -382,6 +395,8 @@ media_init(Req, #{uri := Uri} = First, Ref, Opts) ->
         call_id => chappe_sip_req:call_id(Req),
         a_tag => chappe_sip_req:from_tag(Req),
         a_webrtc => Sdp =/= <<>> andalso chappe_sip_sdp:webrtc(Sdp),
+        %% a conference focus calling (RFC 4579 4.2) gets no music
+        a_focus => chappe_sip_msg:focus(chappe_sip_req:msg(Req)),
         b_webrtc => webrtc(First, Opts),
         ref => Ref,
         call_ref => maps:get(call_ref, Opts),
@@ -755,7 +770,10 @@ answer_a(W0, BDialog) ->
             <<>> -> maps:get(b_sdp, W);
             Sdp -> Sdp
         end,
-    M = chappe_sip_b2b_media:set_tag(b, remote_tag(BDialog), M0),
+    M = focus_b(
+        maps:get(answer, W, undefined),
+        chappe_sip_b2b_media:set_tag(b, remote_tag(BDialog), M0)
+    ),
     case b_sdp_to_a(W, SdpBAnswer, M) of
         {ok, Out, M1} ->
             create_a(W#{media := M1}, BDialog, compute_sdp_a(Opts, Out));
@@ -764,6 +782,16 @@ answer_a(W0, BDialog) ->
             _ = chappe_sip_b2b_media:stop(M),
             _ = chappe_sip_res:send(maps:get(res, W), Code, #{}),
             {error, {rejected, Code}}
+    end.
+
+%% B answered as a conference focus (isfocus in its 2xx Contact, RFC 4579
+%% 4.2): it gets no music
+focus_b(undefined, M) ->
+    M;
+focus_b(Answer, M) ->
+    case chappe_sip_msg:focus(Answer) of
+        true -> chappe_sip_b2b_music:mark(b, true, M);
+        false -> M
     end.
 
 %% B's SDP in its 2xx: the answer to A's offer, or, for a late offer, B's
@@ -1177,6 +1205,17 @@ hangup(B2b, Opts) ->
 %%               now on, over the call's (the new B on another network,
 %%               a media server behind another rtpengine interface, say);
 %%               on a failure the call keeps the ones it had
+%%   conference => boolean() (default false): the new B is a conference
+%%               (a mixer room). No music ever goes to it, as every member
+%%               would hear it: a hold of A passes as without hold_music,
+%%               music/3 toward it is {error, conference}, and the hold
+%%               music playing to the old B stays off. A new party whose
+%%               2xx Contact says isfocus (RFC 4579 4.2) is one without
+%%               the option, and so is a leg an attended transfer joins
+%%               from a call where it was one. A later replace of a plain
+%%               party makes B a plain party again, and the hold's music
+%%               comes back if A still holds; a failed move keeps the
+%%               mark B had
 %% {error, not_anchored} when the call's media is direct, {error, busy}
 %% while another offer of the call is pending. The notify process gets
 %% {chappe_sip_b2b, Ref, {replaced, b}}. The ACK of a re-INVITE needs no
@@ -1233,7 +1272,9 @@ replace_leg(B2b, a, Target, Opts) ->
 %% off}, or {music_failed, Leg, Why} with the error when rtpengine
 %% refuses the file. {error, not_anchored} on a direct call, {error,
 %% busy} while a party of the call changes, {error, badarg} for an empty
-%% file name. A hold or a resume leaves music started here playing, what
+%% file name, {error, conference} toward a conference (replace_b/3's
+%% conference option), where every member would hear it. A hold or a
+%% resume leaves music started here playing, what
 %% the other party sends blocked meanwhile; the end of the call and a
 %% change of party stop it. Over the hold's music it plays in its place;
 %% once stopped, the hold's music comes back while the hold is on.
@@ -1246,6 +1287,39 @@ music(B2b, Leg, What) when
 music(_B2b, _Leg, _What) ->
     {error, badarg}.
 
+%% Mark the party on Leg of a call as a conference (Is true) or a plain
+%% party (false), as create_b2bua/4's and replace_b/3's conference option
+%% do when the party joins: a party you move into a room some other way
+%% (an endpoint you join to a FreeSWITCH conference, say). The music that
+%% plays to a conference stops, and none goes there until the mark goes;
+%% then the hold's music comes back if the hold calls for it. {error,
+%% busy} while a party of the call changes, {error, badarg} for a leg
+%% other than a or b or a mark other than a boolean.
+-spec set_conference(b2b(), a | b, boolean()) -> ok | {error, term()}.
+set_conference(B2b, Leg, Is) when
+    (Leg =:= a orelse Leg =:= b) andalso is_boolean(Is)
+->
+    call(B2b, {conference, Leg, Is});
+set_conference(_B2b, _Leg, _Is) ->
+    {error, badarg}.
+
+%% set_conference/3 for the leg that carries Dialog, in the call that
+%% carries it now (the dialog's owner): a dialog an attended transfer
+%% moved into another call is marked there, on whichever leg it is.
+%% {error, not_found} when that process carries it on no leg, {error,
+%% noproc} once the dialog or its call is gone, {error, timeout} past
+%% 5 s (a leg lent to a transfer under way).
+-spec set_conference(chappe_sip_dialog:dialog(), boolean()) ->
+    ok | {error, term()}.
+set_conference(D, Is) when is_boolean(Is) ->
+    try chappe_sip_dialog:owner(D) of
+        Owner -> ask(Owner, {leg, D}, {conference, Is}, 5000)
+    catch
+        exit:_ -> {error, noproc}
+    end;
+set_conference(_D, _Is) ->
+    {error, badarg}.
+
 %% A request to the relay loop of a call.
 -spec call(b2b(), term()) -> term().
 call(B2b, Req) ->
@@ -1256,8 +1330,12 @@ call({Pid, _Ref}, _Req, _Timeout) when Pid =:= self() ->
     %% the relay loop runs in this process: it cannot answer itself
     {error, relay_process};
 call({Pid, Ref}, Req, Timeout) ->
+    ask(Pid, Ref, Req, Timeout).
+
+%% Req to the relay Pid, addressed To its call's ref or {leg, Dialog}
+ask(Pid, To, Req, Timeout) ->
     MRef = erlang:monitor(process, Pid),
-    Pid ! {chappe_sip_b2b, Ref, {call, {self(), MRef}, Req}},
+    Pid ! {chappe_sip_b2b, To, {call, {self(), MRef}, Req}},
     receive
         {MRef, Reply} ->
             erlang:demonitor(MRef, [flush]),
