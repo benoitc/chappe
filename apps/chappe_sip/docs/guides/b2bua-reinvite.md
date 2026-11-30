@@ -154,6 +154,28 @@ To mix the music while the call converts a party, run rtpengine with
 To play music yourself, call `chappe_sip_b2b:music/3` (see [Call
 control](b2bua-call-control.md#play-music-to-a-party)).
 
+### Keep music out of a conference
+
+When you move a call into a mixer room, tell `replace_b/3` that the new B
+is a conference. No music then goes to it, since every member of the
+room would hear it:
+
+```erlang
+ok = chappe_sip_b2b:replace_b(B2b, RoomUri, #{conference => true}).
+```
+
+- A hold from A reaches the room as A sent it (`a=inactive` stays
+  inactive), and nothing plays toward the room.
+- Music that played to the old B stops with the move and stays off while
+  B is the room.
+- `music/3` toward the room returns `{error, conference}`. A `stop` there
+  is fine, and A can still be played to.
+- A later `replace_b/3` without `conference` makes B a plain party again:
+  if A still holds, the hold's music plays to the new B.
+- A move that fails keeps the mark the old B had. `conference` is a
+  boolean; anything else is `{error, badarg}`.
+- chappe_mrf rooms set it when a call joins (`chappe_mrf_conf:join/3`).
+
 ## Hold and resume on a converted leg
 
 On a plain anchored call the two phones renegotiate themselves: a hold or a

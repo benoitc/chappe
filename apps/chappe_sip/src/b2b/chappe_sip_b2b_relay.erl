@@ -515,7 +515,8 @@ keep_old(Leg, {Old, true}, S) ->
 keep_old(Leg, {Old, false}, S) ->
     restore(Leg, old_params(Old, S)).
 
-%% the old party keeps the call, and the anchor_params and flags it had
+%% the old party keeps the call, and the anchor_params, flags and
+%% conference mark it had
 old_params(Old, #{media := M} = S) ->
     S#{media := maps:merge(M, Old)}.
 

@@ -28,6 +28,9 @@
     hangup_stops_music/1,
     replace_restarts_music/1,
     replace_holder_stops_music/1,
+    room_member_hold_plays_nothing/1,
+    room_replace_stops_music/1,
+    music_toward_room_refused/1,
     refused_hold_rolls_back/1,
     refused_resume_keeps_music/1,
     rtpengine_refused_resume_keeps_music/1,
@@ -69,6 +72,9 @@ all() ->
         hangup_stops_music,
         replace_restarts_music,
         replace_holder_stops_music,
+        room_member_hold_plays_nothing,
+        room_replace_stops_music,
+        music_toward_room_refused,
         refused_hold_rolls_back,
         refused_resume_keeps_music,
         rtpengine_refused_resume_keeps_music,
@@ -397,6 +403,80 @@ replace_holder_stops_music(_Config) ->
     ?assertEqual(
         [<<"stop media">>, <<"offer">>, <<"answer">>],
         [name(X) || X <- drain()]
+    ).
+
+%% B is replaced by a conference (conference => true) and A holds: no
+%% music goes into the room, where every member would hear it, and the
+%% room gets A's hold as A sent it (inactive, not made sendonly). The
+%% resume plays nothing either.
+%% req: B2B-03 B2B-04
+room_member_hold_plays_nothing(_Config) ->
+    C = call(#{hold_music => ?MUSIC}),
+    ok = chappe_sip_b2b:replace_b(b2b(C), new_party(), #{conference => true}),
+    ok = event(C, {replaced, b}),
+    _ = drain(),
+    _ = flush_invites(),
+    R = reinvite(a, dir(<<"caller">>, <<"1">>, <<"inactive">>)),
+    ?assertEqual(200, ?UA:status(R)),
+    Offer = ?UA:body(got_invite(new)),
+    ?assert(has(Offer, <<"a=inactive">>)),
+    ?assertNot(has(Offer, <<"a=sendonly">>)),
+    reinvite(a, dir(<<"caller">>, <<"2">>, <<"sendrecv">>)),
+    ?assertEqual([{hold, a}, {unhold, a}], events(C)),
+    ?assertEqual(
+        [<<"offer">>, <<"answer">>, <<"offer">>, <<"answer">>], names()
+    ),
+    ?assertEqual(#{}, maps:get(music, info(C))).
+
+%% A holds, the music plays to B, and B is replaced by a conference: the
+%% music stops before the move and does not come back, and the room is
+%% offered A's hold as A sent it. B then becomes a plain party again
+%% while A still holds: the music is back toward it.
+%% req: B2B-03 B2B-04
+room_replace_stops_music(_Config) ->
+    C = call(#{hold_music => ?MUSIC}),
+    reinvite(a, dir(<<"caller">>, <<"1">>, <<"inactive">>)),
+    ok = event(C, {music, b, on}),
+    _ = drain(),
+    _ = flush_invites(),
+    ok = chappe_sip_b2b:replace_b(b2b(C), new_party(), #{conference => true}),
+    ok = event(C, {music, b, off}),
+    ok = event(C, {replaced, b}),
+    no_event(C, {music, b, on}),
+    Room = ?UA:body(got_invite(new)),
+    ?assert(has(Room, <<"a=inactive">>)),
+    ?assertNot(has(Room, <<"a=sendonly">>)),
+    ?assertEqual([<<"stop media">>, <<"offer">>, <<"answer">>], names()),
+    ?assertEqual(#{}, maps:get(music, info(C))),
+    ok = chappe_sip_b2b:replace_b(b2b(C), new_party(), #{}),
+    ok = event(C, {replaced, b}),
+    ok = event(C, {music, b, on}),
+    Plain = ?UA:body(got_invite(new)),
+    ?assert(has(Plain, <<"a=sendonly">>)),
+    ?assertEqual([<<"offer">>, <<"answer">>, <<"play media">>], names()),
+    ?assertMatch(#{music := #{b := ?MUSIC}}, info(C)).
+
+%% music/3 toward a conference is refused, as every member would hear
+%% it; a stop there is no error, and the caller still gets its music. A
+%% conference option that is not a boolean is badarg.
+%% req: B2B-05
+music_toward_room_refused(_Config) ->
+    C = call(#{}),
+    B2b = b2b(C),
+    ?assertEqual(
+        {error, badarg},
+        chappe_sip_b2b:replace_b(B2b, new_party(), #{conference => yes})
+    ),
+    ok = chappe_sip_b2b:replace_b(B2b, new_party(), #{conference => true}),
+    ok = event(C, {replaced, b}),
+    _ = drain(),
+    ?assertEqual({error, conference}, chappe_sip_b2b:music(B2b, b, ?QUEUE)),
+    ok = chappe_sip_b2b:music(B2b, b, stop),
+    ok = chappe_sip_b2b:music(B2b, a, ?QUEUE),
+    ok = event(C, {music, a, on}),
+    ?assertEqual(
+        [{<<"play media">>, <<"atag">>}],
+        [{name(X), maps:get(<<"from-tag">>, X)} || X <- drain()]
     ).
 
 %% A failed replace on a call without hold_music answers its caller

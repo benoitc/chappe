@@ -59,6 +59,7 @@
 -spec valid(term(), term()) -> boolean().
 valid(Target, Opts) when is_map(Opts) ->
     valid_target(Target) andalso valid_opts(Opts) andalso
+        is_boolean(maps:get(conference, Opts, false)) andalso
         chappe_sip_b2b_hdr:valid_from(Opts) andalso
         chappe_sip_call:valid_opts(Opts);
 valid(_Target, _Opts) ->
@@ -135,7 +136,9 @@ offer(Leg, Target, {KeepSdp, Answered}, _Opts, M) ->
 %% calls the new party, and the media state after rtpengine's offer for
 %% the side that stays (from its SDP KeepSdp), which keeps the addresses
 %% it sends to. keep_old in Opts: the caller (From) ends the old party
-%% itself, a transfer that NOTIFYs the referrer first.
+%% itself, a transfer that NOTIFYs the referrer first. conference in Opts
+%% marks the new party as a conference (no music goes to it) from the
+%% offer on; a failure gives Leg back the mark it had.
 -spec prepare(
     {pid(), term()},
     chappe_sip_b2b_media:leg(),
@@ -152,13 +155,17 @@ prepare({Caller, _} = From, Leg, Target, KeepSdp, Opts, #{media := M0} = S) ->
     %% the new party may sit on another network than the old one (a media
     %% server): its anchor_params replace the call's for each leg named
     Params = latched(Keep, maps:get(params, M0)),
+    #{conference := Conf} = M0,
     M = M0#{
         params := latched(
             Keep, maps:merge(Params, maps:get(anchor_params, Opts, #{}))
-        )
+        ),
+        conference := Conf#{Leg => maps:get(conference, Opts, false)}
     },
     %% what the old party goes back to on a failure
-    Old = #{params => Params, webrtc => maps:get(webrtc, M0)},
+    Old = #{
+        params => Params, webrtc => maps:get(webrtc, M0), conference => Conf
+    },
     Keeper =
         case maps:get(keep_old, Opts, false) of
             true -> Caller;

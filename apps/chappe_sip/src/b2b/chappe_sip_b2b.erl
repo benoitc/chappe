@@ -247,7 +247,9 @@
 %%                            before the resume goes on, when the call
 %%                            ends and while a party changes (replace_b/3,
 %%                            replace_leg/4, a transfer), and follows the
-%%                            call again after the change. A refused hold
+%%                            call again after the change. None goes to a
+%%                            conference (replace_b/3's conference
+%%                            option). A refused hold
 %%                            or resume changes nothing. The notify
 %%                            process gets {music, Leg, on | off}, and
 %%                            {music_failed, Leg, Why} when rtpengine
@@ -1177,6 +1179,13 @@ hangup(B2b, Opts) ->
 %%               now on, over the call's (the new B on another network,
 %%               a media server behind another rtpengine interface, say);
 %%               on a failure the call keeps the ones it had
+%%   conference => boolean() (default false): the new B is a conference
+%%               (a mixer room). No music ever goes to it, as every member
+%%               would hear it: a hold of A passes as without hold_music,
+%%               music/3 toward it is {error, conference}, and the hold
+%%               music playing to the old B stays off. A later replace
+%%               without it makes B a plain party again, and the hold's
+%%               music comes back if A still holds
 %% {error, not_anchored} when the call's media is direct, {error, busy}
 %% while another offer of the call is pending. The notify process gets
 %% {chappe_sip_b2b, Ref, {replaced, b}}. The ACK of a re-INVITE needs no
@@ -1233,7 +1242,9 @@ replace_leg(B2b, a, Target, Opts) ->
 %% off}, or {music_failed, Leg, Why} with the error when rtpengine
 %% refuses the file. {error, not_anchored} on a direct call, {error,
 %% busy} while a party of the call changes, {error, badarg} for an empty
-%% file name. A hold or a resume leaves music started here playing, what
+%% file name, {error, conference} toward a conference (replace_b/3's
+%% conference option), where every member would hear it. A hold or a
+%% resume leaves music started here playing, what
 %% the other party sends blocked meanwhile; the end of the call and a
 %% change of party stop it. Over the hold's music it plays in its place;
 %% once stopped, the hold's music comes back while the hold is on.

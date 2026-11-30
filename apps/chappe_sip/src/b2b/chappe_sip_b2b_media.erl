@@ -27,7 +27,8 @@
 %% codec): see keep() and offer/4.
 %%
 %% Music on hold (the hold_music option) rides on the offers and answers
-%% here: see chappe_sip_b2b_music.
+%% here: see chappe_sip_b2b_music. A leg whose party is a conference
+%% (replace_b/3's conference option) gets no music.
 -module(chappe_sip_b2b_media).
 
 -export([new/2, start/1, stop/1, mode/1, set_mode/2, session/1]).
@@ -70,6 +71,9 @@
     via := binary() | undefined,
     %% the file rtpengine plays to a party the other one holds
     hold_music := binary() | undefined,
+    %% whether a leg's party is a conference (replace_b/3's conference
+    %% option): no music goes there, every member would hear it
+    conference := #{leg() => boolean()},
     %% what plays to each party, who started it (a hold or the app) and
     %% the party's tag it plays to
     music := #{leg() => {hold | app, binary(), binary()}},
@@ -119,6 +123,7 @@ new(Init, Opts) ->
         origin => undefined,
         via => undefined,
         hold_music => maps:get(hold_music, Opts, undefined),
+        conference => #{a => false, b => false},
         music => #{},
         refused => #{},
         moving => false,
