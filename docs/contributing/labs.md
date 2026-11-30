@@ -280,8 +280,8 @@ The suite's knobs, beside the other `MRF_*` ones:
 | `MRF_BROWSER_NAME` | `chappe-browser` | the browser's container, also its SIP user |
 | `MRF_BROWSER_CPUS` | 1 | the CPUs the container may use |
 
-Call by hand, from a node with a WebSocket listener
-(`chappe_sip:ws_listen(#{port => 17086})`):
+Call by hand, from a node with a WebSocket listener on loopback
+(`chappe_sip:ws_listen(#{port => 17086, ip => {127, 0, 0, 1}})`):
 
 ```sh
 apps/chappe_mrf/interop/browser/browser.sh -p probe.wav -o out/rec.wav \

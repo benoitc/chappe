@@ -143,7 +143,9 @@ says how apps are released.
   G.722 phone through rtpengine and joins a 16 kHz room. In the room
   both hear each other in wideband; on the call the phone hears the
   browser in wideband and the browser hears the phone in narrowband, a
-  limit of rtpengine 26.3's conversion.
+  limit of rtpengine 26.3's conversion. This holds with the browser
+  sending Opus at 64 kbit/s; at Chrome's default 32 kbit/s its encoder
+  drops part of the upper band of the test signal.
 - A caller can stop a prompt with a key (barge-in): you give the keys,
   and the prompt says which one stopped it. You can also stop a prompt,
   or a whole list of prompts, from your code.

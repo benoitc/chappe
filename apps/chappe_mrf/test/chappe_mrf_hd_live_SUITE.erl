@@ -847,10 +847,14 @@ ports(Name) ->
 env_port(Var, Default) ->
     list_to_integer(os:getenv(Var, integer_to_list(Default))).
 
+%% the phone's exit status, once it exited
 wait_pjsua({Name, Port}, Ms) ->
     receive
-        {Port, {data, _}} -> wait_pjsua({Name, Port}, Ms);
-        {Port, {exit_status, S}} -> ct:log("pjsua ~p exited ~p", [Name, S])
+        {Port, {data, _}} ->
+            wait_pjsua({Name, Port}, Ms);
+        {Port, {exit_status, S}} ->
+            ct:log("pjsua ~p exited ~p", [Name, S]),
+            S
     after Ms -> ct:fail({pjsua_hangs, Name})
     end.
 

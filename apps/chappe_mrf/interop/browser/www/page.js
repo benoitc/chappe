@@ -14,12 +14,13 @@
 //
 // Each step goes to window.chappeLog as `<ms> <what>`, ms on the page's
 // clock:
+//   clock <ms since the epoch>, the page's clock against the wall clock
 //   ws connected, ws disconnected <code>, registered,
 //   registration failed <cause>
 //   state progress | accepted | confirmed | ended <who> <cause> |
 //         failed <who> <cause>
 //   sdp <local|remote> <offer|answer> <m=, c=, rtpmap, fmtp, candidate,
-//       setup>, opus bitrate <bps>
+//       setup>, as received; opus bitrate <bps> far <bps|none>
 //   signaling <state>, ice <state>, connection <state>, dtls <state>
 //   rec start <rate> <state>, rec stop <samples>
 //   codec in <mime>/<clock> packets <n> lost <n>, codec out <mime>/<clock>
@@ -142,19 +143,22 @@
   }
 
   // maxaveragebitrate=Bps on the Opus of a remote description, before the
-  // browser takes it: Chrome encodes Opus at that rate, 32000 by default
+  // browser takes it: Chrome encodes Opus at that rate, 32000 by default.
+  // Logs the far end's own (`opus bitrate <bps> far <bps|none>`).
   function opusBitrate(e, bps) {
     const m = e.sdp.match(/a=rtpmap:(\d+) opus\/48000/i);
     if (!m) return;
     const fmtp = new RegExp(`^a=fmtp:${m[1]} ([^\\r\\n]*)`, 'm');
     const rtpmap = new RegExp(`^(a=rtpmap:${m[1]} [^\\r\\n]*)`, 'm');
+    const has = e.sdp.match(fmtp);
+    const far = has && has[1].match(/maxaveragebitrate=(\d+)/);
     const params = (ps) => ps.split(';').map((p) => p.trim())
       .filter((p) => p && !p.startsWith('maxaveragebitrate='))
       .concat([`maxaveragebitrate=${bps}`]).join(';');
-    e.sdp = fmtp.test(e.sdp)
+    e.sdp = has
       ? e.sdp.replace(fmtp, (l, ps) => `a=fmtp:${m[1]} ${params(ps)}`)
       : e.sdp.replace(rtpmap, `$1\r\na=fmtp:${m[1]} ${params('')}`);
-    log(`opus bitrate ${bps}`);
+    log(`opus bitrate ${bps} far ${far ? far[1] : 'none'}`);
   }
 
   async function stats(pc) {
@@ -182,6 +186,7 @@
   }
 
   window.peer = (o) => new Promise((resolve) => {
+    log(`clock ${Date.now()}`);
     if (o.debug) JsSIP.debug.enable('JsSIP:*');
     else JsSIP.debug.disable();
     const rec = recorder(o.rate);
@@ -220,10 +225,11 @@
         watch(e.peerconnection, rec);
       },
       sdp: (e) => {
+        // as it came, then as the browser takes it
+        sdp(e);
         if (e.originator === 'remote' && o.opusBitrate) {
           opusBitrate(e, o.opusBitrate);
         }
-        sdp(e);
       },
       progress: () => log('state progress'),
       accepted: () => log('state accepted'),

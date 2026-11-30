@@ -43,7 +43,7 @@
 -export([ivr/1, ivr/2, in_ivr/4, in_ivr/5, joined/0, left/1, check/1]).
 -export([media_ip/0]).
 -export([early/2, tail/2, both_ways/2, same_codec/3, stamp/2, since/2]).
--export([nothing/1, transcode/1, hears/4, once_up/2]).
+-export([nothing/1, transcode/1, once_up/4, g722/1]).
 
 -define(HD, chappe_mrf_hd_live_SUITE).
 -define(PIN, chappe_mrf_pin_live_SUITE).
@@ -508,34 +508,39 @@ webrtc_style_opus(Config) ->
     check([hears(R, a, b, fun early/2), once_up(R, srtp_up(log(R, a)))]),
     same_codec(R, [a, b], <<"OPUS">>).
 
-%% B to A once A's SRTP is up Ms into A's recording: B first heard
-%% within ?FIRST_HEARD_MS of it, then a whole 3 s window from 1 s after
-%% that, judged.
-once_up(R, {ok, Ms}) ->
-    #{a := #{rec := Rec, opts := #{rate := Rate}}} = R,
+%% B to A once A's SRTP is up Ms into A's recording, B's whole band.
+once_up(R, Up) ->
+    once_up(R, {b, a}, ?RATE, Up).
+
+%% From to To once To's media is up Ms into To's recording: From first
+%% heard within ?FIRST_HEARD_MS of it, then a whole 3 s window from 1 s
+%% after that, judged as sent at RateIn (?PIN:judge/3's: 8000 for a path
+%% that keeps the narrow band only).
+once_up(R, {From, To}, RateIn, {ok, Ms}) ->
+    #{To := #{rec := Rec, opts := #{rate := Rate}}} = R,
     Tail = lists:nthtail(min(Ms * Rate div 1000, length(Rec)), Rec),
     At = ?HD:heard_at(Tail, Rate),
-    ct:log("A's SRTP is up ~b ms into its recording, B heard ~p ms after", [
-        Ms, At
+    ct:log("~p's media is up ~b ms into its recording, ~p heard ~p ms after", [
+        To, Ms, From, At
     ]),
     case At of
         none ->
-            {{b, a}, {error, never_heard}};
+            {{From, To}, {error, never_heard}};
         Late when Late > ?FIRST_HEARD_MS ->
-            {{b, a}, {error, {heard_late, Late}}};
+            {{From, To}, {error, {heard_late, Late}}};
         _ ->
             Window = lists:sublist(
                 Tail, (At + 1000) * Rate div 1000 + 1, 3 * Rate
             ),
             case length(Window) of
                 N when N =:= 3 * Rate ->
-                    {{b, a}, ?PIN:judge(?RATE, Rate, Window)};
+                    {{From, To}, ?PIN:judge(RateIn, Rate, Window)};
                 N ->
-                    {{b, a}, {error, {short_window, N}}}
+                    {{From, To}, {error, {short_window, N}}}
             end
     end;
-once_up(_R, error) ->
-    {{b, a}, {error, no_srtp_in_log}}.
+once_up(_R, Way, _RateIn, error) ->
+    {Way, {error, no_media_up_in_log}}.
 
 %% When a DTLS-SRTP phone can hear: the ms from its first media update,
 %% where its recording starts (hd.sh --auto-rec), to the end of its SRTP
@@ -689,7 +694,8 @@ own(Test, Ep) ->
 %% RouteOpts} for a route with options, chappe_sip:handle/3's). Once the
 %% call is up During(B2b) runs. After the phones ended, the lab must be
 %% as it was. #{during => what During returned, events => the call's
-%% events, Name => #{opts, rec, log}}.
+%% events, Name => #{opts, rec, log, exit}}, exit the phone's status. A
+%% phone that wrote no recording fails the case.
 run(Config, Phones, Handler, During) ->
     %% what a case before left is gone (an endpoint lingers 30 s)
     Base = left(#{rtpe => 0, fs1 => 0, fs2 => 0}, lab(), 80),
@@ -702,7 +708,7 @@ run(Config, Phones, Handler, During) ->
         after 40000 -> ct:fail(no_call)
         end,
     Got = During(B2b),
-    [?HD:wait_pjsua(P, 90000) || P <- Ps],
+    Exits = [{N, ?HD:wait_pjsua(P, 90000)} || {N, _} = P <- Ps],
     Owner ! stop,
     Events = events(),
     ct:log("the call's events ~p", [Events]),
@@ -713,10 +719,9 @@ run(Config, Phones, Handler, During) ->
     Got1 = [
         {N, #{
             opts => Opts,
-            rec => ?HD:wav_samples(
-                filename:join(Dir, atom_to_list(N) ++ ".wav")
-            ),
-            log => phone_log(Dir, N, Opts)
+            rec => recording(Dir, N),
+            log => phone_log(Dir, N, Opts),
+            exit => proplists:get_value(N, Exits)
         }}
      || {N, Opts, _} <- Phones
     ],
@@ -783,6 +788,13 @@ start(Config, [{Name, Opts, User} | Rest]) ->
 
 container(Name, Opts) ->
     maps:get(container, Opts, ?HD:container(Name)).
+
+recording(Dir, Name) ->
+    Path = filename:join(Dir, atom_to_list(Name) ++ ".wav"),
+    case filelib:is_regular(Path) of
+        true -> ?HD:wav_samples(Path);
+        false -> ct:fail({no_recording, Name, Path})
+    end.
 
 %% the log a phone writes next to its recording, named after its container
 phone_log(Dir, Name, Opts) ->

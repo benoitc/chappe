@@ -115,7 +115,9 @@ async function main() {
     fs.writeSync(out, `${line}\n`);
     process.stdout.write(`${line}\n`);
   };
-  let browser;
+  let browser = null;
+  let srv = null;
+  let r = { ok: false, wav: '' };
   try {
     browser = await chromium.launch({
       headless: true,
@@ -131,19 +133,12 @@ async function main() {
         '--disable-features=WebRtcHideLocalIpsWithMdns',
       ],
     });
-  } catch (e) {
-    log(`launcher error ${e.message}`);
-    fs.writeFileSync(o.rec, emptyWav(rate));
-    return 2;
-  }
-  log(`launcher chromium ${browser.version()}`);
-  const page = await browser.newPage();
-  page.on('console', (m) => log(`console ${m.type()} ${m.text()}`));
-  page.on('pageerror', (e) => log(`pageerror ${e.message}`));
-  await page.exposeFunction('chappeLog', log);
-  const srv = await serve();
-  let r = { ok: false, wav: '' };
-  try {
+    log(`launcher chromium ${browser.version()}`);
+    const page = await browser.newPage();
+    page.on('console', (m) => log(`console ${m.type()} ${m.text()}`));
+    page.on('pageerror', (e) => log(`pageerror ${e.message}`));
+    await page.exposeFunction('chappeLog', log);
+    srv = await serve();
     await page.goto(`http://localhost:${srv.address().port}/`);
     r = await page.evaluate((p) => window.peer(p), {
       ws: o.ws,
@@ -160,9 +155,11 @@ async function main() {
   } catch (e) {
     log(`launcher error ${e.message}`);
   }
+  // a recording in every case, so the far end's judge says what it lacks
   fs.writeFileSync(o.rec, r.wav ? Buffer.from(r.wav, 'base64') : emptyWav(rate));
-  await browser.close();
-  srv.close();
+  if (srv) srv.close();
+  if (!browser) return 2;
+  await browser.close().catch((e) => log(`launcher error ${e.message}`));
   return r.ok ? 0 : 1;
 }
 

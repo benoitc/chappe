@@ -29,7 +29,6 @@
 -export([browser_to_g722_phone/1, browser_in_hd_room/1]).
 
 -define(HD, chappe_mrf_hd_live_SUITE).
--define(PIN, chappe_mrf_pin_live_SUITE).
 -define(CALL, chappe_mrf_call_hd_live_SUITE).
 -define(RATE, 16000).
 
@@ -37,22 +36,24 @@ all() ->
     [browser_to_g722_phone, browser_in_hd_room].
 
 %% The browser image of this checkout, built once before the first call
-%% (lab_image.sh, as the pjsua's), and this node's WebSocket listener. A
-%% browser image that does not build fails the suite, and leaves the node
-%% as the next suite expects it.
+%% (lab_image.sh, as the pjsua's), and this node's WebSocket listener on
+%% loopback, where the browser of the host's network reaches it. A browser
+%% image that does not build, or a listener that does not start, fails
+%% the suite and leaves the node as the next suite expects it.
 init_per_suite(Config) ->
     case ?HD:init_per_suite(Config) of
         {skip, _} = Skip ->
             Skip;
         Config1 ->
-            case browser_image() of
-                ok ->
-                    Ws = ?HD:env_port("MRF_WS_PORT", 17086),
-                    ok = chappe_sip:ws_listen(#{port => Ws}),
-                    [{ws_port, Ws}, {browser_sh, browser_sh()} | Config1];
-                {error, Out} ->
+            Ws = ?HD:env_port("MRF_WS_PORT", 17086),
+            maybe
+                ok ?= browser_image(),
+                ok ?= chappe_sip:ws_listen(#{port => Ws, ip => {127, 0, 0, 1}}),
+                [{ws_port, Ws}, {browser_sh, browser_sh()} | Config1]
+            else
+                Err ->
                     _ = ?HD:end_per_suite(Config1),
-                    {fail, {browser_image, Out}}
+                    {fail, Err}
             end
     end.
 
@@ -79,7 +80,7 @@ end_per_testcase(Case, Config) ->
 browser_to_g722_phone(Config) ->
     R = ?CALL:run(
         Config,
-        ?CALL:two(browser(#{codecs => "opus"}), g722(#{})),
+        ?CALL:two(browser(#{codecs => "opus"}), ?CALL:g722(#{})),
         ?CALL:b2b(#{
             media => anchor,
             anchor_params => #{
@@ -88,21 +89,12 @@ browser_to_g722_phone(Config) ->
         }),
         fun ?CALL:nothing/1
     ),
-    #{a := #{rec := RecA}} = R,
-    ?CALL:check(
-        browser_leg(R) ++
-            [
-                ?CALL:hears(R, a, b, fun first_heard/2),
-                {{b, a}, ?PIN:judge(8000, ?RATE, first_heard(RecA, ?RATE))}
-            ]
-    ),
+    ?CALL:check(browser_leg(R) ++ both_ways(R, 8000)),
     ?CALL:same_codec(R, [b], <<"G722">>).
 
 %% The browser, offering every codec it has (Opus first), and a G.722
 %% pjsua in a native 16 kHz room: rtpengine converts each to the mixer's
-%% L16 and back. Each hears the other's whole band: B the browser from
-%% where its audio first comes, the browser B within 1.5 s of its DTLS
-%% being up (once_up/2).
+%% L16 and back. Each hears the other's whole band.
 browser_in_hd_room(Config) ->
     {ok, Conf} = chappe_mrf:conference(<<"browser-hd-room">>, #{
         rate => 16000, anchor_params => #{b => ?CALL:host()}
@@ -110,7 +102,7 @@ browser_in_hd_room(Config) ->
     R = ?CALL:run(
         Config,
         [
-            {b, g722(#{dur => 30}), <<"room">>},
+            {b, ?CALL:g722(#{dur => 30}), <<"room">>},
             {a, browser(#{dur => 12}), <<"room">>}
         ],
         room(Conf),
@@ -119,15 +111,20 @@ browser_in_hd_room(Config) ->
     ok = chappe_mrf_conf:stop(Conf),
     ct:log("joins ~p", [maps:get(during, R)]),
     ?assertMatch([{ok, _}, {ok, _}], maps:get(during, R)),
-    #{a := #{log := Log}} = R,
-    ?CALL:check(
-        browser_leg(R) ++
-            [
-                ?CALL:hears(R, a, b, fun first_heard/2),
-                ?CALL:once_up(R, dtls_up(Log))
-            ]
-    ),
+    ?CALL:check(browser_leg(R) ++ both_ways(R, ?RATE)),
     ?CALL:same_codec(R, [b], <<"G722">>).
+
+%% Each way judged once the browser's media is up (once_up/4): in the
+%% browser's recording at its DTLS being up, in B's at the same instant
+%% on the clock. The far end is first heard within 1.5 s of it, then a
+%% whole 3 s window from 1 s after is judged: the browser's band at B,
+%% B's at the browser as sent at RateBA (8000: the narrow band only).
+both_ways(R, RateBA) ->
+    #{a := #{log := LogA}, b := #{log := LogB}} = R,
+    [
+        ?CALL:once_up(R, {a, b}, ?RATE, up_at_b(LogA, LogB)),
+        ?CALL:once_up(R, {b, a}, RateBA, dtls_up(LogA))
+    ].
 
 %% ---- the browser ----
 
@@ -148,9 +145,6 @@ browser(Extra) ->
         },
         Extra
     ).
-
-g722(Extra) ->
-    maps:merge(#{codec => "G722", rate => ?RATE}, Extra).
 
 %% The browser through browser.sh, in the background, as ?HD:pjsua/4
 %% starts a pjsua: its recording lands in the case's priv_dir as
@@ -255,9 +249,38 @@ joins() ->
 
 %% ---- what the browser heard and logged ----
 
-%% 3 s of Rec (at Rate) from 1 s after the far end's audio came in
-first_heard(Rec, Rate) ->
-    ?HD:heard(Rec, Rate, 3).
+%% Where the browser's media is up in B's recording: from B's first
+%% media update, where its recording starts (the time of day of its pjsua
+%% log), to the browser's DTLS being up (its page's clock, put on the time
+%% of day by the page's clock line). Both containers read the host's
+%% clock.
+up_at_b(LogA, LogB) ->
+    case
+        {
+            ?CALL:stamp(LogB, <<"Audio updated, stream #0">>),
+            wall(LogA, <<"dtls connected">>)
+        }
+    of
+        {{ok, T0}, {ok, T1}} -> {ok, ?CALL:since(T0, T1)};
+        _ -> error
+    end.
+
+%% the time of day, in ms, of the browser's first log line of What
+wall(Log, What) ->
+    case
+        {
+            re:run(Log, <<"(?m)^([0-9]+) clock ([0-9]+)">>, [
+                {capture, all_but_first, binary}
+            ]),
+            stamp(Log, What)
+        }
+    of
+        {{match, [Page, Epoch]}, {ok, T}} ->
+            Ms = binary_to_integer(Epoch) + T - binary_to_integer(Page),
+            {ok, Ms rem 86400000};
+        _ ->
+            error
+    end.
 
 %% The ms from the browser's first remote track, where its recording
 %% starts, to its DTLS transport being connected, both on the page's
@@ -278,20 +301,50 @@ stamp(Log, What) ->
         nomatch -> error
     end.
 
-%% the browser's leg as its log tells it: DTLS up, Opus both ways
+%% The browser's leg as its log tells it: DTLS up, Opus both ways, the
+%% call ended by the browser's hang-up, and the browser exited 0. Its
+%% Opus rate is its own (opus_bps): chappe's answer, as the browser got
+%% it, must not ask for less, which the browser's rate would hide.
 browser_leg(R) ->
-    #{a := #{log := Log}} = R,
+    #{a := #{log := Log, exit := Exit, opts := #{opus_bps := Bps}}} = R,
     [
         {{browser, What}, logged(Log, Line)}
      || {What, Line} <- [
             {dtls, <<" dtls connected">>},
             {opus_in, <<" codec in audio/opus/48000">>},
-            {opus_out, <<" codec out audio/opus/48000">>}
+            {opus_out, <<" codec out audio/opus/48000">>},
+            {ended, <<" state ended local ">>}
         ]
-    ].
+    ] ++
+        [
+            {{browser, exit}, exited(Exit)},
+            {{browser, far_bitrate}, far_bitrate(Log, Bps)}
+        ].
 
 logged(Log, Line) ->
     case binary:match(Log, Line) of
         nomatch -> {error, not_logged};
         _ -> ok
+    end.
+
+exited(0) -> ok;
+exited(S) -> {error, {exit_status, S}}.
+
+%% the maxaveragebitrate of the far end's SDP, which the page logs before
+%% it sets its own
+far_bitrate(Log, Bps) ->
+    case
+        re:run(Log, <<"(?m)^[0-9]+ opus bitrate [0-9]+ far ([0-9]+|none)">>, [
+            {capture, all_but_first, binary}
+        ])
+    of
+        {match, [<<"none">>]} ->
+            ok;
+        {match, [Far]} ->
+            case binary_to_integer(Far) of
+                N when N < Bps -> {error, {far_end_asks, N}};
+                _ -> ok
+            end;
+        nomatch ->
+            {error, not_logged}
     end.
