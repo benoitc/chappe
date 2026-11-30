@@ -12,6 +12,9 @@ demo/sbc/recordings/
 cluster_data/
 apps/*/c_src/build/
 apps/*/interop/node_modules/
+# the browser peer's npm install and the JsSIP bundle its image builds
+apps/chappe_mrf/interop/browser/node_modules/
+apps/chappe_mrf/interop/browser/www/jssip.js
 *.dSYM/
 
 # sofia-sip: track the portable autoreconf output (configure, Makefile.in,

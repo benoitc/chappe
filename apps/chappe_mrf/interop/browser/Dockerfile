@@ -7,11 +7,16 @@
 # expects. JsSIP and its dependencies come from package-lock.json; esbuild
 # bundles JsSIP for the page, which the launcher serves at
 # http://localhost:PORT/ (a secure context). browser.sh runs it.
+#
+# npm runs no package script: esbuild's native binary is the
+# @esbuild/<platform> package npm installs from the lock (its version
+# and sha512 pinned there), which esbuild's command finds without its
+# install script.
 FROM mcr.microsoft.com/playwright:v1.65.1-noble@sha256:1507cbfc550a63a6b7396791ca4f00df17beb56342d2447b3f106c306f525579
 
 WORKDIR /app
 COPY package.json package-lock.json ./
-RUN npm ci --no-audit --no-fund
+RUN npm ci --ignore-scripts --no-audit --no-fund
 COPY bundle.js browser.js ./
 COPY www ./www
 RUN npx esbuild bundle.js --bundle --minify --format=iife \
