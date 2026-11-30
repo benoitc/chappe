@@ -37,6 +37,11 @@
 %% the store the recording server writes to: chappe_audio_store, each
 %% write timed for the case
 -export([open/2, write/2, close/2]).
+%% the phones and the judges of a stream, which
+%% chappe_mrf_services_hd_live_SUITE shares
+-export([phone/5, mark/1, marks/4, mark_level/3, stored_band/2]).
+-export([want_rate/2, settled_wav/1, told/1, ivr_endpoint/0, yes/1]).
+-export([probe/1, now_ms/0]).
 
 -define(HD, chappe_mrf_hd_live_SUITE).
 -define(PIN, chappe_mrf_pin_live_SUITE).
