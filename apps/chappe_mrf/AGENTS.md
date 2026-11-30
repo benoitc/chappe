@@ -15,6 +15,7 @@ and `chappe_mix`. Facade module:
 Modules: `chappe_mrf` (setup, connect_caller, create_endpoint, bridge, the
 endpoint commands), `chappe_mrf_endpoint` (one gen_statem per FreeSWITCH
 channel: correlation, answer, events to the owner, cleanup),
+`chappe_mrf_hold` (music on hold of an endpoint, played by rtpengine),
 `chappe_mrf_esl` (the outbound socket handler that finds the endpoint by
 X-Chappe-Call), `chappe_mrf_registry` (the ETS table of who waits for
 what), `chappe_mrf_conf` (one gen_server per conference),

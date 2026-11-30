@@ -147,7 +147,7 @@ and waits for a digit:
 | 2 | you move to a new FreeSWITCH endpoint that echoes you |
 | 3 | you join `demo-native`, a conference on chappe_mix behind rtpengine |
 | 4 | you enter the PIN `1234` and join `demo-fs`, a mod_conference room |
-| 7 | you are on hold for 10 s with FreeSWITCH's music, then the menu again |
+| 7 | you are on hold for 10 s with music from rtpengine, then the menu again |
 | 8 | you speak for 10 s while the demo prints your level, from a fork into chappe_audio |
 | 9 | you leave a message after the beep and press `#` (or stay silent for 5 s); it is recorded at 16 kHz, plays back, then the menu again. The whole exchange is also recorded in stereo: you on the left, the prompt and the playback on the right |
 
@@ -237,16 +237,16 @@ passes, the probe came back in wideband.
 ## Hold, echo and voicemail in HD
 
 The IVR's services keep HD: a key stops a prompt, the echo, music on hold
-from FreeSWITCH and from rtpengine, and a voicemail. Use these steps to
+from rtpengine, and a voicemail. Use these steps to
 hear each one in wideband from a G.722 or Opus phone, and at 8 kHz from a
 PCMU one.
 
 1. Call `2000` and press a key while the menu plays. The menu stops at
    once (FreeSWITCH's `play_and_get_digits` reads the key).
 2. Press 2 for the echo: your voice comes back in wideband.
-3. Call again and press 7. You are on hold for 10 s with FreeSWITCH's
-   music in wideband (`chappe_mrf:hold/2`, the node's
-   `local_stream://moh`), then the menu plays again:
+3. Call again and press 7. You are on hold for 10 s with the demo's
+   music in wideband: `chappe_mrf:hold/2` has rtpengine play it to you,
+   and FreeSWITCH is told nothing. Then the menu plays again:
 
    ```
    demo: call 5c1f...@...: on hold for 10 s
@@ -274,18 +274,9 @@ PCMU one.
    with the narrow band your phone sent.
 
 - The music is the demo's own: an 8 s arpeggio written at start as one
-  file per rate in `_build/demo-media/moh-src/8000`, `16000` and `48000`.
-  FreeSWITCH plays the one at your channel's rate (8000 for G.711, 16000
-  for G.722, 48000 for Opus), rtpengine the 16 kHz one
-  (`--audio-player=play-media` encodes it to your codec).
-- FreeSWITCH's `moh` folders, `_build/demo-media/moh/<rate>`, hold a
-  playlist (`demo-moh.loc`) that repeats the file for 10 hours:
-  mod_local_stream waits 1 s each time it starts its folder over. The
-  stream runs from the module's load, so the pause still comes, once
-  every 10 hours; with the 8 s file alone in the folder it would come
-  every 9 s.
-- The `mrf` extension sets `send_silence_when_idle` before handing the
-  channel to the demo: `hold/2` needs it
+  16 kHz file, `_build/demo-media/demo-moh.wav`, which rtpengine reads as
+  `/media/demo-moh.wav`. rtpengine's `--audio-player=play-media` encodes
+  it to your codec: wideband for G.722 and Opus, 8 kHz for G.711
   ([Music on hold](../../apps/chappe_mrf/docs/guides/music-on-hold.md)).
 - `apps/chappe_mrf/test/chappe_mrf_services_hd_live_SUITE.erl` proves the
   same steps with pjsua phones (`make interop-mrf`).

@@ -78,6 +78,10 @@
     hold_music/1,
     stop_play_list/1,
     hold_ends/1,
+    hold_through_bridge/1,
+    hold_kept_on_failed_bridge/1,
+    hold_kept_on_failed_stop/1,
+    hold_and_other_apps/1,
     record_voicemail/1,
     owner_events/1,
     call_ref/1,
@@ -153,6 +157,8 @@
 ]).
 
 -define(F, chappe_mrf_fake).
+%% the music of the hold cases, a file rtpengine reads
+-define(MOH, <<"/media/moh.wav">>).
 -define(FAULTS, chappe_mrf_faults).
 
 all() ->
@@ -218,6 +224,10 @@ all() ->
         hold_music,
         stop_play_list,
         hold_ends,
+        hold_through_bridge,
+        hold_kept_on_failed_bridge,
+        hold_kept_on_failed_stop,
+        hold_and_other_apps,
         record_voicemail,
         owner_events,
         call_ref,
@@ -2923,98 +2933,274 @@ stop_play_list(Config) ->
     no_fs_cmd(<<"/media/c.wav">>, 100),
     ok = chappe_mrf:destroy(Ep).
 
-%% hold/2 displaces what the endpoint sends with the configured music
-%% (or the given one) until unhold/1: two api commands, no application.
-%% No channel variable changes and no uuid_hold goes out; modify(Ep,
-%% hold) still sends uuid_hold.
+%% hold/2 plays the music to the endpoint's caller through rtpengine
+%% (chappe_sip_b2b:music_to_peer/2 on the endpoint's leg, so toward leg
+%% A), and FreeSWITCH gets no command for it; unhold/1 stops it. A second
+%% hold is already_held, an unhold with none not_held. Without music the
+%% application's hold_music plays, and with neither hold/2 is no_music.
+%% An endpoint no call carries has no caller to play to, and a direct
+%% call no rtpengine to play from. modify(Ep, hold) still sends uuid_hold.
 %% req: MRF-35
 hold_music(Config) ->
-    {ok, Ep} = chappe_mrf:create_endpoint(#{targets => [{fs1, fs_uri(Config)}]}),
+    ivr(Config),
+    {Ua, Ep, B2b, Owner} = call_in(Config),
     {ok, Uuid} = chappe_mrf:uuid(Ep),
-    ok = chappe_mrf:hold(Ep, #{}),
+    Run = fun(F) -> in_owner(Owner, F) end,
+    _ = media_cmds(),
+    ok = flush_fs(),
+    ok = Run(fun() -> chappe_mrf:hold(Ep, #{music => ?MOH}) end),
+    ?assertMatch(
+        [#{<<"command">> := <<"play media">>, <<"file">> := ?MOH}],
+        media_cmds()
+    ),
+    ?assertMatch(#{music := #{a := ?MOH}}, chappe_sip_b2b:info(B2b)),
     ?assertEqual(
-        <<"api uuid_displace ", Uuid/binary, " start local_stream://moh 0 l">>,
-        fs_api(<<"uuid_displace">>)
+        {error, already_held},
+        Run(fun() -> chappe_mrf:hold(Ep, #{music => ?MOH}) end)
     ),
-    ?assertEqual({error, already_held}, chappe_mrf:hold(Ep, #{})),
-    ok = chappe_mrf:unhold(Ep),
-    ?assertEqual(
-        <<"api uuid_displace ", Uuid/binary, " stop local_stream://moh">>,
-        fs_api(<<"uuid_displace">>)
-    ),
-    ?assertEqual({error, not_held}, chappe_mrf:unhold(Ep)),
-    ok = chappe_mrf:hold(Ep, #{music => <<"local_stream://moh/16000">>}),
-    _ = fs_api(
-        <<"uuid_displace ", Uuid/binary, " start local_stream://moh/16000">>
-    ),
-    ok = chappe_mrf:unhold(Ep),
-    _ = fs_api(<<"uuid_displace ", Uuid/binary, " stop">>),
-    ?assertEqual(
-        {error, {bad_option, music}},
-        chappe_mrf:hold(Ep, #{music => <<"/media/${x}.wav">>})
-    ),
-    no_fs_cmd(<<"execute-app-name: playback">>, 100),
-    no_fs_cmd(<<"uuid_hold">>, 100),
-    no_fs_cmd(<<"hold_music=">>, 100),
+    ok = Run(fun() -> chappe_mrf:unhold(Ep) end),
+    ?assertMatch([#{<<"command">> := <<"stop media">>}], media_cmds()),
+    ?assertEqual(#{}, maps:get(music, chappe_sip_b2b:info(B2b))),
+    ?assertEqual({error, not_held}, Run(fun() -> chappe_mrf:unhold(Ep) end)),
+    no_fs_any(200),
+    ?assertEqual({error, no_music}, Run(fun() -> chappe_mrf:hold(Ep, #{}) end)),
+    ok = application:set_env(chappe_mrf, hold_music, <<"/media/app-moh.wav">>),
+    try
+        ok = Run(fun() -> chappe_mrf:hold(Ep, #{}) end)
+    after
+        application:unset_env(chappe_mrf, hold_music)
+    end,
+    ?assertMatch([#{<<"file">> := <<"/media/app-moh.wav">>}], media_cmds()),
+    ok = Run(fun() -> chappe_mrf:unhold(Ep) end),
+    [
+        ?assertEqual(
+            {error, {bad_option, music}},
+            Run(fun() -> chappe_mrf:hold(Ep, #{music => Bad}) end)
+        )
+     || Bad <- [<<>>, "/media/moh.wav", 42]
+    ],
     ok = chappe_mrf:modify(Ep, hold),
     ?assertEqual(<<"api uuid_hold ", Uuid/binary>>, fs_api(<<"uuid_hold">>)),
     ok = chappe_mrf:modify(Ep, unhold),
     ?assertEqual(
         <<"api uuid_hold off ", Uuid/binary>>, fs_api(<<"uuid_hold">>)
     ),
-    ok = chappe_mrf:destroy(Ep).
+    ?F:ua_bye(Ua),
+    _ = owner_msg({hangup, <<"NORMAL_CLEARING">>}),
+    Owner ! stop,
+    {ok, Lone} = chappe_mrf:create_endpoint(#{
+        targets => [{fs1, fs_uri(Config)}]
+    }),
+    ?assertEqual({error, no_call}, chappe_mrf:hold(Lone, #{music => ?MOH})),
+    ok = chappe_mrf:destroy(Lone),
+    ivr(Config, #{media => direct}),
+    {Ua2, Ep2, _, Owner2} = call_in(Config),
+    ?assertEqual(
+        {error, not_anchored},
+        in_owner(Owner2, fun() -> chappe_mrf:hold(Ep2, #{music => ?MOH}) end)
+    ),
+    ?F:ua_bye(Ua2),
+    Owner2 ! stop.
 
-%% A music the node cannot open is refused by hold/2. A hold ends when
-%% another command comes (the music's stop goes out before it, nothing
-%% waits behind the music) and on stop_play/1; the owner hears each as
-%% {unheld, Why}. An owner that dies while held has its session
-%% recording stopped by the api (uuid_record stop), then the channel
-%% killed.
+%% A hold ends by itself: a play sent while held stops the music before
+%% FreeSWITCH gets the play, and the owner gets {unheld, {exec,
+%% <<"playback">>}}; stop_play during a hold is an unhold, {unheld,
+%% stopped}, and breaks nothing; a hangup while held is {unheld, hangup},
+%% and hold/2 and unhold/1 are then {error, hangup}. rtpengine's refusal
+%% of the file is hold/2's result, and the endpoint is not held then.
 %% req: MRF-35
 hold_ends(Config) ->
     ivr(Config),
     {Ua, Ep, _B2b, Owner} = call_in(Config),
-    {ok, Uuid} = chappe_mrf:uuid(Ep),
-    Hold = fun(Opts) ->
-        in_owner(Owner, fun() -> chappe_mrf:hold(Ep, Opts) end)
-    end,
-    Stop = <<"api uuid_displace ", Uuid/binary, " stop local_stream://moh">>,
-    ?assertEqual(
-        {error, {music, <<"-ERR Cannot displace session!">>}},
-        Hold(#{music => <<"/media/missing.wav">>})
-    ),
-    _ = fs_api(<<"uuid_displace ", Uuid/binary, " start /media/missing.wav">>),
-    ok = Hold(#{}),
-    _ = fs_api(<<"uuid_displace ", Uuid/binary, " start">>),
-    ok = in_owner(Owner, fun() -> chappe_mrf:play(Ep, <<"/media/a.wav">>) end),
-    ?assertEqual(Stop, fs_api(<<"uuid_displace">>)),
+    Run = fun(F) -> in_owner(Owner, F) end,
+    Hold = fun() -> Run(fun() -> chappe_mrf:hold(Ep, #{music => ?MOH}) end) end,
+    ok = ?F:rtpe_fail(?config(rtpe, Config), #{<<"play media">> => error}),
+    ?assertMatch({error, _}, Hold()),
+    ok = ?F:rtpe_fail(?config(rtpe, Config), #{}),
+    ?assertEqual({error, not_held}, Run(fun() -> chappe_mrf:unhold(Ep) end)),
+    ok = Hold(),
+    _ = media_cmds(),
+    ok = Run(fun() -> chappe_mrf:play(Ep, <<"/media/a.wav">>) end),
+    ?assertEqual([stop, play], stop_then_play()),
     ?assertEqual({unheld, {exec, <<"playback">>}}, owner_unheld(Ep)),
-    ok = Hold(#{}),
-    _ = fs_api(<<"uuid_displace ", Uuid/binary, " start">>),
-    ok = in_owner(Owner, fun() -> chappe_mrf:stop_play(Ep) end),
-    ?assertEqual(Stop, fs_api(<<"uuid_displace">>)),
+    ?assertEqual({error, not_held}, Run(fun() -> chappe_mrf:unhold(Ep) end)),
+    ok = Hold(),
+    _ = media_cmds(),
+    ok = Run(fun() -> chappe_mrf:stop_play(Ep) end),
+    ?assertMatch([#{<<"command">> := <<"stop media">>}], media_cmds()),
     ?assertEqual({unheld, stopped}, owner_unheld(Ep)),
+    no_fs_cmd(<<"uuid_break">>, 100),
+    ?assertEqual({error, not_held}, Run(fun() -> chappe_mrf:unhold(Ep) end)),
+    ok = Hold(),
+    ?F:ua_bye(Ua),
+    ?assertEqual({unheld, hangup}, owner_unheld(Ep)),
+    _ = owner_msg({hangup, <<"NORMAL_CLEARING">>}),
+    ?assertEqual({error, hangup}, Hold()),
+    ?assertEqual({error, hangup}, Run(fun() -> chappe_mrf:unhold(Ep) end)),
+    Owner ! stop.
+
+%% The held caller is bridged to a callee: it hears the music while the
+%% callee rings (no stop reaches rtpengine before the callee's INVITE),
+%% the callee's answer stops it, and the owner hears the hold ended,
+%% moved, before the endpoint's channel goes (no {unheld, hangup}).
+%% req: MRF-35
+hold_through_bridge(Config) ->
+    {_Callee, CP} = ?F:callee_start(<<"agent">>),
+    ivr(Config),
+    {Ua, Ep, B2b, Owner} = call_in(Config),
+    ok = in_owner(Owner, fun() -> chappe_mrf:hold(Ep, #{music => ?MOH}) end),
+    _ = media_cmds(),
+    Agent = <<"sip:agent@127.0.0.1:", (integer_to_binary(CP))/binary>>,
+    ok = chappe_mrf:bridge(B2b, Agent),
+    ?assertEqual([invite, stop], invite_then_stop()),
+    ?assertEqual({unheld, moved}, owner_unheld(Ep)),
+    _ = owner_msg({hangup, <<"NORMAL_CLEARING">>}),
+    receive
+        {owner, {chappe_mrf, Ep, {unheld, _}} = M} -> ct:fail({unexpected, M})
+    after 300 -> ok
+    end,
+    ?F:ua_bye(Ua),
+    Owner ! stop.
+
+%% The callee refuses the bridge: the caller kept the music the whole
+%% time (no stop reached rtpengine), the endpoint is still held, and
+%% unhold/1 stops the music.
+%% req: MRF-35
+hold_kept_on_failed_bridge(Config) ->
+    {_Callee, CP} = ?F:callee_start(<<"busy">>),
+    ivr(Config),
+    {Ua, Ep, B2b, Owner} = call_in(Config),
+    Run = fun(F) -> in_owner(Owner, F) end,
+    ok = Run(fun() -> chappe_mrf:hold(Ep, #{music => ?MOH}) end),
+    _ = media_cmds(),
+    Busy = <<"sip:busy@127.0.0.1:", (integer_to_binary(CP))/binary>>,
+    ?assertMatch({error, _}, chappe_mrf:bridge(B2b, Busy)),
+    ?assertEqual([], media_cmds()),
+    ?assertMatch(#{music := #{a := ?MOH}}, chappe_sip_b2b:info(B2b)),
     ?assertEqual(
-        {error, not_held}, in_owner(Owner, fun() -> chappe_mrf:unhold(Ep) end)
+        {error, already_held},
+        Run(fun() -> chappe_mrf:hold(Ep, #{music => ?MOH}) end)
     ),
-    ok = in_owner(Owner, fun() ->
-        chappe_mrf:record_session(Ep, <<"/media/s.wav">>, #{store => default})
-    end),
-    ok = Hold(#{}),
-    _ = fs_api(<<"uuid_displace ", Uuid/binary, " start">>),
-    exit(Owner, kill),
-    ?assertEqual(
-        <<"api uuid_record ", Uuid/binary, " stop /media/s.wav">>,
-        fs_api(<<"uuid_record">>)
+    ok = Run(fun() -> chappe_mrf:unhold(Ep) end),
+    ?assertMatch([#{<<"command">> := <<"stop media">>}], media_cmds()),
+    ?F:ua_bye(Ua),
+    Owner ! stop.
+
+%% rtpengine fails the music's stop: unhold/1 and a play sent while held
+%% return the error, the play does not go out, and the endpoint stays
+%% held, so the next unhold/1 stops the music. A play that rtpengine
+%% never answers counts as held: hold/2 is timeout, and unhold/1 then
+%% stops what may play.
+%% req: MRF-35
+hold_kept_on_failed_stop(Config) ->
+    ivr(Config),
+    {Ua, Ep, _B2b, Owner} = call_in(Config),
+    Rtpe = ?config(rtpe, Config),
+    Run = fun(F) -> in_owner(Owner, F) end,
+    Hold = fun() -> Run(fun() -> chappe_mrf:hold(Ep, #{music => ?MOH}) end) end,
+    ok = Hold(),
+    ok = ?F:rtpe_fail(Rtpe, #{<<"stop media">> => error}),
+    ?assertMatch({error, _}, Run(fun() -> chappe_mrf:unhold(Ep) end)),
+    ?assertMatch(
+        {error, _}, Run(fun() -> chappe_mrf:play(Ep, <<"/media/a.wav">>) end)
     ),
-    ?assertEqual(<<"api uuid_kill ", Uuid/binary>>, fs_api(<<"uuid_kill">>)),
-    no_fs_cmd(<<"stop_record_session">>, 200),
-    _ = ua_event(Ua, bye).
+    no_fs_cmd(<<"execute-app-name: playback">>, 200),
+    ok = ?F:rtpe_fail(Rtpe, #{}),
+    ?assertEqual({error, already_held}, Hold()),
+    ok = Run(fun() -> chappe_mrf:unhold(Ep) end),
+    ok = ?F:rtpe_fail(Rtpe, #{<<"play media">> => hold}),
+    ?assertEqual({error, timeout}, Hold()),
+    ok = ?F:rtpe_fail(Rtpe, #{}),
+    ?assertEqual({error, already_held}, Hold()),
+    ok = Run(fun() -> chappe_mrf:unhold(Ep) end),
+    ?F:ua_bye(Ua),
+    Owner ! stop.
+
+%% Only an application that puts media on the channel ends a hold: a set
+%% sent while held leaves the music playing; a hangup ends the hold with
+%% the call ({unheld, hangup}), and no stop goes to rtpengine for it.
+%% req: MRF-35
+hold_and_other_apps(Config) ->
+    ivr(Config),
+    {_Ua, Ep, _B2b, Owner} = call_in(Config),
+    Run = fun(F) -> in_owner(Owner, F) end,
+    ok = Run(fun() -> chappe_mrf:hold(Ep, #{music => ?MOH}) end),
+    _ = media_cmds(),
+    {ok, _} = Run(fun() -> chappe_mrf:execute(Ep, <<"set">>, <<"a=1">>) end),
+    ?assertEqual([], media_cmds()),
+    {ok, _} = Run(fun() -> chappe_mrf:execute(Ep, "export", "b=2") end),
+    ?assertEqual([], media_cmds()),
+    _ = Run(fun() -> chappe_mrf:execute(Ep, <<"hangup">>, <<>>) end),
+    ?assertEqual({unheld, hangup}, owner_unheld(Ep)),
+    ?assertEqual([], media_cmds()),
+    Owner ! stop.
+
+%% the callee's INVITE and rtpengine's stop media, in the order the test
+%% heard of them
+invite_then_stop() ->
+    invite_then_stop([]).
+
+invite_then_stop([_, _] = Seen) ->
+    lists:reverse(Seen);
+invite_then_stop(Seen) ->
+    receive
+        {callee, invite, _} ->
+            invite_then_stop([invite | Seen]);
+        {rtpe_cmd, #{<<"command">> := <<"stop media">>}} ->
+            invite_then_stop([stop | Seen])
+    after 5000 -> ct:fail({no_invite_or_stop, Seen})
+    end.
 
 owner_unheld(Ep) ->
     receive
         {owner, {chappe_mrf, Ep, {unheld, _} = M}} -> M
     after 5000 -> ct:fail(no_unheld)
+    end.
+
+%% the play media and stop media commands rtpengine got since the last
+%% call (the others are dropped)
+media_cmds() ->
+    receive
+        {rtpe_cmd, #{<<"command">> := <<"play media">>} = C} ->
+            [C | media_cmds()];
+        {rtpe_cmd, #{<<"command">> := <<"stop media">>} = C} ->
+            [C | media_cmds()];
+        {rtpe_cmd, _} ->
+            media_cmds()
+    after 300 -> []
+    end.
+
+%% rtpengine's stop media and FreeSWITCH's playback, in the order the
+%% test heard of them (FreeSWITCH's other commands left aside)
+stop_then_play() ->
+    stop_then_play([]).
+
+stop_then_play([_, _] = Seen) ->
+    lists:reverse(Seen);
+stop_then_play(Seen) ->
+    receive
+        {rtpe_cmd, #{<<"command">> := <<"stop media">>}} ->
+            stop_then_play([stop | Seen]);
+        {fake_fs, _, _, {cmd, B}} ->
+            case has(B, <<"execute-app-name: playback">>) of
+                true -> stop_then_play([play | Seen]);
+                false -> stop_then_play(Seen)
+            end
+    after 5000 -> ct:fail({no_stop_or_play, Seen})
+    end.
+
+%% what FreeSWITCH got so far, gone, once it got nothing for 200 ms
+flush_fs() ->
+    receive
+        {fake_fs, _, _, {cmd, _}} -> flush_fs()
+    after 200 -> ok
+    end.
+
+%% FreeSWITCH gets no command at all within Ms
+no_fs_any(Ms) ->
+    receive
+        {fake_fs, _, _, {cmd, _}} = M -> ct:fail({unexpected, M})
+    after Ms -> ok
     end.
 
 %% record/3 takes the voicemail options: terminators and rate for that
@@ -3656,6 +3842,8 @@ room_caller_leg_is_conference(Config) ->
 %% A caller of the IVR (connect_caller/3) whose endpoint joins an fs
 %% room itself (join/3 with the endpoint): the call's leg B, that
 %% endpoint, is marked a conference, so no music reaches mod_conference.
+%% The endpoint was held (hold/2): the hold ends as it joins, so the
+%% caller hears the room.
 fs_endpoint_join_marks_its_call(Config) ->
     ivr(Config),
     {ok, Fs} = chappe_mrf:conference(<<"fsepmoh">>, #{
@@ -3663,7 +3851,11 @@ fs_endpoint_join_marks_its_call(Config) ->
     }),
     {Ua, Ep, B2b, Owner} = call_in(Config),
     ok = chappe_sip_b2b:music(B2b, b, <<"/media/queue.wav">>),
+    ok = in_owner(Owner, fun() -> chappe_mrf:hold(Ep, #{music => ?MOH}) end),
+    ?assertMatch(#{music := #{a := ?MOH}}, chappe_sip_b2b:info(B2b)),
     {ok, _} = chappe_mrf_conf:join(Fs, Ep, #{}),
+    ?assertEqual({unheld, {exec, <<"conference">>}}, owner_unheld(Ep)),
+    ?assertNotMatch(#{music := #{a := _}}, chappe_sip_b2b:info(B2b)),
     ?assertEqual(
         {error, conference},
         chappe_sip_b2b:music(B2b, b, <<"/media/moh.wav">>)

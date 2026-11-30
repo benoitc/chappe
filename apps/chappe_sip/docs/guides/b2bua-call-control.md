@@ -251,11 +251,43 @@ ok = chappe_sip_b2b:music(B2b, a, stop).
   conference](b2bua-reinvite.md#keep-music-out-of-a-conference)).
 - A hold or a resume leaves this music playing, and the listener keeps
   hearing only the music: stop it when the call resumes. The end of the
-  call stops it, and so does a change of party (`replace_b/3`, a
-  transfer).
+  call stops it. A change of party (`replace_b/3`, a transfer) stops it
+  toward the party that leaves at once, and toward the party that stays
+  once the new party answered; a change that fails leaves it playing.
 - Once you stop it, or rtpengine refuses your file, the hold's music
   comes back if the call is still on hold.
 - `info/1` names the file playing toward each leg under `music`.
+
+When you hold a leg's dialog but not the call, `music_to_peer/2` plays to
+the party facing that leg, in the call that carries the dialog now (an
+attended transfer may have moved it). chappe_mrf's `hold/2` plays to an
+endpoint's caller this way:
+
+```erlang
+ok = chappe_sip_b2b:music_to_peer(Dialog, <<"/media/queue.wav">>),
+%% later
+ok = chappe_sip_b2b:music_to_peer(Dialog, stop).
+```
+
+It behaves as `music/3` toward that party, and returns rtpengine's answer
+to the play: `{error, Why}` when it refuses the file. `{error,
+not_found}` when the call no longer carries the dialog on a leg,
+`{error, noproc}` once the dialog or its call is gone, `{error, timeout}`
+past 10 s (the play may still start then).
+
+The process that called it hears when that music stops other than by a
+request of its own:
+
+```erlang
+receive
+    {chappe_sip_b2b, music_to_peer, {ended, Why}} -> Why
+end.
+```
+
+`Why` is `moved` (a party of the call changed: the listener left, or the
+other party did and the new one answered), `conference` (the listener
+became a conference) or `replaced` (`music/3` or another
+`music_to_peer/2` stopped it or played in its place).
 
 For music while a party holds, `hold_music` does it all (see [Play music
 on hold](b2bua-reinvite.md#play-music-on-hold)).
@@ -290,7 +322,8 @@ ok = chappe_sip_dialog:set_owner(D, Pid).
   `relay_info_forwarded`, `replace_b_*`, `replace_leg_a_keeps_b_codec`,
   `transfer_keeps_a_codec`, `fork_replace_*`,
   `relay_async_outlives_handler`), `chappe_sip_webrtc_gateway_SUITE`
-  (`replace_b_fork_ws_udp`), `chappe_sip_b2b_moh_SUITE` (`music_*`).
+  (`replace_b_fork_ws_udp`), `chappe_sip_b2b_moh_SUITE` (`music_*`),
+  `chappe_sip_b2b_transfer_SUITE` (`attended_music_to_peer`).
 - Music: `chappe_sip_b2b_music` over `chappe_sip_media:play/2` and
   `chappe_sip_media:stop_play/2`.
 - The kept codec: `chappe_sip_b2b_media:offer/4` (`{move, Answered}`),

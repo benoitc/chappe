@@ -54,7 +54,7 @@
 -include("chappe_sip_uac.hrl").
 
 -export([create_b2bua/4, relay/1, relay/2, relay_async/2, set_media/2, info/1]).
--export([hangup/2, replace_b/3, replace_leg/4, music/3]).
+-export([hangup/2, replace_b/3, replace_leg/4, music/3, music_to_peer/2]).
 -export([set_conference/2, set_conference/3]).
 -export([call/2, call/3, contact/0, contact/1]).
 %% helpers of the chappe_sip_b2b_* modules
@@ -1287,6 +1287,33 @@ music(B2b, Leg, What) when
 music(_B2b, _Leg, _What) ->
     {error, badarg}.
 
+%% music/3 toward the party facing the leg that carries Dialog, in the
+%% call that carries it now (the dialog's owner): a dialog an attended
+%% transfer moved into another call plays there, to whoever faces it.
+%% Use it when you hold a leg's dialog but not the call (chappe_mrf's
+%% hold/2 plays to an endpoint's caller this way). The result is
+%% rtpengine's answer to the play or the stop: {error, Why} when it
+%% refuses the file. {error, not_found} when that process carries it on
+%% no leg, {error, noproc} once the dialog or its call is gone, {error,
+%% timeout} past 10 s in all (a leg lent to a transfer under way; a play
+%% the call still makes then may start afterwards). A party change of
+%% the call keeps the music while the new party rings, if it plays to
+%% the party that stays; the calling process gets {chappe_sip_b2b,
+%% music_to_peer, {ended, Why}} when the music stops other than by a
+%% request of its own: moved (a party of the call changed: the music
+%% to the party that left, or to the one that stayed once the new one
+%% answered), conference (the listener became a conference) or replaced
+%% (music/3 or another music_to_peer/2 stopped it or played in its
+%% place).
+-spec music_to_peer(chappe_sip_dialog:dialog(), binary() | stop) ->
+    ok | {error, term()}.
+music_to_peer(D, What) when
+    What =:= stop orelse (is_binary(What) andalso What =/= <<>>)
+->
+    leg_ask(D, {music_to_peer, What}, 10000);
+music_to_peer(_D, _What) ->
+    {error, badarg}.
+
 %% Mark the party on Leg of a call as a conference (Is true) or a plain
 %% party (false), as create_b2bua/4's and replace_b/3's conference option
 %% do when the party joins: a party you move into a room some other way
@@ -1312,13 +1339,25 @@ set_conference(_B2b, _Leg, _Is) ->
 -spec set_conference(chappe_sip_dialog:dialog(), boolean()) ->
     ok | {error, term()}.
 set_conference(D, Is) when is_boolean(Is) ->
-    try chappe_sip_dialog:owner(D) of
-        Owner -> ask(Owner, {leg, D}, {conference, Is}, 5000)
-    catch
-        exit:_ -> {error, noproc}
-    end;
+    leg_ask(D, {conference, Is}, 5000);
 set_conference(_D, _Is) ->
     {error, badarg}.
+
+%% Req to the leg that carries D, in the call that carries it now: the
+%% relay that owns the dialog finds the leg (chappe_sip_b2b_relay). The
+%% dialog's answer and the relay's share Timeout ms.
+-spec leg_ask(chappe_sip_dialog:dialog(), term(), non_neg_integer()) ->
+    term().
+leg_ask(D, Req, Timeout) ->
+    Deadline = erlang:monotonic_time(millisecond) + Timeout,
+    try chappe_sip_dialog:owner(D, Timeout) of
+        Owner ->
+            Left = Deadline - erlang:monotonic_time(millisecond),
+            ask(Owner, {leg, D}, Req, max(0, Left))
+    catch
+        exit:{timeout, _} -> {error, timeout};
+        exit:_ -> {error, noproc}
+    end.
 
 %% A request to the relay loop of a call.
 -spec call(b2b(), term()) -> term().

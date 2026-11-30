@@ -60,6 +60,7 @@
     local_addr/1,
     call_ref/1,
     owner/1,
+    owner/2,
     set_handled/2,
     set_owner/2,
     wait/1,
@@ -342,8 +343,14 @@ local_contact(#dialog{pid = Pid}) ->
 %% The process the dialog's events go to: the B2BUA relay of the call
 %% that carries it, say.
 -spec owner(dialog()) -> pid().
-owner(#dialog{pid = Pid}) ->
-    gen_statem:call(Pid, owner).
+owner(D) ->
+    owner(D, infinity).
+
+%% owner/1, waiting Timeout ms at most for the dialog's answer (an exit
+%% past it, as gen_statem:call/3's).
+-spec owner(dialog(), timeout()) -> pid().
+owner(#dialog{pid = Pid}, Timeout) ->
+    gen_statem:call(Pid, owner, Timeout).
 
 %% The peer's address in the dialog: its From (a UAS dialog) or To (a UAC
 %% dialog), a name-addr with its tag. The identity the dialog was formed

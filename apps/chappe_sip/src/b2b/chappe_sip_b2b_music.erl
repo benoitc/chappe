@@ -10,7 +10,12 @@
 %% refusal and change of party, settle/1 compares what each party should
 %% hear with what plays and starts or stops to match; an offer that ends
 %% a hold stops the music once rtpengine took it, before it goes on
-%% (offered/1). While a party changes (off/1 to on/1) nothing starts. A
+%% (offered/1). While a party changes (off/2 to on/1) nothing starts or
+%% stops, but what plays to the party leaving, which stops as the change
+%% begins: the party that stays keeps hearing its music while the new
+%% one rings. Once the new party answered, the app's music to the party
+%% that stayed stops (it was for the one that left); when the change
+%% fails, everything plays on. A
 %% hold sent as a=inactive goes to the other party as a=sendonly, so it
 %% can receive the music, and every answer to that offer reaches the
 %% holder inactive; the holder's own inactive answer to the other party's
@@ -21,7 +26,12 @@
 %% again); a file it refuses for a hold is not asked again until that
 %% hold ends or the app plays music there.
 %%
-%% demand/3 plays and stops music on demand (chappe_sip_b2b:music/3).
+%% demand/4 plays and stops music on demand (chappe_sip_b2b:music/3 and
+%% music_to_peer/2). A music_to_peer/2 music has its starter: that
+%% process gets {chappe_sip_b2b, music_to_peer, {ended, Why}} when the
+%% music stops other than by its own request: moved (a party of the call
+%% changed), conference (the listener became one) or replaced (another
+%% request stopped it or played in its place).
 %% The app's music replaces the hold's and plays until the app stops it,
 %% a resume and a hold leave it alone; once it stops, or rtpengine
 %% refuses it, the hold's rule applies again. Each play blocks what the
@@ -42,7 +52,9 @@
 %% the loop is its repeat counter.
 -module(chappe_sip_b2b_music).
 
--export([valid/1, demand/3, conference/3, mark/3, on/1, off/1, playing/1]).
+-export([valid/1, demand/4, conference/3, mark/3, on/1, off/2, moved/2]).
+-export([playing/1]).
+-export_type([origin/0]).
 -export([offered/1, settle/1, sendable/3, kept_inactive/3, holder_answer/3]).
 
 %% How many times rtpengine plays the music: as often as its counter goes
@@ -52,6 +64,11 @@
 %% what rtpengine answers a stop when the file already ended
 -define(NOT_PLAYING, <<"Not currently playing media">>).
 
+%% Who started what plays to a party: the call's hold, the app
+%% (chappe_sip_b2b:music/3), or the app through music_to_peer/2, whose
+%% starter hears when it ends.
+-type origin() :: hold | app | {app, pid()}.
+
 %% Whether Opts' hold_music, if any, names a file (a binary, not empty)
 %% or none (undefined).
 -spec valid(map()) -> boolean().
@@ -59,28 +76,33 @@ valid(#{hold_music := undefined}) -> true;
 valid(#{hold_music := File}) -> is_binary(File) andalso File =/= <<>>;
 valid(_Opts) -> true.
 
-%% Play File toward Leg on demand (chappe_sip_b2b:music/3), looped until
-%% it is stopped, in place of what plays there; stop stops what plays
-%% there. Once the app's music is stopped, or refused, the hold's comes
-%% back if the hold calls for it. {error, busy} while a party changes,
-%% {error, not_anchored} without an rtpengine session, {error,
-%% conference} for a file toward a conference.
+%% Play File toward Leg on demand, looped until it is stopped, in place
+%% of what plays there; stop stops what plays there. By is the process
+%% that hears when a music it starts ends other than by its own request
+%% (music_to_peer/2), undefined for none (music/3). Once the app's music
+%% is stopped, or refused, the hold's comes back if the hold calls for
+%% it. {error, busy} while a party changes, {error, not_anchored}
+%% without an rtpengine session, {error, conference} for a file toward a
+%% conference.
 -spec demand(
-    chappe_sip_b2b_media:leg(), binary() | stop, chappe_sip_b2b_media:state()
+    chappe_sip_b2b_media:leg(),
+    binary() | stop,
+    pid() | undefined,
+    chappe_sip_b2b_media:state()
 ) ->
     {ok | {error, term()}, chappe_sip_b2b_media:state()}.
-demand(_Leg, _What, #{moving := true} = M) ->
+demand(_Leg, _What, _By, #{moving := true} = M) ->
     {{error, busy}, M};
-demand(_Leg, _What, #{session := undefined} = M) ->
+demand(_Leg, _What, _By, #{session := undefined} = M) ->
     {{error, not_anchored}, M};
-demand(_Leg, _What, #{mode := direct} = M) ->
+demand(_Leg, _What, _By, #{mode := direct} = M) ->
     {{error, not_anchored}, M};
-demand(Leg, File, #{conference := Conf} = M) when
+demand(Leg, File, _By, #{conference := Conf} = M) when
     is_binary(File), map_get(Leg, Conf)
 ->
     {{error, conference}, M};
-demand(Leg, What, #{refused := Refused} = M) ->
-    demanded(Leg, What, M#{refused := maps:remove(Leg, Refused)}).
+demand(Leg, What, By, #{refused := Refused} = M) ->
+    demanded(Leg, What, By, M#{refused := maps:remove(Leg, Refused)}).
 
 %% Leg's party is a conference (Is) or a plain party
 %% (chappe_sip_b2b:set_conference/3): the music follows at once. {error,
@@ -101,22 +123,38 @@ conference(Leg, Is, M) ->
 mark(Leg, Is, #{conference := Conf} = M) ->
     M#{conference := Conf#{Leg := Is}}.
 
-demanded(Leg, stop, #{music := Music} = M) when is_map_key(Leg, Music) ->
-    case stop(Leg, M) of
+demanded(Leg, stop, By, #{music := Music} = M) when is_map_key(Leg, Music) ->
+    case stop(Leg, {by, By}, M) of
         {ok, M1} -> {ok, settle(M1)};
         Failed -> Failed
     end;
-demanded(_Leg, stop, M) ->
+demanded(_Leg, stop, _By, M) ->
     {ok, M};
-demanded(Leg, File, #{music := Music} = M) when is_map_key(Leg, Music) ->
-    case stop(Leg, M) of
-        {ok, M1} -> demanded(Leg, File, M1);
+demanded(Leg, File, By, #{music := Music} = M) when is_map_key(Leg, Music) ->
+    case stop(Leg, {by, By}, M) of
+        {ok, M1} -> demanded(Leg, File, By, M1);
         Failed -> Failed
     end;
-demanded(Leg, File, M) ->
-    case play(Leg, app, File, M) of
+demanded(Leg, File, By, M) ->
+    case play(Leg, app_origin(By), File, M) of
         {ok, M1} -> {ok, M1};
         {Err, M1} -> {Err, settle(M1)}
+    end.
+
+app_origin(undefined) -> app;
+app_origin(By) -> {app, By}.
+
+%% The new party on Leg answered, before the old one gets its BYE: the
+%% app's music to the party that stayed stops, as it was for the party
+%% that left, and its starter hears moved first.
+-spec moved(chappe_sip_b2b_media:leg(), chappe_sip_b2b_media:state()) ->
+    chappe_sip_b2b_media:state().
+moved(Leg, M) ->
+    Stay = other(Leg),
+    case origin(Stay, M) of
+        hold -> M;
+        none -> M;
+        _App -> element(2, stop(Stay, moved, M))
     end.
 
 %% A party changed (or stayed): the music follows the call as it is now.
@@ -124,16 +162,15 @@ demanded(Leg, File, M) ->
 on(M) ->
     settle(M#{moving := false}).
 
-%% Stop every music: a party is about to change, and nothing starts until
-%% on/1.
--spec off(chappe_sip_b2b_media:state()) -> chappe_sip_b2b_media:state().
-off(#{music := Music} = M) ->
-    (lists:foldl(fun(Leg, MA) -> element(2, stop(Leg, MA)) end, M, [
-        L
-     || L <- [a, b], is_map_key(L, Music)
-    ]))#{
-        moving := true
-    }.
+%% The party on Leg is about to change: what plays to it stops, what
+%% plays to the other party plays on, and nothing starts or stops until
+%% on/1 (but moved/2).
+-spec off(chappe_sip_b2b_media:leg(), chappe_sip_b2b_media:state()) ->
+    chappe_sip_b2b_media:state().
+off(Leg, #{music := Music} = M) when is_map_key(Leg, Music) ->
+    (element(2, stop(Leg, moved, M)))#{moving := true};
+off(_Leg, M) ->
+    M#{moving := true}.
 
 %% The file playing toward each party, for info/1.
 -spec playing(chappe_sip_b2b_media:state()) ->
@@ -151,7 +188,7 @@ offered(M) ->
     lists:foldl(
         fun(Leg, MA) ->
             case {origin(Leg, MA), wanted(Leg, MA)} of
-                {hold, undefined} -> element(2, stop(Leg, MA));
+                {hold, undefined} -> element(2, stop(Leg, hold, MA));
                 _ -> MA
             end
         end,
@@ -188,14 +225,14 @@ follow(Leg, M) ->
 %% a conference: what still plays there is stopped, whoever started it
 %% (the app's music when the leg became one, a stop rtpengine failed)
 silence(Leg, #{music := Music} = M) when is_map_key(Leg, Music) ->
-    element(2, stop(Leg, M));
+    element(2, stop(Leg, conference, M));
 silence(_Leg, M) ->
     M.
 
 follow_hold(Leg, #{refused := Refused} = M) ->
     case {origin(Leg, M), wanted(Leg, M), maps:get(Leg, Refused, none)} of
         {hold, undefined, _} ->
-            element(2, stop(Leg, M));
+            element(2, stop(Leg, hold, M));
         {_, undefined, _} ->
             %% the hold ended: its file may be asked again next time
             M#{refused := maps:remove(Leg, Refused)};
@@ -314,25 +351,39 @@ play(Leg, Origin, File, #{tags := Tags, music := Music} = M) ->
             {Err, M}
     end.
 
-%% rtpengine stops what plays toward Leg (to the tag it plays to); a
-%% file that ended on its own counts as stopped. Any other failure keeps
-%% the music on the books, as rtpengine may still play it (and block what
+%% rtpengine stops what plays toward Leg (to the tag it plays to), for
+%% Why (moved, conference, hold, or {by, Pid} for a request); a file
+%% that ended on its own counts as stopped. Any other failure keeps the
+%% music on the books, as rtpengine may still play it (and block what
 %% the other party sends).
-stop(Leg, #{music := Music} = M) ->
+stop(Leg, Why, #{music := Music} = M) ->
     #{Leg := {_, _, Tag}} = Music,
     case cmd(stop, Tag, undefined, M) of
         ok ->
-            {ok, stopped(Leg, M)};
+            {ok, stopped(Leg, Why, M)};
         {error, ?NOT_PLAYING} ->
-            {ok, stopped(Leg, M)};
-        {error, Why} = Err ->
-            failed(Leg, Why, M),
+            {ok, stopped(Leg, Why, M)};
+        {error, Reason} = Err ->
+            failed(Leg, Reason, M),
             {Err, M}
     end.
 
-stopped(Leg, #{music := Music} = M) ->
+stopped(Leg, Why, #{music := Music} = M) ->
+    #{Leg := {Origin, _, _}} = Music,
     chappe_sip_b2b_media:event({music, Leg, off}, M),
+    ok = ended(Origin, Why),
     M#{music := maps:remove(Leg, Music)}.
+
+%% the starter of a music_to_peer/2 music hears it ended, unless it
+%% asked for that itself
+ended({app, By}, {by, By}) -> ok;
+ended({app, Pid}, {by, _Other}) -> tell(Pid, replaced);
+ended({app, Pid}, Why) -> tell(Pid, Why);
+ended(_Origin, _Why) -> ok.
+
+tell(Pid, Why) ->
+    Pid ! {chappe_sip_b2b, music_to_peer, {ended, Why}},
+    ok.
 
 %% Leg's party changed under a new tag while music played to the old one,
 %% Tag: rtpengine is asked to stop it, and the music leaves the books
@@ -342,7 +393,7 @@ left(Leg, Tag, M) ->
         ok -> ok;
         {error, Why} -> failed(Leg, Why, M)
     end,
-    stopped(Leg, M).
+    stopped(Leg, moved, M).
 
 failed(Leg, Why, M) ->
     logger:warning("chappe_sip_b2b: music toward ~p failed: ~p", [Leg, Why]),

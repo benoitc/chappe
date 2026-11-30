@@ -2,101 +2,44 @@
 
 `chappe_mrf:hold/2` plays music to the caller of an endpoint until you call
 `unhold/1`, for example while your code looks up an account or waits for an
-agent. The music comes from FreeSWITCH, on the endpoint's own channel, so
-the caller hears it in its own codec: wideband for G.722 and Opus, 8 kHz for
-PCMU.
+agent. rtpengine plays it, on the anchored call that carries the endpoint,
+and encodes it into the caller's own codec: wideband for G.722 and Opus,
+8 kHz for PCMU. FreeSWITCH is told nothing; its channel keeps running.
 
 ## When to use it
 
 - The caller waits on an endpoint and should not hear silence.
-- You want the music FreeSWITCH is configured with, or a file of your own.
+- One music file should serve every caller, whatever its codec.
 
-## Configure the music on FreeSWITCH
+## What it needs
 
-Load mod_local_stream and give it one `moh` stream per rate, each reading a
-folder of wav files at that rate:
+- An anchored call: the endpoint's caller reaches FreeSWITCH through
+  rtpengine. `connect_caller/3` anchors by default; a call with
+  `media => direct` has no rtpengine to play from.
+- rtpengine's media player, so it can encode the file into any codec:
 
-```xml
-<configuration name="modules.conf">
-  <modules>
-    <load module="mod_sndfile"/>
-    <load module="mod_local_stream"/>
-  </modules>
-</configuration>
+  ```sh
+  rtpengine --audio-player=play-media ...
+  ```
 
-<configuration name="local_stream.conf">
-  <directory name="moh/8000" path="/media/moh/8000">
-    <param name="rate" value="8000"/>
-    <param name="channels" value="1"/>
-    <param name="interval" value="20"/>
-    <param name="timer-name" value="soft"/>
-  </directory>
-  <directory name="moh/16000" path="/media/moh/16000">
-    <param name="rate" value="16000"/>
-    <param name="channels" value="1"/>
-    <param name="interval" value="20"/>
-    <param name="timer-name" value="soft"/>
-  </directory>
-  <directory name="moh/48000" path="/media/moh/48000">
-    <param name="rate" value="48000"/>
-    <param name="channels" value="1"/>
-    <param name="interval" value="20"/>
-    <param name="timer-name" value="soft"/>
-  </directory>
-</configuration>
+  or `audio-player = play-media` in `rtpengine.conf`.
+- A music file rtpengine can read, on the rtpengine host. One file serves
+  every codec: give it at 16 kHz (or 48 kHz), and rtpengine downsamples
+  it for 8 kHz callers. An 8 kHz file sounds narrowband to an HD caller.
+
+## Set a default music
+
+Give the application a default, read when `hold/2` has no `music`:
+
+```erlang
+ok = application:set_env(chappe_mrf, hold_music, <<"/media/moh-16k.wav">>).
 ```
 
-Make `local_stream://moh` the default music, in the global variables:
+Or in `sys.config`:
 
-```xml
-<X-PRE-PROCESS cmd="set" data="hold_music=local_stream://moh"/>
+```erlang
+{chappe_mrf, [{hold_music, <<"/media/moh-16k.wav">>}]}
 ```
-
-`local_stream://moh` plays `moh/<rate>` at the channel's rate when there is
-one: a G.722 caller (16 kHz) hears `moh/16000`, an Opus caller (48 kHz)
-`moh/48000`, a PCMU caller `moh/8000`, none of them resampled. Give each
-folder music recorded at its rate: an 8 kHz file played to an HD caller
-sounds narrowband.
-
-mod_local_stream plays the files of a folder in turn, then pauses 1 s
-before it starts the folder over, and a caller on hold hears that second
-of silence. The stream runs from the module's load, so the pause comes
-once per length of the folder: with one short file alone in it, every
-few seconds. Make the folder last: put many tracks in it, or a playlist,
-a `.loc` file that lists one file path per line, repeated for hours:
-
-```sh
-mkdir -p /media/moh-src/16000
-cp music-16k.wav /media/moh-src/16000/music.wav
-for i in $(seq 3600); do echo /media/moh-src/16000/music.wav; done \
-    > /media/moh/16000/music.loc
-```
-
-Keep the files out of the `moh` folder itself, which then holds the
-playlist alone. The chappe_mrf lab and the demo do this for each rate.
-
-The folders must exist when FreeSWITCH starts: mod_local_stream drops a
-stream whose folder it cannot open. An empty folder is fine, it is read
-again every second.
-
-## Let the endpoint send frames when idle
-
-The music replaces what the endpoint's channel sends (FreeSWITCH's
-`uuid_displace`). The `socket` application parks the channel, and a parked
-channel sends frames only when `send_silence_when_idle` is set before park
-starts. Set it in the extension that hands calls to chappe_mrf:
-
-```xml
-<extension name="mrf">
-  <condition field="destination_number" expression="^mrf$">
-    <action application="set" data="send_silence_when_idle=-1"/>
-    <action application="socket" data="10.0.0.5:8084 async full"/>
-  </condition>
-</extension>
-```
-
-Without it the caller would hear nothing, so `hold/2` returns
-`{error, {not_set, send_silence_when_idle}}`.
 
 ## Hold and resume
 
@@ -107,8 +50,7 @@ ok = chappe_mrf:unhold(Ep),
 ok = chappe_mrf:play(Ep, <<"/media/thanks.wav">>).
 ```
 
-Pass `music` for another stream, or a file by its absolute path with its
-extension; a file plays in a loop:
+Pass `music` for another file; it loops until `unhold/1`:
 
 ```erlang
 ok = chappe_mrf:hold(Ep, #{music => <<"/media/queue-music.wav">>}).
@@ -116,65 +58,100 @@ ok = chappe_mrf:hold(Ep, #{music => <<"/media/queue-music.wav">>}).
 
 | Result | Meaning |
 |---|---|
-| `ok` | FreeSWITCH opened the music; the caller hears it. |
-| `{error, {music, Reply}}` | FreeSWITCH could not open it: a missing file, a stream it does not know (`-ERR Cannot displace session!`). |
-| `{error, {not_set, send_silence_when_idle}}` | The node's dialplan does not set it, see above. |
+| `ok` | rtpengine took the file; the caller hears it. |
+| `{error, Why}` | rtpengine refused the file: a missing file, no media player. The caller keeps hearing the endpoint. |
+| `{error, timeout}` | The call or rtpengine did not answer within 10 s. The play may still start, so the endpoint counts as held: `unhold/1` stops what plays. |
+| `{error, busy}` | A party of the call is changing (a `bridge/2,3`, a transfer). Try again once it is done. |
+| `{error, conference}` | The caller is a conference room: no music goes there. |
+| `{error, not_anchored}` | The call has direct media. |
+| `{error, no_call}` | No call carries the endpoint (a `create_endpoint/1` not bridged yet). |
+| `{error, not_found}` | The call no longer carries the endpoint's leg. |
+| `{error, noproc}` | The call that carried the endpoint is gone. |
+| `{error, no_music}` | No `music` and no `hold_music` set. |
 | `{error, already_held}` | The hold of an earlier `hold/2` still runs. |
-| `{error, not_held}` | `unhold/1` with no hold running. |
-| `{error, hangup}` | `hold/2` or `unhold/1` after the call hung up. |
-| `{error, {bad_option, music}}` | `music` is empty, has a line break, holds `${`, is a relative path or a file with no extension. |
-| `{error, {bad_option, hold_music}}` | The node's `hold_music` is not a music `hold/2` takes. |
+| `{error, hangup}` | The endpoint's channel hung up. |
+| `{error, {bad_option, music}}` | `music` is not a non-empty binary. |
+| `{error, {bad_option, hold_music}}` | The application's `hold_music` is not one. |
+
+`unhold/1` returns `ok`, `{error, not_held}` with no hold running, or the
+error of the music's stop. When the stop fails, rtpengine may still play
+the music, so the endpoint stays held: call `unhold/1` again.
 
 ## Know when a hold ends without unhold
 
-No command waits behind the music. Whatever you send while held stops it
-first: a prompt plays at once, a recording starts. A hangup goes out at
-once, with no stop: FreeSWITCH drops the music with the channel. The
-owner hears every hold that ends other than by `unhold/1`, once the music
-stopped:
+An application that puts media on the channel, sent while held, stops
+the music first: `play/2,3`, `play_info/3`, `play_collect/2`,
+`record/3`, `say/3`, `speak/3`, a join of the endpoint to a FreeSWITCH
+room, and `execute/3,4` of `playback`, `endless_playback`,
+`play_and_get_digits`, `read`, `record`, `say`, `phrase`, `speak`,
+`gentones`, `echo`, `delay_echo`, `conference`, `bridge` or `ivr`. Any
+other application, such as `set`, `export` or `unset`, leaves the music
+playing. When the music cannot be stopped, the command returns the
+stop's error, does not run, and the endpoint stays held.
+
+The owner hears every hold that ends other than by `unhold/1`:
 
 ```erlang
 receive
     {chappe_mrf, Ep, {unheld, {exec, App}}} -> {ended_by, App};
     {chappe_mrf, Ep, {unheld, stopped}} -> stop_play;
-    {chappe_mrf, Ep, {unheld, ended}} -> music_gone;
-    {chappe_mrf, Ep, {unheld, hangup}} -> hung_up
+    {chappe_mrf, Ep, {unheld, hangup}} -> hung_up;
+    {chappe_mrf, Ep, {unheld, moved}} -> bridged;
+    {chappe_mrf, Ep, {unheld, conference}} -> in_a_room;
+    {chappe_mrf, Ep, {unheld, replaced}} -> other_music
 end.
 ```
 
 | `Why` | The hold ended because |
 |---|---|
-| `{exec, App}` | a command was sent while held (`<<"playback">>`, `<<"record">>`, ...) |
-| `stopped` | `stop_play/1,2` was called; with `all` everything else stops too |
-| `ended` | the node no longer had the music when the hold ended (it was removed another way) |
-| `hangup` | the call hung up while held |
+| `{exec, App}` | an application that puts media on the channel was sent while held (`<<"playback">>`, `<<"record">>`, `<<"conference">>`, ...) |
+| `stopped` | `stop_play/1,2` was called; it stops only the music, and with `all` FreeSWITCH's queue too |
+| `hangup` | the channel hung up while held, or `execute/3,4` sent it `hangup` |
+| `moved` | a party of the call changed: the caller moved to a new party that answered, or the caller left |
+| `conference` | the caller became a conference room |
+| `replaced` | your code played other music to the caller, or stopped it, through the call (`chappe_sip_b2b:music/3`) |
 
 After any of them but `hangup`, `hold/2` works again.
 
+## Bridge a held caller
+
+`bridge/2,3` moves the caller to another party while it is held. The
+caller keeps hearing the music while the new party rings:
+
+```erlang
+ok = chappe_mrf:hold(Ep, #{music => <<"/media/queue-music.wav">>}),
+case chappe_mrf:bridge(B2b, <<"sip:agent@10.0.0.9">>) of
+    ok -> agent_has_it;
+    {error, _} -> still_on_hold
+end.
+```
+
+- When the new party answers, the music stops and the owner gets
+  `{unheld, moved}` before the endpoint's channel goes.
+- When the bridge fails (busy, no answer), the music plays on and the
+  endpoint is still held: `unhold/1` or another bridge later.
+- An attended transfer behaves the same way.
+
 ## Notes
 
-- With no `music` and no `hold_music` on the node, the caller hears
-  silence and stays held until `unhold/1` or another command.
-- The music is a media bug, not an application: no key stops it, nothing
-  queues behind it, and the owner sees no playback events for it. The
-  owner still gets `{chappe_mrf, Ep, {dtmf, Digit}}`, so a caller can press
-  a key to leave the queue. FreeSWITCH does not pass on what the caller
-  says while held.
-- `destroy/1`, or the owner's exit, ends the call at once, held or not.
-- No channel variable changes, so nothing is left for another process
-  driving the endpoint.
-- The caller sees no re-INVITE. `modify(Ep, hold)` is FreeSWITCH's
-  `uuid_hold` instead: FreeSWITCH re-INVITEs the caller with `sendonly`
-  and sends it nothing, since `uuid_hold` plays its music only to a
-  channel bridged to this one, and an endpoint's caller is not.
+- What FreeSWITCH sends the caller is blocked while the music plays, so
+  nothing plays under it. The owner still gets
+  `{chappe_mrf, Ep, {dtmf, Digit}}`, so a caller can press a key to leave
+  the queue.
+- The caller sees no re-INVITE, and no channel variable changes.
+- The music follows the endpoint's dialog: after an attended transfer
+  moved it into another call, the hold plays to whoever faces it there
+  (`chappe_sip_b2b:music_to_peer/2`).
+- `modify(Ep, hold)` is FreeSWITCH's `uuid_hold` instead: FreeSWITCH
+  re-INVITEs the caller with `sendonly` and sends it nothing.
 
 ## Where it lives
 
-- Modules: `chappe_mrf` (`hold/2`, `unhold/1`), `chappe_esl_call`
-  (`hold/2`, `unhold/1`: `uuid_displace` start and stop, and how a hold
-  ends)
-- Tests: `apps/chappe_mrf/test/chappe_mrf_SUITE.erl` (fakes),
-  `apps/chappe_esl/test/chappe_esl_live_SUITE.erl` (`call_hold_music` and
-  the other `call_hold_*` cases)
-- Lab: the chappe_mrf lab FreeSWITCH config,
-  `apps/chappe_mrf/interop/conf/freeswitch.xml`
+- Modules: `chappe_mrf` (`hold/2`, `unhold/1`), `chappe_mrf_endpoint` (keeps
+  the hold), `chappe_mrf_hold` (how each command ends it),
+  `chappe_sip_b2b` (`music_to_peer/2`)
+- Tests: `apps/chappe_mrf/test/chappe_mrf_SUITE.erl` (fakes: `hold_*`),
+  `apps/chappe_mrf/test/chappe_mrf_services_hd_live_SUITE.erl`
+  (`moh_g722`, `moh_opus`, `moh_pcmu`, against the mrf lab)
+- Lab: the chappe_mrf lab's rtpengine runs with `--audio-player=play-media`
+  (`apps/chappe_mrf/interop/docker-compose.yml`)

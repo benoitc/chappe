@@ -32,6 +32,7 @@ nothing of it runs:
 | `drain_ms` | `5000` | On a cluster, how long a clean stop of chappe_mrf spends handing its rooms off to live nodes, in all. |
 | `rehome_ms` | `30000` | On a cluster, how long a room that lost its lease keeps trying to move its members to the room that owns its name next. |
 | `shared_dir` | unset | `#{freeswitch => Dir, local => Dir}`: the folder FreeSWITCH records into, as the node and as this host see it. Recordings asked with `store => default` must be in it; unset, both paths are the same. |
+| `hold_music` | unset | The music `hold/2` plays when it is given no `music`: a file rtpengine reads (a non-empty binary), at 16 or 48 kHz so every codec gets it in its band. Unset, `hold/2` without `music` is `{error, no_music}` ([music on hold guide](guides/music-on-hold.md)). |
 
 ```erlang
 %% sys.config

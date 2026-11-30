@@ -37,9 +37,6 @@
     record_session_stereo/1,
     playback_terminators/1,
     break_commands/1,
-    hold_music/1,
-    hold_music_fails/1,
-    hold_ends_for_commands/1,
     break_queued_playback/1,
     break_targets_request/1,
     break_waits_for_nothing/1,
@@ -47,9 +44,6 @@
     break_dropped_when_done/1,
     break_all_flushes/1,
     break_count_refuses/1,
-    hold_starts_in_order/1,
-    hold_break_all_and_hangup/1,
-    hold_end_reasons/1,
     record_session_stop_now/1,
     record_beep_opts/1,
     record_options/1,
@@ -107,9 +101,6 @@ all() ->
         record_session_stereo,
         playback_terminators,
         break_commands,
-        hold_music,
-        hold_music_fails,
-        hold_ends_for_commands,
         break_queued_playback,
         break_targets_request,
         break_waits_for_nothing,
@@ -117,9 +108,6 @@ all() ->
         break_dropped_when_done,
         break_all_flushes,
         break_count_refuses,
-        hold_starts_in_order,
-        hold_break_all_and_hangup,
-        hold_end_reasons,
         record_session_stop_now,
         record_beep_opts,
         record_options,
@@ -945,146 +933,6 @@ break_commands(_Config) ->
         {error, {bad_option, scope}}, chappe_esl_call:break(Call, both)
     ).
 
-%% hold/2 displaces what the channel sends with the music, an api and no
-%% application (uuid_displace <uuid> start <music> 0 l: looped), until
-%% unhold/1 stops it (uuid_displace <uuid> stop <music>). Without music it
-%% plays the channel's hold_music, silence without one. It needs
-%% send_silence_when_idle on the channel (an idle channel writes no frame
-%% to displace otherwise). Nothing is set on the channel.
-%% req: ESL-41
-hold_music(_Config) ->
-    Idle = <<"uuid_getvar fake-uuid-1 send_silence_when_idle">>,
-    Var = <<"uuid_getvar fake-uuid-1 hold_music">>,
-    {Call, Fake} = outbound(#{
-        api => #{Idle => <<"-1">>, Var => <<"local_stream://moh">>}
-    }),
-    ok = chappe_esl_call:hold(Call, #{}),
-    ?assertEqual(
-        <<"api uuid_displace fake-uuid-1 start local_stream://moh 0 l">>,
-        block_with(<<"uuid_displace">>)
-    ),
-    ?assertEqual({error, already_held}, chappe_esl_call:hold(Call, #{})),
-    ok = chappe_esl_call:unhold(Call),
-    ?assertEqual(
-        <<"api uuid_displace fake-uuid-1 stop local_stream://moh">>,
-        block_with(<<"uuid_displace">>)
-    ),
-    ?assertEqual({error, not_held}, chappe_esl_call:unhold(Call)),
-    ok = chappe_esl_call:hold(Call, #{music => <<"/m/moh 1.wav">>}),
-    ?assertEqual(
-        <<"api uuid_displace fake-uuid-1 start '/m/moh 1.wav' 0 l">>,
-        block_with(<<"uuid_displace">>)
-    ),
-    ok = chappe_esl_call:unhold(Call),
-    ?assertEqual(
-        <<"api uuid_displace fake-uuid-1 stop '/m/moh 1.wav'">>,
-        block_with(<<"uuid_displace">>)
-    ),
-    ok = chappe_esl_fake_server:set_api(Fake, Var, <<"_undef_">>),
-    ok = chappe_esl_call:hold(Call, #{}),
-    ?assertEqual(
-        <<"api uuid_displace fake-uuid-1 start silence_stream://-1 0 l">>,
-        block_with(<<"uuid_displace">>)
-    ),
-    ok = chappe_esl_call:unhold(Call),
-    _ = block_with(<<"uuid_displace">>),
-    [
-        ?assertEqual(
-            {error, {bad_option, music}},
-            chappe_esl_call:hold(Call, #{music => M})
-        )
-     || M <- [
-            <<>>,
-            <<"/m/${x}.wav">>,
-            <<"/m/a\nb.wav">>,
-            <<"moh.wav">>,
-            <<"/m/noext">>,
-            5
-        ]
-    ],
-    ok = chappe_esl_fake_server:set_api(Fake, Var, <<"/m/${x}.wav">>),
-    ?assertEqual(
-        {error, {bad_option, hold_music}}, chappe_esl_call:hold(Call, #{})
-    ),
-    %% the idle frames are asked once: a channel that does not set them
-    {Call2, _Fake2} = outbound(#{api => #{Idle => <<"_undef_">>}}),
-    ?assertEqual(
-        {error, {not_set, send_silence_when_idle}},
-        chappe_esl_call:hold(Call2, #{music => <<"/m/x.wav">>})
-    ),
-    ?assertEqual({error, not_held}, chappe_esl_call:unhold(Call2)),
-    no_app(200),
-    no_displace(100),
-    receive
-        {fake_server, _, <<"api uuid_setvar", _/binary>> = Set} ->
-            ct:fail({channel_changed, Set})
-    after 0 -> ok
-    end,
-    ok = chappe_esl_fake_server:set_api(Fake, Idle, <<"-1">>),
-    ok = chappe_esl_fake_server:hangup(Fake, <<"NORMAL_CLEARING">>),
-    ?assertEqual({hangup, <<"NORMAL_CLEARING">>}, owner_msg_skip_events(Call)),
-    ?assertEqual(
-        {error, hangup}, chappe_esl_call:hold(Call, #{music => <<"/m/x.wav">>})
-    ).
-
-%% A music FreeSWITCH cannot open is refused at hold/2, with its reason,
-%% and the next hold plays.
-%% req: ESL-41
-hold_music_fails(_Config) ->
-    Idle = <<"uuid_getvar fake-uuid-1 send_silence_when_idle">>,
-    Start = <<"uuid_displace fake-uuid-1 start /m/missing.wav 0 l">>,
-    {Call, _Fake} = outbound(#{
-        api => #{
-            Idle => <<"-1">>, Start => <<"-ERR Cannot displace session!\n">>
-        }
-    }),
-    ?assertEqual(
-        {error, {music, <<"-ERR Cannot displace session!">>}},
-        chappe_esl_call:hold(Call, #{music => <<"/m/missing.wav">>})
-    ),
-    ?assertEqual({error, not_held}, chappe_esl_call:unhold(Call)),
-    ok = chappe_esl_call:hold(Call, #{music => <<"/m/song.wav">>}),
-    ok = chappe_esl_call:unhold(Call),
-    no_unheld(Call, 100).
-
-%% No command waits behind the music: an application sent during a hold
-%% (a prompt, a hangup) stops the music first, its displace stop on the
-%% wire before the application, and the owner gets {unheld, {exec, App}};
-%% stop_play during a hold is an unhold, told as {unheld, stopped}, and
-%% breaks nothing. The next hold plays.
-%% req: ESL-41
-hold_ends_for_commands(_Config) ->
-    Idle = <<"uuid_getvar fake-uuid-1 send_silence_when_idle">>,
-    Apps = #{<<"playback">> => #{delay => silent}},
-    {Call, _Fake} = outbound(#{apps => Apps, api => #{Idle => <<"-1">>}}),
-    Music = <<"/m/song.wav">>,
-    Stop = <<"api uuid_displace fake-uuid-1 stop /m/song.wav">>,
-    ok = chappe_esl_call:hold(Call, #{music => Music}),
-    _ = block_with(<<"uuid_displace fake-uuid-1 start">>),
-    Self = self(),
-    spawn(fun() -> Self ! {pb, chappe_esl_call:playback(Call, "/m/p.wav")} end),
-    ?assertEqual(Stop, next_block_with([<<"uuid_displace">>, <<"sendmsg">>])),
-    ?assertEqual({<<"playback">>, <<"/m/p.wav">>}, next_app()),
-    ?assertEqual({unheld, {exec, <<"playback">>}}, owner_unheld(Call)),
-    ?assertEqual({error, not_held}, chappe_esl_call:unhold(Call)),
-    ok = chappe_esl_call:hold(Call, #{music => Music}),
-    _ = block_with(<<"uuid_displace fake-uuid-1 start">>),
-    ok = chappe_esl_call:break(Call),
-    ?assertEqual(Stop, block_with(<<"uuid_displace">>)),
-    ?assertEqual({unheld, stopped}, owner_unheld(Call)),
-    no_break(300),
-    ok = chappe_esl_call:hold(Call, #{music => Music}),
-    _ = block_with(<<"uuid_displace fake-uuid-1 start">>),
-    %% a hangup goes out at once, with no stop: the music goes with the
-    %% channel
-    spawn(fun() -> Self ! {hu, chappe_esl_call:hangup(Call)} end),
-    ?assertMatch(
-        <<"sendmsg", _/binary>>,
-        next_block_with([<<"uuid_displace">>, <<"sendmsg">>])
-    ),
-    ?assertEqual({unheld, hangup}, owner_unheld(Call)),
-    no_displace(300).
-
 %% stop_play while the playback it should stop is still queued (sent, not
 %% started) breaks it once it starts, not whatever ran before.
 %% req: ESL-40
@@ -1244,127 +1092,6 @@ break_count_refuses(_Config) ->
         chappe_esl_call:playback(Call, "/m/b.wav", #{break_count => N})
     ),
     no_app(300).
-
-%% Each hold's start is its own: an unhold and a new hold of the same
-%% music while the first start is still out go on the wire in order
-%% (start, stop, start), and the first start's reply (here a refusal)
-%% does not touch the second hold.
-%% req: ESL-41
-hold_starts_in_order(_Config) ->
-    Idle = <<"uuid_getvar fake-uuid-1 send_silence_when_idle">>,
-    Start = <<"uuid_displace fake-uuid-1 start /m/song.wav 0 l">>,
-    Refused = <<"-ERR Cannot displace session!\n">>,
-    {Call, Fake} = outbound(#{
-        api => #{Idle => <<"-1">>, Start => {hold, Refused}}
-    }),
-    Self = self(),
-    spawn(fun() ->
-        Self ! {h1, chappe_esl_call:hold(Call, #{music => <<"/m/song.wav">>})}
-    end),
-    ?assertEqual(<<"api ", Start/binary>>, block_with(<<"uuid_displace">>)),
-    ok = chappe_esl_fake_server:set_api(Fake, Start, <<"+OK Success\n">>),
-    Unhold = spawn_call(fun() -> chappe_esl_call:unhold(Call) end),
-    timer:sleep(100),
-    Hold2 = spawn_call(fun() ->
-        chappe_esl_call:hold(Call, #{music => <<"/m/song.wav">>})
-    end),
-    timer:sleep(100),
-    ok = chappe_esl_fake_server:release_api(Fake),
-    ?assertEqual(
-        <<"api uuid_displace fake-uuid-1 stop /m/song.wav">>,
-        block_with(<<"uuid_displace">>)
-    ),
-    ?assertEqual(<<"api ", Start/binary>>, block_with(<<"uuid_displace">>)),
-    ?assertEqual(ok, result(Unhold)),
-    ?assertEqual(ok, result(Hold2)),
-    receive
-        {h1, H1} ->
-            ?assertEqual(
-                {error, {music, <<"-ERR Cannot displace session!">>}}, H1
-            )
-    after 3000 -> ct:fail(no_first_hold_reply)
-    end,
-    ?assertEqual(
-        {error, already_held},
-        chappe_esl_call:hold(Call, #{music => <<"/m/song.wav">>})
-    ),
-    ok = chappe_esl_call:unhold(Call),
-    ?assertEqual(
-        <<"api uuid_displace fake-uuid-1 stop /m/song.wav">>,
-        block_with(<<"uuid_displace">>)
-    ).
-
-%% break(all) during a hold stops the music and breaks everything else
-%% (uuid_break all). A hangup during a hold goes out at once, even while
-%% the music's start is still out, and nothing follows it; the owner gets
-%% {unheld, hangup}, and unhold/1 then returns hangup.
-%% req: ESL-41
-hold_break_all_and_hangup(_Config) ->
-    Idle = <<"uuid_getvar fake-uuid-1 send_silence_when_idle">>,
-    Start = <<"uuid_displace fake-uuid-1 start /m/song.wav 0 l">>,
-    {Call, Fake} = outbound(#{api => #{Idle => <<"-1">>}}),
-    ok = chappe_esl_call:hold(Call, #{music => <<"/m/song.wav">>}),
-    _ = block_with(<<"start /m/song.wav">>),
-    ok = chappe_esl_call:break(Call, all),
-    ?assertEqual(
-        [
-            <<"api uuid_break fake-uuid-1 all">>,
-            <<"api uuid_displace fake-uuid-1 stop /m/song.wav">>
-        ],
-        lists:sort([
-            next_block_with([<<"uuid_displace">>, <<"uuid_break">>])
-         || _ <- [1, 2]
-        ])
-    ),
-    ?assertEqual({unheld, stopped}, owner_unheld(Call)),
-    ok = chappe_esl_fake_server:set_api(Fake, Start, {hold, <<"+OK\n">>}),
-    spawn(fun() -> chappe_esl_call:hold(Call, #{music => <<"/m/song.wav">>}) end),
-    _ = block_with(<<"start /m/song.wav">>),
-    T0 = erlang:monotonic_time(millisecond),
-    spawn(fun() -> chappe_esl_call:hangup(Call) end),
-    _ = block_with(<<"execute-app-name: hangup">>),
-    ?assert(erlang:monotonic_time(millisecond) - T0 < 1000),
-    ?assertEqual({unheld, hangup}, owner_unheld(Call)),
-    ok = chappe_esl_fake_server:hangup(Fake, <<"NORMAL_CLEARING">>),
-    receive
-        {chappe_esl_call, Call, {hangup, _}} -> ok
-    after 5000 -> ct:fail(no_hangup)
-    end,
-    ?assertEqual({error, hangup}, chappe_esl_call:unhold(Call)),
-    no_displace(1000).
-
-%% The owner hears a hold end once the music's stop ran, with what it
-%% found: a music FreeSWITCH no longer had (removed elsewhere) is {unheld,
-%% ended}, not the command that came; a far end hanging up while held is
-%% {unheld, hangup}.
-%% req: ESL-41
-hold_end_reasons(_Config) ->
-    Idle = <<"uuid_getvar fake-uuid-1 send_silence_when_idle">>,
-    Stop = <<"uuid_displace fake-uuid-1 stop /m/song.wav">>,
-    {Call, Fake} = outbound(#{
-        api => #{
-            Idle => <<"-1">>, Stop => <<"-ERR Cannot stop displace session!\n">>
-        }
-    }),
-    ok = chappe_esl_call:hold(Call, #{music => <<"/m/song.wav">>}),
-    {ok, _} = chappe_esl_call:playback(Call, "/m/p.wav"),
-    ?assertEqual({unheld, ended}, owner_unheld(Call)),
-    ok = chappe_esl_call:hold(Call, #{music => <<"/m/song.wav">>}),
-    ok = chappe_esl_fake_server:hangup(Fake, <<"NORMAL_CLEARING">>),
-    ?assertEqual({unheld, hangup}, owner_unheld(Call)),
-    ?assertEqual({error, hangup}, chappe_esl_call:unhold(Call)).
-
-spawn_call(Fun) ->
-    Self = self(),
-    Ref = make_ref(),
-    spawn(fun() -> Self ! {Ref, Fun()} end),
-    Ref.
-
-result(Ref) ->
-    receive
-        {Ref, R} -> R
-    after 5000 -> ct:fail(no_result)
-    end.
 
 %% record_session_stop/3 with now => true stops a session recording with
 %% the api (uuid_record stop), at once whatever the channel runs, and the
@@ -2076,36 +1803,6 @@ expect_app(App, Arg) ->
     ?assert(contains(Block, <<"execute-app-arg: ", Arg/binary>>)),
     ?assert(contains(Block, <<"Event-UUID: ">>)),
     ?assert(contains(Block, <<"event-lock: true">>)).
-
-%% The next {unheld, Why} the owner gets, skipping events and digits.
-owner_unheld(Call) ->
-    receive
-        {chappe_esl_call, Call, {unheld, _} = Msg} -> Msg
-    after 5000 ->
-        ct:fail(no_unheld)
-    end.
-
-no_unheld(Call, Ms) ->
-    receive
-        {chappe_esl_call, Call, {unheld, _} = Msg} -> ct:fail({unheld, Msg})
-    after Ms -> ok
-    end.
-
-%% No uuid_displace reaches the fake within Ms.
-no_displace(Ms) ->
-    receive
-        {fake_server, _, <<"api uuid_displace", _/binary>> = B} ->
-            ct:fail({unexpected_displace, B})
-    after Ms -> ok
-    end.
-
-%% The next block holding one of Needles, skipping the others.
-next_block_with(Needles) ->
-    Block = next_block(),
-    case lists:any(fun(N) -> contains(Block, N) end, Needles) of
-        true -> Block;
-        false -> next_block_with(Needles)
-    end.
 
 %% No uuid_break reaches the fake within Ms.
 no_break(Ms) ->

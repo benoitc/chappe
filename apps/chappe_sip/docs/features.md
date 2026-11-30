@@ -32,10 +32,10 @@ coverage, row by row, is in the [compliance matrix](compliance.md).
 |---|---|
 | B2BUA: bridge, header rules, privacy service, Timer C, early media | [B2BUA](guides/b2bua.md) |
 | B2BUA events of the B leg (request sent, provisionals, early dialogs), `a_headers`, redirects on the B leg, funs for the B offer and for auth | [B2BUA](guides/b2bua.md#watch-the-b-leg-ring) |
-| B2BUA re-INVITE and UPDATE relay, SDP hook, late offer, hold events | [Handle re-INVITE in a B2BUA](guides/b2bua-reinvite.md) |
+| B2BUA re-INVITE and UPDATE relay, SDP hook, late offer, hold events once the other party accepted the hold | [Handle re-INVITE in a B2BUA](guides/b2bua-reinvite.md) |
 | Hold and resume on a leg rtpengine converts (a 16 kHz room) keep the party's codec | [Handle re-INVITE in a B2BUA](guides/b2bua-reinvite.md#hold-and-resume-on-a-converted-leg) |
 | Music on hold on anchored calls (`hold_music`): rtpengine plays a file to the held party in its own codec, wideband for G.722 and Opus, until the resume; an `a=inactive` hold goes to it as `a=sendonly`; a conference leg gets no music: `conference => true` on `create_b2bua/4` or the replace, `set_conference/3`, or a party whose Contact says `isfocus` | [Handle re-INVITE in a B2BUA](guides/b2bua-reinvite.md#play-music-on-hold) |
-| Music to a party on demand (`chappe_sip_b2b:music/3`), events `{music, Leg, on}`, `{music, Leg, off}` and `{music_failed, Leg, Why}` | [Call control](guides/b2bua-call-control.md#play-music-to-a-party) |
+| Music to a party on demand (`chappe_sip_b2b:music/3`, or `music_to_peer/2` toward the party facing a dialog), events `{music, Leg, on}`, `{music, Leg, off}` and `{music_failed, Leg, Why}` | [Call control](guides/b2bua-call-control.md#play-music-to-a-party) |
 | B2BUA parallel forking, serial targets, per-branch flow, headers and anchor flags, the answering branch, `pass_failure` hunting under one To-tag | [Fork and hunt](guides/b2bua-forking.md) |
 | B2BUA hangup, in-dialog requests, INFO relay, `replace_b`, `relay_async`, `set_owner` | [Call control](guides/b2bua-call-control.md) |
 | A moved or transferred call keeps the codec its caller was answered with; rtpengine converts when the new party picks another | [Call control](guides/b2bua-call-control.md#the-caller-keeps-its-codec) |

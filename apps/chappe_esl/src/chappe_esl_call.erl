@@ -21,10 +21,6 @@
 %%   {complete, App, Event}    a completion no request waits for (an app
 %%                             started with wait => false, or the dialplan's;
 %%                             a timed out request's completion is dropped)
-%%   {unheld, Why}             the hold of hold/2 ended other than by
-%%                             unhold/1: {exec, App} (an application
-%%                             sent while held ended it) or stopped
-%%                             (break/1,2)
 %%   {tone, Name}              a tone of detect_tones/2 was heard
 %%   {fax, detected}           a fax tone of detect_fax/2 was heard
 %%   {event, Event}            any other event of the channel
@@ -63,7 +59,7 @@
 -export([conference/2, conference/3, audio_fork_start/3, audio_fork_stop/1]).
 -export([audio_fork_stop/2, audio_fork_pause/2, audio_fork_resume/2]).
 -export([audio_fork_send_text/3]).
--export([break/1, break/2, break_count/1, hold/2, unhold/1]).
+-export([break/1, break/2, break_count/1]).
 %% gen_server.
 -export([init/1, handle_call/3, handle_cast/2, handle_info/2, terminate/2]).
 
@@ -72,10 +68,6 @@
 
 -define(EXEC_TIMEOUT, 60000).
 -define(CLEANUP_TIMEOUT, 2000).
-%% hold/2 with no music configured: silence until unhold/1.
--define(SILENCE, <<"silence_stream://-1">>).
-%% how long the stop of a hold's music waits for its start's reply
--define(STARTER_WAIT, 15000).
 
 -type call() :: pid().
 -type event() :: chappe_esl_event:event().
@@ -135,7 +127,6 @@
     {dtmf, binary()}
     | {hangup, binary()}
     | {complete, binary(), event()}
-    | {unheld, {exec, binary()} | stopped}
     | {tone, binary()}
     | {fax, detected}
     | {event, event()}
@@ -160,13 +151,6 @@
     running :: binary() | undefined,
     running_app :: binary() | undefined,
     cancelled = #{} :: #{binary() => true},
-    %% while held (hold/2): the hold's own ref and the music displaced
-    held :: {reference(), binary()} | undefined,
-    %% the last helper sending a music command (a start or a stop): the
-    %% next one waits for it, so they reach FreeSWITCH in order
-    music_job :: pid() | undefined,
-    %% send_silence_when_idle was seen set (a hold checks it once)
-    idle = false :: boolean(),
     %% the breaks asked so far (break/1,2): a request given the count it
     %% started with (break_count) is refused once another came
     breaks = 0 :: non_neg_integer(),
@@ -187,18 +171,12 @@
 %% fork_start: also settle the fork; the boolean says one was already running.
 %% exec_sent: the waiter is in `pending', only a failure concerns it.
 %% exec_accepted: wait => false, the caller gets the uuid once accepted.
-%% held: the displace start of a hold (its ref); its caller gets the reply.
-%% unheld: the music's stop when a hold ends other than by unhold/1; the
-%% owner hears it once FreeSWITCH answered.
 -type job() ::
     {reply, gen_server:from()}
     | {fork_start, gen_server:from(), fork(), boolean()}
     | {exec_sent, binary()}
     | {exec_accepted, gen_server:from(), binary()}
-    | {held, gen_server:from(), reference()}
-    | {unheld, unheld()}
     | ignore.
--type unheld() :: {exec, binary()} | stopped.
 
 %% Raw execute
 
@@ -422,10 +400,8 @@ fork_ctl(_Call, _Sel, _Verb) ->
 %% (a set, or nothing) but a media request is on its way (a playback, a
 %% recording, a prompt, sent with wait or not), the break waits for the
 %% oldest of them to start and stops it; it is dropped when that one has
-%% already ended by then. During a hold it ends the hold: the music
-%% stops and the owner gets {unheld, stopped}; with `all' everything else
-%% is broken too. A request given the break count of before the break
-%% (break_count/1) is refused. break/2 with `all' also drops the
+%% already ended by then. A request given the break count of before the
+%% break (break_count/1) is refused. break/2 with `all' also drops the
 %% applications queued behind it (uuid_break all); their requests get
 %% {error, flushed} at once.
 -spec break(call()) -> ok | {error, term()}.
@@ -438,85 +414,12 @@ break(Call, Scope) when Scope =:= current; Scope =:= all ->
 break(_Call, _Scope) ->
     {error, {bad_option, scope}}.
 
-%% Play music to the caller until unhold/1: Opts music (a stream such as
-%% local_stream://moh, or an absolute file path with its extension,
-%% played again each time it ends), default the channel's hold_music
-%% (the global one when the channel sets none), and silence when there is
-%% none. The music replaces what the channel sends (uuid_displace, an api:
-%% no application, nothing queued); FreeSWITCH's uuid_hold would silence
-%% the channel and play its music only to a bridged partner. A parked
-%% channel writes a frame to replace only when send_silence_when_idle was
-%% set before it parked (switch_ivr_park reads it once): without it hold/2
-%% returns {error, {not_set, send_silence_when_idle}}. A music FreeSWITCH
-%% cannot open is {error, {music, Reply}}. No variable of the channel
-%% changes. No command waits behind the music: any application sent while
-%% held (a prompt, a hangup, a recording) stops it first, and the owner
-%% gets {unheld, {exec, App}} once the music stopped ({unheld, ended} when
-%% FreeSWITCH no longer had it). A hangup goes out at once, with no stop
-%% (FreeSWITCH drops the music with the channel), and a hangup while held
-%% is {unheld, hangup}. {error, already_held} while held.
--spec hold(call(), #{music => iodata()}) -> ok | {error, term()}.
-hold(Call, Opts) when is_map(Opts) ->
-    case hold_music(Call, Opts) of
-        {ok, Music} -> call(Call, {music, {hold, Music}});
-        {error, _} = Err -> Err
-    end.
-
-%% Stop the music of hold/2 (uuid_displace stop): ok, or {error, {music,
-%% Reply}} when FreeSWITCH no longer had it. {error, not_held} without a
-%% hold, {error, hangup} once the channel hung up.
--spec unhold(call()) -> ok | {error, term()}.
-unhold(Call) ->
-    call(Call, {music, unhold}).
-
 %% The breaks asked on the call so far (break/1,2). Give it to an
 %% application as break_count => N and it is refused, {error, stopped},
 %% once another break came: chappe_mrf:play/3 stops a list that way.
 -spec break_count(call()) -> non_neg_integer() | {error, closed}.
 break_count(Call) ->
     call(Call, break_count).
-
-hold_music(_Call, #{music := Music}) ->
-    case chappe_esl_exec:music_source(Music) of
-        {ok, _} = Ok -> Ok;
-        error -> {error, {bad_option, music}}
-    end;
-hold_music(Call, #{}) ->
-    %% uuid_getvar reads the channel's variable, then the global one
-    case getvar(Call, <<"hold_music">>) of
-        {ok, undefined} ->
-            {ok, ?SILENCE};
-        {ok, <<>>} ->
-            {ok, ?SILENCE};
-        {ok, Music} ->
-            case chappe_esl_exec:music_source(Music) of
-                {ok, _} = Ok -> Ok;
-                error -> {error, {bad_option, hold_music}}
-            end;
-        {error, _} = Err ->
-            Err
-    end.
-
-%% In the start's helper: the frames a displace replaces. A parked
-%% channel writes them only when send_silence_when_idle (an integer other
-%% than 0, as atoi reads it) was set before it parked, so once seen set it
-%% is not asked again.
-idle_audio(true, _Conn, _Uuid) ->
-    ok;
-idle_audio(false, Conn, Uuid) ->
-    case
-        chappe_esl:api(Conn, [
-            <<"uuid_getvar ">>, Uuid, <<" send_silence_when_idle">>
-        ])
-    of
-        {ok, Value} ->
-            case string:to_integer(Value) of
-                {N, _} when is_integer(N), N =/= 0 -> ok;
-                _ -> {error, {not_set, send_silence_when_idle}}
-            end;
-        {error, _} = Err ->
-            Err
-    end.
 
 %% gen_server
 
@@ -591,8 +494,6 @@ handle_call(fork_stop, From, #state{forks = Forks} = State) ->
     {noreply, fork_cmds(stop_keys(Forks), stop, From, State#state{forks = []})};
 handle_call({break, Scope}, From, #state{breaks = N} = State) ->
     break_cmd(Scope, From, State#state{breaks = N + 1});
-handle_call({music, Req}, From, State) ->
-    music(Req, From, State);
 handle_call({fork_ctl, Sel, Verb}, From, #state{forks = Forks} = State) ->
     case [F || F <- Forks, selected(Sel, F)] of
         [] ->
@@ -665,13 +566,11 @@ call(Call, Request) ->
     end.
 
 %% The helper's reply can come after the application's first events, so the
-%% waiter is registered before the send. Before runs first in the same
-%% helper (the stop of a hold's music), so it is on the wire first.
-start_exec(App, Args, Opts, From, Before, State) ->
+%% waiter is registered before the send.
+start_exec(App, Args, Opts, From, State) ->
     #state{conn = Conn, uuid = Uuid, waiting = W} = State,
     AppUuid = chappe_esl_exec:app_uuid(),
     Send = fun() ->
-        ok = Before(),
         chappe_esl_exec:send(Conn, Uuid, AppUuid, App, Args, Opts)
     end,
     State0 = State#state{waiting = W ++ [{AppUuid, to_bin(App)}]},
@@ -685,15 +584,11 @@ start_exec(App, Args, Opts, From, Before, State) ->
     end.
 
 %% An exec/4 request: refused when it carries the break count of before
-%% a break (chappe_mrf:play/3's next file of a list), else sent once the
-%% hold, if any, has ended.
+%% a break (chappe_mrf:play/3's next file of a list), else sent.
 exec_request(App, Args, Opts, From, State) ->
     case stale(Opts, State) of
-        true ->
-            {reply, {error, stopped}, State};
-        false ->
-            {Before, State1} = end_hold(to_bin(App), State),
-            start_exec(App, Args, Opts, From, Before, State1)
+        true -> {reply, {error, stopped}, State};
+        false -> start_exec(App, Args, Opts, From, State)
     end.
 
 stale(#{break_count := N}, #state{breaks = B}) -> N =/= B;
@@ -701,14 +596,10 @@ stale(#{}, _State) -> false.
 
 %% Run Fun in a helper. Its exit carries the result: exit/1 is not a crash,
 %% nothing gets logged.
-job(Fun, Job, State) ->
-    {_Pid, State1} = job_pid(Fun, Job, State),
-    State1.
-
--dialyzer({nowarn_function, job_pid/3}).
-job_pid(Fun, Job, #state{jobs = Jobs} = State) ->
-    {Pid, Mon} = spawn_monitor(fun() -> exit({?MODULE, Fun()}) end),
-    {Pid, State#state{jobs = Jobs#{Mon => Job}}}.
+-dialyzer({nowarn_function, job/3}).
+job(Fun, Job, #state{jobs = Jobs} = State) ->
+    {_Pid, Mon} = spawn_monitor(fun() -> exit({?MODULE, Fun()}) end),
+    State#state{jobs = Jobs#{Mon => Job}}.
 
 job_result({?MODULE, Result}) -> Result;
 job_result(_Abnormal) -> {error, closed}.
@@ -741,24 +632,6 @@ job_done({exec_accepted, From, AppUuid}, ok, State) ->
 job_done({exec_accepted, From, AppUuid}, Error, State) ->
     gen_server:reply(From, Error),
     unwait(AppUuid, State);
-job_done({held, From, _Ref}, ok, State) ->
-    %% a start only succeeds once the idle frames were seen set
-    gen_server:reply(From, ok),
-    State#state{idle = true};
-job_done({held, From, Ref}, Error, #state{held = {Ref, _}} = State) ->
-    gen_server:reply(From, Error),
-    State#state{held = undefined};
-job_done({held, From, _Ref}, Error, State) ->
-    %% that hold already ended (an unhold/1, a command sent meanwhile)
-    gen_server:reply(From, Error),
-    State;
-job_done({unheld, _Why}, _Result, #state{hungup = true} = State) ->
-    notify(State, {unheld, hangup});
-job_done({unheld, _Why}, {error, {music, _}}, State) ->
-    %% FreeSWITCH no longer had the music: it was removed elsewhere
-    notify(State, {unheld, ended});
-job_done({unheld, Why}, _Result, State) ->
-    notify(State, {unheld, Why});
 job_done(ignore, _Result, State) ->
     State.
 
@@ -785,104 +658,11 @@ selected(Sel, {Module, Bug}) ->
     maps:get(module, Sel, Module) =:= Module andalso
         maps:get(bugname, Sel, Bug) =:= Bug.
 
-%% hold/2 and unhold/1. The music replaces what the channel sends
-%% (uuid_displace, a media bug), so it is an api command each way and
-%% never an application: nothing queues behind it, it is never sent again.
-%% Each hold has its own ref; its start and every stop go through
-%% music_job/3, one after the other.
-music({hold, _Music}, _From, #state{hungup = true} = State) ->
-    {reply, {error, hangup}, State};
-music({hold, Music}, From, #state{held = undefined} = State) ->
-    #state{conn = Conn, uuid = Uuid, idle = Idle} = State,
-    Ref = make_ref(),
-    Cmd = chappe_esl_exec:displace_cmd(Uuid, start, Music),
-    Start = fun() ->
-        case idle_audio(Idle, Conn, Uuid) of
-            ok -> displaced(chappe_esl:api(Conn, Cmd));
-            {error, _} = Err -> Err
-        end
-    end,
-    {_Pid, State1} = music_job(Start, {held, From, Ref}, State),
-    {noreply, State1#state{held = {Ref, Music}}};
-music({hold, _Music}, _From, State) ->
-    {reply, {error, already_held}, State};
-music(unhold, _From, #state{hungup = true} = State) ->
-    {reply, {error, hangup}, State};
-music(unhold, _From, #state{held = undefined} = State) ->
-    {reply, {error, not_held}, State};
-music(unhold, From, #state{held = {_Ref, Music}} = State) ->
-    Stop = stop_music(Music, State),
-    {_Pid, State1} = music_job(Stop, {reply, From}, State#state{
-        held = undefined
-    }),
-    {noreply, State1}.
-
-%% FreeSWITCH's reply to a displace start or stop: a music it cannot open
-%% (a missing file, a stream it does not know), or no longer has, is
-%% {error, {music, Reply}}.
-displaced({ok, <<"+OK", _/binary>>}) -> ok;
-displaced({ok, Reply}) -> {error, {music, string:trim(Reply)}};
-displaced({error, <<"-ERR", _/binary>> = Reply}) -> {error, {music, Reply}};
-displaced({error, _} = Err) -> Err.
-
-stop_music(Music, #state{conn = Conn, uuid = Uuid}) ->
-    Cmd = chappe_esl_exec:displace_cmd(Uuid, stop, Music),
-    fun() -> displaced(chappe_esl:api(Conn, Cmd)) end.
-
-%% A music command in a helper that first waits for the one before it, so
-%% a stop never overtakes its start, nor a start the stop before it (two
-%% displaces of one file: FreeSWITCH refuses the second).
-music_job(Fun, Job, #state{music_job = Prev} = State) ->
-    Run = fun() ->
-        ok = after_exit(Prev),
-        Fun()
-    end,
-    {Pid, State1} = job_pid(Run, Job, State),
-    {Pid, State1#state{music_job = Pid}}.
-
-after_exit(undefined) ->
-    ok;
-after_exit(Pid) ->
-    %% the helper's api call gives up after 10 s (chappe_esl:api/2)
-    Ref = monitor(process, Pid),
-    receive
-        {'DOWN', Ref, process, Pid, _} -> ok
-    after ?STARTER_WAIT ->
-        demonitor(Ref, [flush]),
-        ok
-    end.
-
-%% Any other application sent while held ends the hold first, so nothing
-%% plays under the music: the music's stop goes out (after its start),
-%% the application waits for it, and the owner hears why once FreeSWITCH
-%% answered the stop. A hangup goes out at once, with no stop: FreeSWITCH
-%% drops the music with the channel.
-end_hold(_App, #state{held = undefined} = State) ->
-    {fun() -> ok end, State};
-end_hold(<<"hangup">>, State) ->
-    {fun() -> ok end, notify(State#state{held = undefined}, {unheld, hangup})};
-end_hold(App, State) ->
-    {Pid, State1} = stop_hold({exec, App}, State),
-    {fun() -> after_exit(Pid) end, State1}.
-
-stop_hold(Why, #state{held = {_Ref, Music}} = State) ->
-    music_job(stop_music(Music, State), {unheld, Why}, State#state{
-        held = undefined
-    }).
-
-%% break/2. During a hold it is an unhold, the owner told {unheld,
-%% stopped} once the music stopped; with `all' everything else is broken
-%% too (uuid_break all). Out of a hold, `current' breaks the media
-%% application running now; when none runs (a set, or nothing) but a
-%% media request is on its way, the break waits for the oldest of them,
-%% by its Application-UUID, so it stops that one and not the one before.
-%% `all' also answers the requests it flushes.
-break_cmd(Scope, From, #state{held = {_, _}} = State0) ->
-    {_Pid, State} = stop_hold(stopped, State0),
-    case Scope of
-        current -> {reply, ok, State};
-        all -> send_break(all, From, flush_waiting(State))
-    end;
+%% break/2. `current' breaks the media application running now; when
+%% none runs (a set, or nothing) but a media request is on its way, the
+%% break waits for the oldest of them, by its Application-UUID, so it
+%% stops that one and not the one before. `all' also answers the
+%% requests it flushes.
 break_cmd(current, From, State) ->
     case {media_running(State), first_media(State#state.waiting)} of
         {false, {ok, Target}} -> {reply, ok, State#state{break_next = Target}};
@@ -965,8 +745,7 @@ completion_queued(Conn, AppUuid) ->
 sync_exec(_App, _Args, _From, #state{hungup = true} = State) ->
     {reply, {error, hangup}, State};
 sync_exec(App, Args, From, State) ->
-    {Before, State1} = end_hold(App, State),
-    start_exec(App, Args, #{}, {sync, From}, Before, State1).
+    start_exec(App, Args, #{}, {sync, From}, State).
 
 add_pending(AppUuid, From, Timeout, #state{pending = P} = State) ->
     TRef =
@@ -1019,12 +798,12 @@ event(<<"DTMF">>, Ev, State) ->
     );
 event(<<"CHANNEL_HANGUP">>, Ev, State) ->
     Cause = to_bin(chappe_esl_event:header(<<"Hangup-Cause">>, Ev)),
-    notify((hangup_hold(State))#state{hungup = true}, {hangup, Cause});
+    notify(State#state{hungup = true}, {hangup, Cause});
 event(<<"CHANNEL_HANGUP_COMPLETE">>, Ev, #state{pending = P} = State) ->
     %% applications queued behind the one that was running never complete,
     %% nor does a cancelled one that a uuid_break all dropped
     fail_pending(P, {error, hangup}),
-    State1 = (hangup_hold(State))#state{
+    State1 = State#state{
         hungup = true,
         pending = #{},
         waiting = [],
@@ -1034,13 +813,6 @@ event(<<"CHANNEL_HANGUP_COMPLETE">>, Ev, #state{pending = P} = State) ->
     notify(State1, {event, Ev});
 event(_Name, Ev, State) ->
     notify(State, {event, Ev}).
-
-%% A hangup while held: the music goes with the channel, nothing is sent
-%% for it, and the owner hears the hold ended.
-hangup_hold(#state{held = {_, _}} = State) ->
-    notify(State#state{held = undefined}, {unheld, hangup});
-hangup_hold(State) ->
-    State.
 
 not_running(AppUuid, #state{running = AppUuid} = State) ->
     State#state{running = undefined, running_app = undefined};

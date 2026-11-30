@@ -21,8 +21,8 @@ All live in `src/api/` today (see finding M5 of the
 | `chappe_sip_b2b_fork` | The B-leg branches while B rings: serial and `{parallel, Dests}` (a URI or `{Uri, BranchOpts}`), the winner and the `winner` the result reports, the best final (RFC 3261 16.7), `pass_failure`, failover on 408/503. |
 | `chappe_sip_b2b_early` | UPDATE between the early dialogs while B rings (RFC 3311 5.1). |
 | `chappe_sip_b2b_media` | The SDP path: the app's `rewrite_sdp` hook, then the rtpengine anchor, hold detection. |
-| `chappe_sip_b2b_hold` | The hold flags: a leg holds by its own offers, a failed offer puts its flag back, the hold events. |
-| `chappe_sip_b2b_music` | Music on hold (`hold_music`) and `music/3`: rtpengine's play and stop media toward a leg, the inactive hold sent as sendonly. |
+| `chappe_sip_b2b_hold` | The hold flags: a leg holds by its own offers, a failed offer puts its flag back, and the hold events go out once the offer is answered. |
+| `chappe_sip_b2b_music` | Music on hold (`hold_music`), `music/3` and `music_to_peer/2`: rtpengine's play and stop media toward a leg, the inactive hold sent as sendonly. |
 | `chappe_sip_b2b_replace` | `replace_b/3`: the new B, the swap in rtpengine, the abort. |
 | `chappe_sip_b2b_requests` | The in-dialog requests the call claims (`requests`, `relay_info`). |
 | `chappe_sip_b2b_async` | `relay_async/2`: moving the dialogs and the media session to a new process. |

@@ -372,11 +372,10 @@ once(Segs) -> {error, {segments, Segs}}.
 
 %% marker 1 ends before marker 2 starts, in the file and on the clock;
 %% marker 2 starts after the move did. A segment starts with the first
-%% 200 ms window of ?PIN:segments/3 that holds its marker, so the marker
-%% may start up to a window later: marker 2's segment may start a window
-%% before the move. Between the markers the endpoint sends silence
-%% (send_silence_when_idle) until the room comes, audio it really sent and
-%% not a gap, so where the room's audio falls in its window varies.
+%% 200 ms window of ?PIN:segments/3 that holds its marker, and the
+%% windows lie on a fixed grid of the file, not on the marker: the room's
+%% audio may start anywhere in its first window, so marker 2's segment
+%% may start up to a window before the move.
 order([{_, End1}], [{Start2, _}], W, Rate, TMove) ->
     T1 = time_at(W, End1 * Rate div 1000),
     T2 = time_at(W, Start2 * Rate div 1000),

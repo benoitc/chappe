@@ -5,7 +5,7 @@ the `%% req:` annotations in `test/*_SUITE.erl` and `test/*_tests.erl`, and
 the results of the newest Common Test run and EUnit reports. Do not edit
 by hand.
 
-42 requirements: 31 pass, 0 fail, 11 untested, 0 n/a, 0 deviation, 0 spec defect
+41 requirements: 30 pass, 0 fail, 11 untested, 0 n/a, 0 deviation, 0 spec defect
 
 What chappe does not meet on purpose, and why, is listed under
 [Deviations](#deviations).
@@ -37,7 +37,6 @@ None.
 | exec-complete | 0 | 0 | 1 | 0 |
 | framing | 4 | 0 | 0 | 0 |
 | heartbeat | 1 | 0 | 0 | 0 |
-| hold-music | 1 | 0 | 0 | 0 |
 | linger | 1 | 0 | 0 | 0 |
 | load | 0 | 0 | 1 | 0 |
 | log | 1 | 0 | 0 | 0 |
@@ -91,5 +90,4 @@ None.
 | ESL-38 | MUST | call-events | platform | untested | chappe_esl_call_SUITE:api_held_connection_closed, chappe_esl_call_SUITE:api_held_dtmf, chappe_esl_call_SUITE:api_held_hangup, chappe_esl_call_SUITE:call_disconnect_only, chappe_esl_call_SUITE:call_linger_then_disconnect, chappe_esl_call_SUITE:connection_closed, chappe_esl_call_SUITE:detection, chappe_esl_call_SUITE:dtmf_and_hangup, chappe_esl_live_SUITE:call_detect, chappe_esl_live_SUITE:call_dtmf_event, chappe_esl_live_SUITE:call_linger_notice | The owner receives DTMF digits, the hangup cause, completions no request waits for, the other channel events, FreeSWITCH's linger and disconnect notices, and closed when the connection goes; requests in flight end with hangup or closed. |
 | ESL-39 | MUST | call-cleanup | platform | untested | chappe_esl_call_SUITE:api_held_fork_stop_owner_death, chappe_esl_call_SUITE:api_held_owner_death, chappe_esl_call_SUITE:fork_commands, chappe_esl_call_SUITE:fork_start_failed, chappe_esl_call_SUITE:fork_start_failed_while_running, chappe_esl_call_SUITE:owner_death_after_hangup, chappe_esl_call_SUITE:owner_death_audio_stream, chappe_esl_call_SUITE:owner_death_cleanup, chappe_esl_call_SUITE:record_session_stop_now, chappe_esl_live_SUITE:call_owner_death | When the owner dies before the hangup, the call stops the audio forks and session recordings it started, then kills the channel, then closes the connection. |
 | ESL-40 | MUST | barge-in | platform | pass | chappe_esl_call_SUITE:break_commands, chappe_esl_call_SUITE:break_queued_playback, chappe_esl_call_SUITE:break_targets_request, chappe_esl_call_SUITE:break_waits_for_nothing, chappe_esl_call_SUITE:playback_terminators | A playback given terminators stops at the first of those keys the caller presses and its completion names that key; the keys go with that playback only. break stops what the channel plays now, or the application sent that has not started yet once it starts, and with all what is queued behind it too. |
-| ESL-41 | MUST | hold-music | platform | pass | chappe_esl_call_SUITE:hold_ends_for_commands, chappe_esl_call_SUITE:hold_music, chappe_esl_call_SUITE:hold_music_fails | hold plays music to the caller until unhold: the given stream, or file looped, else the channel's hold_music, else silence. The music replaces what the channel sends, so no application plays it and none waits behind it: one sent while held, a hangup included, stops it first and the owner hears {unheld, {exec, App}}; break stops it with {unheld, stopped}. A music FreeSWITCH cannot open is refused by hold, and no channel variable changes. |
 | ESL-42 | MUST | voicemail | platform | pass | chappe_esl_call_SUITE:record_beep_opts, chappe_esl_call_SUITE:record_options | record takes the keys that end it and the file's sample rate, both for that recording only, and can play a beep, a short tone or a file, before it starts; without these options the command is as before. |

@@ -17,8 +17,9 @@ that shows you how to use it.
 - **Barge-in**: `play/3` with `terminators` stops the prompt on one of
   those keys and says which, `stop_play/1,2` stops it from your code.
   [IVR menu guide](guides/ivr-menu.md#let-the-caller-stop-a-prompt)
-- **Music on hold on FreeSWITCH** (`hold/2`, `unhold/1`): the node's
-  `hold_music` or a file of yours, at the caller's rate.
+- **Music on hold** (`hold/2`, `unhold/1`): rtpengine plays one file to
+  the caller in its own codec, wideband for G.722 and Opus; FreeSWITCH is
+  told nothing.
   [Music on hold guide](guides/music-on-hold.md)
 - **Voicemail**: `record/3` with a beep, the keys that end the message
   and the file's rate.

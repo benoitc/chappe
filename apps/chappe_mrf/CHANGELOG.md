@@ -141,13 +141,15 @@ says how apps are released.
 - A caller can stop a prompt with a key (barge-in): you give the keys,
   and the prompt says which one stopped it. You can also stop a prompt,
   or a whole list of prompts, from your code.
-- Music on hold on FreeSWITCH: an endpoint's caller hears the node's
-  music, or a file of yours, until you take it off hold, at its own
-  rate, so HD callers hear wideband music. A music the node cannot open
-  is refused at once. Nothing waits behind the music: a command sent
-  during the hold ends it first, and the owner is told. The node's
-  dialplan needs one more line for it, shown in the README. The
-  chappe_mrf lab configures music at 8, 16 and 48 kHz.
+- Music on hold for an endpoint's caller, until you take it off hold:
+  rtpengine plays one music file, in the caller's own codec, so HD
+  callers hear wideband music and G.711 callers hear it at 8 kHz.
+  FreeSWITCH needs no setup for it and is told nothing. A file rtpengine
+  cannot play is refused at once. A prompt or a recording sent during
+  the hold ends it first; other commands leave it alone. A caller on
+  hold keeps the music while you bridge it to another party, and stays
+  on hold if that party does not answer. The owner is told how each hold
+  ended. The call must go through rtpengine, with its media player on.
 - Voicemail: a recording can play a beep first, end when the caller
   presses a key and be written at the rate you ask.
 - Without these options, prompts, recordings and holds work as before.

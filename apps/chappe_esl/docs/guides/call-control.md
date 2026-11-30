@@ -144,57 +144,6 @@ N = chappe_esl_call:break_count(Call),
     chappe_esl_call:playback(Call, "/sounds/b.wav", #{break_count => N}).
 ```
 
-## Play music on hold
-
-`hold/2` plays music to the caller until `unhold/1`: a stream, or a file by
-its absolute path with its extension (looped), by default the channel's
-`hold_music`, and silence when there is none:
-
-```erlang
-ok = chappe_esl_call:hold(Call, #{music => <<"local_stream://moh">>}),
-%% ...
-ok = chappe_esl_call:unhold(Call).
-```
-
-The music replaces what the channel sends: `uuid_displace <uuid> start
-<music> 0 l`, then `stop`. Both are api commands, so the music is no
-application, nothing queues behind it and it is never sent again. Not
-`uuid_hold`: it stops the channel's audio and plays its music only to a
-channel bridged to this one.
-
-A channel the dialplan `socket` application parked sends frames to replace
-only when `send_silence_when_idle` was set before it:
-
-```xml
-<action application="set" data="send_silence_when_idle=-1"/>
-<action application="socket" data="10.0.0.5:8084 async full"/>
-```
-
-Without it `hold/2` returns `{error, {not_set, send_silence_when_idle}}`. A
-music FreeSWITCH cannot open (a missing file, a stream it does not know) is
-`{error, {music, <<"-ERR Cannot displace session!">>}}`.
-
-No application waits behind the music. One you send while held (a
-playback, a recording) stops it first, its `uuid_displace stop` on the
-wire before the application, and so does `break/1,2` (with `all`, everything
-else is broken too). `hangup/1,2` goes out at once, with no stop: the
-music goes with the channel. Starts and stops go out one after the other,
-each after the one before. The owner hears every hold that ends other
-than by `unhold/1`, once the stop ran:
-
-```erlang
-receive
-    {chappe_esl_call, Call, {unheld, {exec, App}}} -> {ended_by, App};
-    {chappe_esl_call, Call, {unheld, stopped}} -> break;
-    {chappe_esl_call, Call, {unheld, ended}} -> music_was_gone;
-    {chappe_esl_call, Call, {unheld, hangup}} -> hung_up
-end.
-```
-
-`ended` is a stop that found no music (removed another way). After any
-of them `hold/2` works again; after a hangup `hold/2` and `unhold/1`
-return `{error, hangup}`.
-
 To stop a session recording at once, whatever the channel runs, use the api
 form:
 
@@ -371,7 +320,7 @@ Other messages that arrive meanwhile stay in your mailbox.
   `api-expansion` to false, `${api(args)}` (`${system(...)}` among them) in
   every application argument before the application runs. The typed
   helpers (`speak`, `say`, `playback`, `play_and_get_digits`, `record`,
-  `record_session`, `hold`, `set`, `export`, `multiset`, `send_dtmf`) refuse text
+  `record_session`, `set`, `export`, `multiset`, `send_dtmf`) refuse text
   holding `${` with `{error, {bad_option, Key}}`, so text from a caller or
   a database cannot run commands on the node. `exec/3,4` is raw: what you
   pass is expanded. Set `api-expansion` to false on nodes that do not need

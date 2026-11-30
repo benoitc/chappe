@@ -46,6 +46,7 @@ under chappe_esl's supervisor.
 |---|---|
 | `chappe_mrf` | Public API: setup, `connect_caller/3`, `create_endpoint/1`, `bridge/2,3`, endpoint commands, `conference/2`. Also holds the loopback middleware and node candidate selection. |
 | `chappe_mrf_endpoint` | One channel under control: waits for its socket, answers, relays events to the owner. |
+| `chappe_mrf_hold` | Music on hold of an endpoint: the music `hold/2` plays, and what each request does to a hold the endpoint keeps (rtpengine plays it through `chappe_sip_b2b:music_to_peer/2`). |
 | `chappe_mrf_esl` | The `chappe_esl_handler` for outbound sockets: finds the endpoint by correlation id. |
 | `chappe_mrf_registry` | Who waits for what: `{call, Id}`, `{loop, Token}`, `{conf, Name}`. |
 | `chappe_mrf_conf` | Public conference API and the conference process. |
