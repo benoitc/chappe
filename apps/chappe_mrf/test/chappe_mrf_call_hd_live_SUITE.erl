@@ -57,6 +57,8 @@
 -define(MOH_HZ, 440).
 %% how long after a DTLS-SRTP phone's SRTP is up it must hear the far end
 -define(FIRST_HEARD_MS, 1500).
+%% how far into its recording a phone must first hear the far end
+-define(EARLY_HEARD_MS, 3000).
 
 all() ->
     [
@@ -193,7 +195,7 @@ opus_to_g722_conversion(Config) ->
     #{a := #{rec := RecA}} = R,
     check([
         hears(R, a, b, fun early/2),
-        {{b, a}, ?PIN:judge(8000, ?RATE, early(RecA, ?RATE))}
+        {{b, a}, judge(8000, ?RATE, early(RecA, ?RATE))}
     ]),
     same_codec(R, [a], <<"OPUS">>),
     same_codec(R, [b], <<"G722">>).
@@ -933,9 +935,31 @@ rec(R, Name) ->
 log(R, Name) ->
     maps:get(log, maps:get(Name, R)).
 
-%% 3 s of a recording from 2 s in: before any hold or move
+%% 3 s of a recording from 1 s after the far end is first heard, which
+%% must be within EARLY_HEARD_MS of its start: before any hold or move.
+%% The cause of the flake this replaces: the window was 2 to 5 s of the
+%% recording, which starts at the phone's own first media update, while
+%% the far phone plays from its own call start; under load the far phone
+%% started late and the window took its first second of silence, an Opus
+%% path's most often.
 early(Rec, Rate) ->
-    ?HD:window(Rec, Rate, 2, 5).
+    case ?HD:heard_at(Rec, Rate) of
+        none ->
+            {error, never_heard};
+        At when At > ?EARLY_HEARD_MS ->
+            {error, {heard_late, At}};
+        At ->
+            ct:log("the far end is first heard ~b ms into the recording", [
+                At
+            ]),
+            Window = lists:sublist(
+                Rec, (At + 1000) * Rate div 1000 + 1, 3 * Rate
+            ),
+            case length(Window) of
+                N when N =:= 3 * Rate -> Window;
+                N -> {error, {short_window, N}}
+            end
+    end.
 
 %% the 3 s of a recording up to 2 s before its end: after every hold,
 %% resume or move, while both phones are still in
@@ -948,7 +972,11 @@ tail(Rec, Rate) ->
 hears(R, From, To, Window) ->
     #{From := #{opts := #{rate := RateFrom}}} = R,
     #{To := #{opts := #{rate := RateTo}, rec := Rec}} = R,
-    {{From, To}, ?PIN:judge(RateFrom, RateTo, Window(Rec, RateTo))}.
+    {{From, To}, judge(RateFrom, RateTo, Window(Rec, RateTo))}.
+
+%% the judge of a window (?PIN:judge/3), or why there is none
+judge(_RateFrom, _RateTo, {error, _} = Err) -> Err;
+judge(RateFrom, RateTo, Window) -> ?PIN:judge(RateFrom, RateTo, Window).
 
 both_ways(R, Window) ->
     check([hears(R, a, b, Window), hears(R, b, a, Window)]).
