@@ -694,6 +694,26 @@ hear each other, with nothing to tell them. Refusing keeps one room per
 name whenever a quorum exists, and calls already in a room are not
 touched.
 
+## Keep hold music out of the room
+
+A call made with `hold_music` plays it to the other party when its caller
+holds. In a room that party is the room, and every member would hear it.
+A call that joins a room, native or fs, is marked for that: its leg B is a
+conference (`chappe_sip_b2b:replace_b/3` with `conference => true`).
+
+```erlang
+{ok, Member} = chappe_mrf_conf:join(Conf, B2b, #{}),
+%% the caller holds: no music goes into the room
+{error, conference} = chappe_sip_b2b:music(B2b, b, <<"/media/queue.wav">>).
+```
+
+- Music that played to the call's old leg B (its IVR) stops with the move.
+- If the call leaves the room for a plain party while its caller still
+  holds, the music comes back toward that party.
+- An endpoint you join yourself (`join/3` with `Ep`) is not marked: join
+  the call (`B2b`) instead, or bridge the endpoint with
+  `chappe_mrf:bridge(B2b, Ep, #{conference => true})` before the join.
+
 ## Notes
 
 - The room ends with `chappe_mrf_conf:stop/1`, or with the `owner` process

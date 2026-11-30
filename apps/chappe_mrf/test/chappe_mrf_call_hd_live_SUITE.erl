@@ -18,7 +18,8 @@
 %% REFER) sees no re-INVITE and keeps the codec it was answered with:
 %% when the new party takes another one, rtpengine converts. A caller
 %% moved into a 16 kHz room holds and resumes, and is answered its codec
-%% again. Each case leaves rtpengine and FreeSWITCH as it found them. The
+%% again; with hold_music, its hold plays no music into the room. Each
+%% case leaves rtpengine and FreeSWITCH as it found them. The
 %% setup is chappe_mrf_live_SUITE's, the phones and the checks
 %% chappe_mrf_hd_live_SUITE's and chappe_mrf_pin_live_SUITE's.
 %% Skipped unless MRF=1 (apps/chappe_mrf/test/e2e.sh) and docker runs.
@@ -34,17 +35,21 @@
 -export([hold_resume_g722/1, hold_resume_opus/1, hold_resume_pcmu/1]).
 -export([ivr_bridge_g722_phone/1, ivr_bridge_pcmu_phone/1]).
 -export([endpoint_bridge_hd/1, move_codec_order/1, transfer_keeps_hd/1]).
--export([room_hold_keeps_codec/1, webrtc_style_opus/1]).
+-export([room_hold_keeps_codec/1, room_hold_plays_no_music/1]).
+-export([webrtc_style_opus/1]).
 %% the calls, the phones and the lab, which chappe_mrf_record_hd_live_SUITE
 %% shares
 -export([run/4, start/2, two/2, b2b/1, anchor/0, host/0, uri/1]).
--export([ivr/1, in_ivr/4, joined/0, left/1, check/1, media_ip/0]).
+-export([ivr/1, in_ivr/4, in_ivr/5, joined/0, left/1, check/1, media_ip/0]).
 
 -define(HD, chappe_mrf_hd_live_SUITE).
 -define(PIN, chappe_mrf_pin_live_SUITE).
 -define(RTPE, chappe_mrf_live_rtpe).
 -define(RATE, 16000).
 -define(PROBE, <<"/media/call-hd-probe.wav">>).
+%% the hold music of room_hold_plays_no_music: 440 Hz, in no probe
+-define(MOH, <<"/media/call-hd-moh.wav">>).
+-define(MOH_HZ, 440).
 %% how long after a DTLS-SRTP phone's SRTP is up it must hear the far end
 -define(FIRST_HEARD_MS, 1500).
 
@@ -65,6 +70,7 @@ all() ->
         move_codec_order,
         transfer_keeps_hd,
         room_hold_keeps_codec,
+        room_hold_plays_no_music,
         webrtc_style_opus
     ].
 
@@ -418,6 +424,61 @@ room_hold_keeps_codec(Config) ->
     check([hears(R, a, b, fun tail/2), hears(R, b, a, fun tail/2)]),
     same_codec(R, [a], <<"G722">>).
 
+%% A caller with hold_music on the IVR is moved into a native 16 kHz room
+%% (chappe_mrf_conf:join/3 of its call), with a G.722 member already in,
+%% and holds for 7 s. The room's leg is a conference: rtpengine plays no
+%% music into it, the call reports none, and the member hears no 440 Hz
+%% of the music in any 200 ms of its call (40 dB under a full tone). It
+%% hears the caller's band once it resumed.
+room_hold_plays_no_music(Config) ->
+    _ = ?HD:wav(
+        ?config(media, Config),
+        "call-hd-moh.wav",
+        chappe_mix_test_tone:tone(?MOH_HZ, 8000, 10 * ?RATE, ?RATE),
+        ?RATE
+    ),
+    {ok, Conf} = chappe_mrf:conference(<<"call-hd-moh">>, #{
+        rate => 16000, anchor_params => #{b => host()}
+    }),
+    Test = self(),
+    Join = fun(B2b, _Ep) ->
+        Test ! {joined, chappe_mrf_conf:join(Conf, B2b, #{})}
+    end,
+    Handler = fun(Req, Res) ->
+        case binary:match(chappe_sip_req:uri(Req), <<"sip:ivr@">>) of
+            nomatch ->
+                Test !
+                    {joined, chappe_mrf_conf:join(Conf, {call, Req, Res}, #{})};
+            _ ->
+                in_ivr(Test, Req, Res, Join, #{hold_music => ?MOH})
+        end
+    end,
+    R = run(
+        Config,
+        [
+            {b, g722(#{dur => 24}), <<"room">>},
+            {a, g722(#{dur => 22, actions => [{8, hold}, {15, resume}]}),
+                <<"ivr">>}
+        ],
+        Handler,
+        fun(_B2b) -> [joined(), joined()] end
+    ),
+    ok = chappe_mrf_conf:stop(Conf),
+    ?assertMatch([{ok, _}, {ok, _}], maps:get(during, R)),
+    ?assertEqual([{hold, a}, {unhold, a}], holds(R)),
+    Levels = [
+        L
+     || W <- chappe_mix_test_tone:windows(rec(R, b), ?RATE div 5),
+        [{_, L}] <- [chappe_mix_test_tone:levels(W, [?MOH_HZ], ?RATE)]
+    ],
+    Loud = [L || L <- Levels, L > -40.0],
+    ct:log("the member's ~b Hz: loudest 200 ms ~.1f dBFS, ~b of ~b over -40", [
+        ?MOH_HZ, lists:max(Levels), length(Loud), length(Levels)
+    ]),
+    ?assertEqual([], [E || E <- maps:get(events, R), music(E)]),
+    ?assertEqual([], Loud),
+    check([hears(R, a, b, fun tail/2)]).
+
 %% A WebRTC-style phone (hd.sh -W: ICE, DTLS-SRTP, rtcp-mux) on Opus
 %% calls a plain Opus phone: rtpengine bridges A's UDP/TLS/RTP/SAVP leg
 %% to B's plain RTP with no codec conversion, and both hear each other's
@@ -567,10 +628,19 @@ ivr(Then) ->
 %% an IVR that waits for the call's end does, and tells Test when its
 %% channel hung up ({ep_hangup, Ms}, monotonic).
 in_ivr(Test, Req, Res, Then) ->
+    in_ivr(Test, Req, Res, Then, #{}).
+
+%% in_ivr/4 with more connect_caller/3 options (hold_music, say)
+in_ivr(Test, Req, Res, Then, Extra) ->
     case
-        chappe_mrf:connect_caller(Req, Res, #{
-            node => fs1, anchor_params => ?HD:to_fs(), notify => Test
-        })
+        chappe_mrf:connect_caller(
+            Req,
+            Res,
+            maps:merge(
+                #{node => fs1, anchor_params => ?HD:to_fs(), notify => Test},
+                Extra
+            )
+        )
     of
         {ok, Ep, B2b} ->
             Then(B2b, Ep),
@@ -723,6 +793,10 @@ holds(#{events := Events}) ->
 hold({hold, _}) -> true;
 hold({unhold, _}) -> true;
 hold(_) -> false.
+
+music({music, _, _}) -> true;
+music({music_failed, _, _}) -> true;
+music(_) -> false.
 
 transfer({transfer, _, _}) -> true;
 transfer({replaced, _}) -> true;

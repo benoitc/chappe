@@ -95,6 +95,7 @@
     fs_conference_transfer/1,
     fs_mover_dies/1,
     native_conference_transfer/1,
+    room_leg_is_conference/1,
     conference_focus/1,
     attach_timeout/1,
     failover/1,
@@ -228,6 +229,7 @@ all() ->
         fs_conference_transfer,
         fs_mover_dies,
         native_conference_transfer,
+        room_leg_is_conference,
         conference_focus,
         attach_timeout,
         failover,
@@ -3591,6 +3593,32 @@ native_conference_transfer(Config) ->
     ok = chappe_mrf_conf:mute(B, NewId),
     conf_event(B, {muted, NewId, true}),
     ?F:ua_bye(Ua).
+
+%% A call that joins a room, native or fs, has its leg B marked a
+%% conference: chappe_sip_b2b plays no music into the room (music/3
+%% toward it is refused, and so would be the hold's), while its caller
+%% can still be played to.
+room_leg_is_conference(Config) ->
+    ivr(Config),
+    meck_targets(Config),
+    {ok, Nat} = chappe_mrf:conference(<<"nomoh">>, #{}),
+    {Ua, _Ep, B2b, _Owner} = call_in(Config),
+    {ok, _} = chappe_mrf_conf:join(Nat, B2b, #{}),
+    _ = fs_what(bye),
+    ?assertEqual(
+        {error, conference}, chappe_sip_b2b:music(B2b, b, <<"/media/moh.wav">>)
+    ),
+    ?F:ua_bye(Ua),
+    {ok, Fs} = chappe_mrf:conference(<<"fsnomoh">>, #{
+        backend => fs, node => fs1
+    }),
+    {Ua2, _Ep2, B2b2, _Owner2} = call_in(Config),
+    {ok, _} = chappe_mrf_conf:join(Fs, B2b2, #{}),
+    ?assertEqual(
+        {error, conference},
+        chappe_sip_b2b:music(B2b2, b, <<"/media/moh.wav">>)
+    ),
+    ?F:ua_bye(Ua2).
 
 conf_event(Conf, Event) ->
     receive

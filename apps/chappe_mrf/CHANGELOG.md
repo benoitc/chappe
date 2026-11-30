@@ -20,6 +20,9 @@ says how apps are released.
 
 ### Fixed
 
+- A caller in a conference room who put the call on hold had the call's
+  hold music played into the room, so every member heard it. A call that
+  joins a room, native or FreeSWITCH, now never sends music into it.
 - When an endpoint's owner exits, the endpoint's session recordings are
   now stopped at once, through FreeSWITCH's api. Before, each stop waited
   its turn behind what the endpoint was playing, up to a minute, and the

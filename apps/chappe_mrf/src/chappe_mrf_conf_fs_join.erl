@@ -75,10 +75,13 @@ enter(Conf, Info, Ep, Owned, Opts) ->
             Err
     end.
 
+%% A call is bridged to an endpoint made for the join, its leg B marked
+%% a conference (replace_b/3), so the call's hold music never plays into
+%% the room the endpoint joins.
 endpoint(Conf, Node, Bridge, B2b) when is_tuple(B2b) ->
     case chappe_mrf:create_endpoint(#{node => Node, owner => Conf}) of
         {ok, Ep} ->
-            case chappe_mrf:bridge(B2b, Ep, Bridge) of
+            case chappe_mrf:bridge(B2b, Ep, Bridge#{conference => true}) of
                 ok ->
                     {ok, Ep, true};
                 {error, _} = Err ->
