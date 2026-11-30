@@ -8,10 +8,12 @@
 %% and stops them on terminate. Started on demand by chappe_sip_ws_sup when
 %% chappe_sip:start/1 (or chappe_sip:ws_listen/1) is given a ws' or wss' option.
 %%
-%% Opts: #{port => P, tls => #{port := P, cert_dir => Dir} |
-%%                          #{port := P, certfile := F, keyfile := K}}.
+%% Opts: #{port => P, ip => Ip, tls => #{port := P, cert_dir => Dir} |
+%%                                   #{port := P, certfile := F, keyfile := K}}.
 %% cert_dir holds agent.pem (certificate and key), as for the SIP TLS
-%% listener.
+%% listener. ip (an inet:ip_address(), in Opts for WS, in tls for WSS)
+%% binds that address only; without it the listener takes every
+%% interface.
 -module(chappe_sip_ws_listener).
 -behaviour(gen_server).
 
@@ -82,9 +84,9 @@ init(Opts) ->
             {stop, Reason}
     end.
 
-start_plain(#{port := Port}) ->
+start_plain(#{port := Port} = Opts) ->
     remember(ws, Port),
-    service(Port, #{}, fun ?MODULE:ws_route/1);
+    service(Port, maps:with([ip], Opts), fun ?MODULE:ws_route/1);
 start_plain(_Opts) ->
     {ok, undefined}.
 
@@ -94,7 +96,7 @@ start_tls(#{tls := #{port := Port} = Tls}) ->
             remember(wss, Port),
             service(
                 Port,
-                #{
+                (maps:with([ip], Tls))#{
                     transport => ssl,
                     cert => Cert,
                     key => Key,

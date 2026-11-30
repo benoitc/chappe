@@ -44,6 +44,17 @@ Requests chappe sends to a browser on a WSS connection carry a `WSS` Via. To
 terminate TLS at a load balancer instead, configure `ws` only and point the
 balancer at that port.
 
+## Bind one address
+
+A listener takes every interface by default. Give `ip` to bind one address,
+loopback for a balancer or a test browser on the same host:
+
+```erlang
+ok = chappe_sip:ws_listen(#{port => 8080, ip => {127, 0, 0, 1}}).
+```
+
+For WSS, put `ip` in the `wss` map (or in `tls` for `ws_listen/1`).
+
 ## Keep connections alive
 
 The server pings each connection every `ws_ping_interval_ms` (30 s). A
