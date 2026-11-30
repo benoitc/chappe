@@ -45,7 +45,7 @@
 -export([want_rate/2, settled_wav/1, told/1, ivr_endpoint/0, yes/1]).
 -export([probe/1, now_ms/0]).
 -export([with_srs/2, start_siprec/2, recording/0, one_session/1, streams/1]).
--export([closed/1, silence/3, lost/3, ok_of/1]).
+-export([closed/1, silence/3, lost/3, lost/4, lost_ms/4, ok_of/1]).
 
 -define(HD, chappe_mrf_hd_live_SUITE).
 -define(PIN, chappe_mrf_pin_live_SUITE).
@@ -1415,24 +1415,50 @@ longest_off([true | T], _Run, Max) ->
 %% it; the least lag of a window is its packets on time, so a late packet
 %% made up for by a burst does not count, and audio that never came does.
 lost(Writes, Rate, T) ->
+    lost(Writes, Rate, T, []).
+
+%% The same, less the audio the sender never sent: Skip, [{From, To}] on
+%% the case's clock (a caller's digits, chappe_mrf_continuous_live_SUITE).
+%% A gap between two writes that runs past the audio of the first is
+%% forgiven as far as it overlaps Skip; the rest of it counts.
+lost(Writes, Rate, T, Skip) ->
+    case lost_ms(Writes, Rate, T, Skip) of
+        {ok, Ms} when Ms < ?GAP_MS -> ok;
+        {ok, Ms} -> {error, {lost_ms, Ms}};
+        {error, _} = E -> E
+    end.
+
+%% lost/4's measure: {ok, Ms}, or no audio on one side of T
+lost_ms(Writes, Rate, T, Skip) ->
     {Lags, _} = lists:mapfoldl(
-        fun({At, Bytes}, Pos) ->
-            {{At, At - Pos * 1000 div Rate}, Pos + Bytes div 2}
+        fun({At, Bytes}, {Pos, Prev, Forgiven}) ->
+            F = Forgiven + forgiven(Prev, At, Skip),
+            {{At, At - Pos * 1000 div Rate - F}, {
+                Pos + Bytes div 2, {At, Bytes * 500 div Rate}, F
+            }}
         end,
-        0,
+        {0, none, 0},
         Writes
     ),
     Before = [L || {At, L} <- Lags, At >= T - 3000, At < T - 500],
     After = [L || {At, L} <- Lags, At > T + 2000, At =< T + 5000],
     case {Before, After} of
         {[_ | _], [_ | _]} ->
-            case lists:min(After) - lists:min(Before) of
-                Ms when Ms < ?GAP_MS -> ok;
-                Ms -> {error, {lost_ms, Ms}}
-            end;
+            {ok, lists:min(After) - lists:min(Before)};
         _ ->
             {error, {no_audio_around, length(Before), length(After)}}
     end.
+
+%% what a gap from the write at From (its Ms of audio) to one at To is
+%% forgiven: its time past that audio, no more than it overlaps Skip
+forgiven(none, _To, _Skip) ->
+    0;
+forgiven({From, Ms}, To, Skip) ->
+    Overlap = lists:sum([
+        max(0, min(To, B) - max(From, A))
+     || {A, B} <- Skip
+    ]),
+    min(max(0, To - From - Ms), Overlap).
 
 %% the samples of S (16-bit mono, written as Writes) that came
 %% from T1 to T2 on the clock

@@ -71,6 +71,9 @@
 %% each phase lasts this long at least, so that a window of 2 s from 1.5
 %% s in, and the recording's lost/3 around a change, fit in it
 -define(PHASE_MS, 5500).
+%% one digit as pjsua sends it: 200 ms of events, then two more end
+%% packets 20 ms apart
+-define(DIGIT_MS, 240).
 
 all() ->
     [
@@ -185,7 +188,7 @@ continuous(Config, #{name := Name, backend := Backend, codec := Codec} = Case) -
     ?CALL:check(
         maps:get(checks, During) ++
             audio_checks(During, recordings(Config, R)) ++
-            recording_checks(Rs, During)
+            recording_checks(Rs, During, digits(maps:get(log, maps:get(a, R))))
     ),
     R.
 
@@ -497,8 +500,14 @@ window(Rec, Rate, {Ms, T}, At, Len) ->
 
 %% The SIPREC of the first caller's call: one session; its own stream,
 %% wideband, never silent over 200 ms, and no audio lost at the handoff
-%% to the room, the REFER add and the BYE.
-recording_checks(Rs, #{t := #{move := TMove, add := TAdd, bye := TBye}}) ->
+%% to the room, the REFER add and the BYE. The caller's digits (Digits)
+%% are not audio it sent: what the stream lacks then is not lost.
+recording_checks(
+    Rs, #{t := #{move := TMove, add := TAdd, bye := TBye}}, Digits
+) ->
+    ct:log("the caller's digits, from the handoff: ~w", [
+        [{A - TMove, B - TMove} || {A, B} <- Digits]
+    ]),
     _ = [
         ct:log(
             "stream ~s: ms of audio written per second, from 5 s before "
@@ -510,17 +519,72 @@ recording_checks(Rs, #{t := #{move := TMove, add := TAdd, bye := TBye}}) ->
     [{one_session, ?REC:one_session(Rs)}] ++
         case ?REC:streams(Rs) of
             [#{rate := Rate, samples := S, writes := W} | _] ->
+                Lost = [
+                    {At, ?REC:lost_ms(W, Rate, T, Digits)}
+                 || {At, T} <- [{handoff, TMove}, {add, TAdd}, {bye, TBye}]
+                ],
+                ct:log("stream 1: lost ms (digits aside) ~p", [Lost]),
                 [
                     {{s1, rate}, ?REC:want_rate(Rate, ?RATE)},
                     {{s1, silence}, ?REC:silence(S, Rate, ?REC:mark(a))},
-                    {{s1, lost_at_handoff}, ?REC:lost(W, Rate, TMove)},
-                    {{s1, lost_at_add}, ?REC:lost(W, Rate, TAdd)},
-                    {{s1, lost_at_bye}, ?REC:lost(W, Rate, TBye)}
+                    {{s1, lost_at_handoff}, ?REC:lost(W, Rate, TMove, Digits)},
+                    {{s1, lost_at_add}, ?REC:lost(W, Rate, TAdd, Digits)},
+                    {{s1, lost_at_bye}, ?REC:lost(W, Rate, TBye, Digits)}
                 ];
             Ss ->
                 [{streams, {error, Ss}}]
         end ++
         [{store_closed, ?REC:closed(Rs)}].
+
+%% The caller's RFC 4733 digits on the case's clock, from its pjsua log:
+%% [{From, To}] of each digit, from the `Sending DTMF digit id' line its
+%% stream logs as the digit starts, to the next digit of the run or, for
+%% the last one, as long as the one before took (?DIGIT_MS alone). While
+%% a digit runs the phone sends events, then its repeated end packets,
+%% and no audio.
+digits(Log) ->
+    Starts =
+        case
+            re:run(
+                Log,
+                <<
+                    "(?m)^([0-9]{2}):([0-9]{2}):([0-9]{2})\\.([0-9]{3}) "
+                    ".*Sending DTMF digit id"
+                >>,
+                [global, {capture, all_but_first, list}]
+            )
+        of
+            {match, Ms} ->
+                lists:sort([
+                    on_clock(((H * 60 + M) * 60 + S) * 1000 + Ms1)
+                 || [H, M, S, Ms1] <- [
+                        [list_to_integer(X) || X <- Stamp]
+                     || Stamp <- Ms
+                    ]
+                ]);
+            nomatch ->
+                []
+        end,
+    spans(Starts, ?DIGIT_MS).
+
+spans([A, B | Rest], _Last) when B - A < 1000 ->
+    [{A, B} | spans([B | Rest], B - A)];
+spans([A | Rest], Last) ->
+    [{A, A + Last} | spans(Rest, ?DIGIT_MS)];
+spans([], _Last) ->
+    [].
+
+%% a pjsua log's ms of the day (UTC, the container's clock) on the case's
+%% monotonic clock: the latest such time not past 12 h from now
+on_clock(DayMs) ->
+    Now = erlang:system_time(millisecond),
+    Wall = Now - Now rem 86400000 + DayMs,
+    Near =
+        case Wall - Now > 43200000 of
+            true -> Wall - 86400000;
+            false -> Wall
+        end,
+    Near - erlang:time_offset(millisecond).
 
 %% the ms of audio a stream's writes ({Ms, Bytes} of 16-bit mono at
 %% Rate) carry in each second of the clock from From on
