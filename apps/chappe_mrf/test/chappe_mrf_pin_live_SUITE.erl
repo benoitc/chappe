@@ -29,7 +29,7 @@
 %% what a caller plays, heard and kept, and what the lab holds, which
 %% chappe_mrf_call_hd_live_SUITE and chappe_mrf_record_hd_live_SUITE share
 -export([looped/3, judge/3, kept_codec/3, log/2, codecs/1, channels/1]).
--export([segments/3, from/4]).
+-export([segments/3, segments/5, segments_where/5, from/4]).
 
 -define(HD, chappe_mrf_hd_live_SUITE).
 -define(UA, chappe_mrf_live_ua).
@@ -667,14 +667,28 @@ segments(Rec, Rate) ->
     segments(Rec, Rate, 1000).
 
 segments(Rec, Rate, Freq) ->
-    On = [
-        begin
+    segments(Rec, Rate, Freq, 200, 1000).
+
+%% the same in windows of WinMs, gaps under GapMs merged
+segments(Rec, Rate, Freq, WinMs, GapMs) ->
+    segments_where(
+        Rec,
+        Rate,
+        fun(W) ->
             [{_, L}] = chappe_mix_test_tone:levels(W, [Freq], Rate),
             L > -35.0
-        end
-     || W <- chappe_mix_test_tone:windows(Rec, Rate div 5)
+        end,
+        WinMs,
+        GapMs
+    ).
+
+%% the same for the windows On(Window) holds for
+segments_where(Rec, Rate, On, WinMs, GapMs) ->
+    Ons = [
+        On(W)
+     || W <- chappe_mix_test_tone:windows(Rec, Rate * WinMs div 1000)
     ],
-    merge(runs(On, 0, []), []).
+    merge(runs(Ons, 0, []), WinMs, GapMs div WinMs, []).
 
 runs([], _I, Acc) ->
     lists:reverse(Acc);
@@ -685,12 +699,12 @@ runs([true | T], I, Acc) ->
 runs([false | T], I, Acc) ->
     runs(T, I + 1, Acc).
 
-merge([], Acc) ->
-    [{F * 200, T * 200} || {F, T} <- lists:reverse(Acc)];
-merge([{F2, T2} | Rest], [{F1, T1} | Acc]) when F2 - T1 < 5 ->
-    merge(Rest, [{F1, T2} | Acc]);
-merge([R | Rest], Acc) ->
-    merge(Rest, [R | Acc]).
+merge([], WinMs, _Gap, Acc) ->
+    [{F * WinMs, T * WinMs} || {F, T} <- lists:reverse(Acc)];
+merge([{F2, T2} | Rest], WinMs, Gap, [{F1, T1} | Acc]) when F2 - T1 < Gap ->
+    merge(Rest, WinMs, Gap, [{F1, T2} | Acc]);
+merge([R | Rest], WinMs, Gap, Acc) ->
+    merge(Rest, WinMs, Gap, [R | Acc]).
 
 media_path(Config, <<"/media/", File/binary>>) ->
     filename:join(?config(media, Config), binary_to_list(File)).

@@ -3,9 +3,10 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 # Runs chappe_mrf_live_SUITE, chappe_mrf_hd_live_SUITE,
-# chappe_mrf_pin_live_SUITE, chappe_mrf_call_hd_live_SUITE and
-# chappe_mrf_record_hd_live_SUITE (pjsua phones through
-# apps/chappe_sip/interop/pjsua/hd.sh) against the lab of
+# chappe_mrf_pin_live_SUITE, chappe_mrf_call_hd_live_SUITE,
+# chappe_mrf_record_hd_live_SUITE and chappe_mrf_services_hd_live_SUITE
+# (pjsua phones through apps/chappe_sip/interop/pjsua/hd.sh) against the
+# lab of
 # apps/chappe_mrf/interop/docker-compose.yml (rtpengine, fs1, fs2),
 # brought up and torn down here. `up --wait' blocks on the FreeSWITCH
 # healthchecks; MRF=1 makes the suite run instead of skip. The suite stops
@@ -32,10 +33,13 @@ cd "$(dirname "$0")/../../.."
 : "${MRF_FS1_ESL:=17031}" "${MRF_FS2_ESL:=17032}"
 : "${MRF_SOCKET_PORT:=17084}" "${MRF_SIP_PORT:=17060}"
 : "${MRF_AUDIO_PORT:=17085}"
-# created here, before docker would create it owned by root
+# created here, before docker would create it owned by root; FreeSWITCH's
+# music on hold reads moh/<rate>, which must exist when it starts
 MRF_MEDIA_DIR=${MRF_MEDIA_DIR:-$(pwd)/_build/mrf-media}
-mkdir -p "$MRF_MEDIA_DIR"
-chmod 777 "$MRF_MEDIA_DIR"
+mkdir -p "$MRF_MEDIA_DIR/moh/8000" "$MRF_MEDIA_DIR/moh/16000" \
+    "$MRF_MEDIA_DIR/moh/48000"
+chmod 777 "$MRF_MEDIA_DIR" "$MRF_MEDIA_DIR/moh" "$MRF_MEDIA_DIR/moh/8000" \
+    "$MRF_MEDIA_DIR/moh/16000" "$MRF_MEDIA_DIR/moh/48000"
 export MRF_NG_PORT MRF_RTP_MIN MRF_RTP_MAX MRF_FS1_SIP MRF_FS2_SIP \
     MRF_FS1_ESL MRF_FS2_ESL MRF_SOCKET_PORT MRF_SIP_PORT MRF_MEDIA_DIR \
     MRF_AUDIO_PORT
@@ -57,6 +61,7 @@ MEDIA_IP="$($COMPOSE exec -T rtpengine getent hosts host.docker.internal \
 
 SUITES=chappe_mrf_live_SUITE,chappe_mrf_hd_live_SUITE,chappe_mrf_pin_live_SUITE
 SUITES=$SUITES,chappe_mrf_call_hd_live_SUITE,chappe_mrf_record_hd_live_SUITE
+SUITES=$SUITES,chappe_mrf_services_hd_live_SUITE
 SUITES=${MRF_SUITES:-$SUITES}
 CASES=""
 [ -z "${MRF_CASES:-}" ] || CASES="--case $MRF_CASES"

@@ -24,12 +24,18 @@
 %%   demo_sbc:drain(fs1)     stop sending calls to a node (resume/1 undoes)
 %%
 %% 2000 is an IVR on chappe_mrf: the caller lands on a FreeSWITCH endpoint
-%% that plays a menu and collects a digit: 1 calls bob, 2 is an echo
-%% endpoint, 3 joins a conference on chappe_mix (native), 4 one on
-%% FreeSWITCH (PIN 1234), 8 forks the caller's audio into chappe_audio,
-%% which prints its level as the caller speaks, 9 records a message and
-%% plays it back. The fork and the message land in the recording store
-%% (recordings/ next to this file), under the call's call_ref.
+%% that plays a menu and collects a digit (a key pressed during the menu
+%% stops it): 1 calls bob, whose hold plays music to the caller from
+%% rtpengine (chappe_sip_b2b:music/3), 2 is an echo endpoint, 3 joins a
+%% conference on
+%% chappe_mix (native), 4 one on FreeSWITCH (PIN 1234), 7 holds the
+%% caller with FreeSWITCH's music for 10 s, 8 forks the caller's audio
+%% into chappe_audio, which prints its level as the caller speaks, 9
+%% leaves a message: a beep, # to end it, recorded at 16 kHz and played
+%% back. The music on hold is the demo's own, a file per rate in
+%% moh/<rate> of the media folder. The fork and the message land in the
+%% recording store (recordings/ next to this file), under the call's
+%% call_ref.
 %%   demo_sbc:recordings(Ref)  a call's recordings, by its call_ref
 %%   demo_sbc:confs()          the conferences and their member count
 %%   demo_sbc:members(Name)    a conference's members
@@ -75,6 +81,14 @@
 -define(FS, demo_sbc_fs).
 %% the IVR's prompt files: 16 kHz, for HD phones
 -define(PROMPT_RATE, 16000).
+%% the music on hold, a file per rate in moh-src/<rate> of the media
+%% folder, which a playlist in moh/<rate> (FreeSWITCH's local_stream://moh)
+%% repeats; rtpengine plays the 16 kHz one on the calls to bob
+-define(MOH_FILE, "demo-moh.wav").
+-define(MOH_LIST, "demo-moh.loc").
+-define(MOH_LOOPS, 4500).
+-define(MOH_RATES, [8000, 16000, 48000]).
+-define(HOLD_MUSIC, <<"/media/moh-src/16000/demo-moh.wav">>).
 
 %% Start with the settings of File (demo/sbc/demo.config).
 -spec start(file:filename()) -> ok.
@@ -119,6 +133,7 @@ start(File) ->
         esl_allow => mrf_allow(Cfg)
     }),
     ok = prompts(env("DEMO_MEDIA_DIR", "_build/demo-media")),
+    ok = music(env("DEMO_MEDIA_DIR", "_build/demo-media")),
     %% the HD rooms: REFERs to their URI (the demo shell's carry this
     %% token as their From user), and SUBSCRIBEs to their roster
     persistent_term:put(
@@ -336,7 +351,7 @@ invite(Keeper, CallId, Called, Ivr, Req, Res) ->
             ivr(Req, Res);
         {ok, Target, Opts0} ->
             {BSide, Opts1} = take(b_side, Opts0),
-            Opts = Opts1#{
+            Opts = (bob_music(Called, Opts1))#{
                 media => policy(BSide),
                 notify => Keeper,
                 %% FreeSWITCH hands it back in CHANNEL_CREATE
@@ -515,6 +530,9 @@ menu(Ep, B2b, CallId, Tries) ->
             native_conf(B2b, CallId);
         {ok, <<"4">>} ->
             fs_conf(B2b, CallId);
+        {ok, <<"7">>} ->
+            hold(Ep, CallId),
+            menu(Ep, B2b, CallId, 3);
         {ok, <<"8">>} ->
             fork(Ep, CallId),
             menu(Ep, B2b, CallId, 3);
@@ -537,7 +555,7 @@ to_bob(Ep, B2b, CallId) ->
             case chappe_mrf:bridge(B2b, Uri, BOpts) of
                 ok ->
                     log("call ~s: bridged to bob", [CallId]),
-                    wait_end(B2b, CallId);
+                    with_bob(B2b, CallId);
                 {error, Why} ->
                     log("call ~s: bob did not answer: ~p", [CallId, Why]),
                     _ = chappe_mrf:play(Ep, prompt(sorry)),
@@ -578,6 +596,22 @@ fs_conf(B2b, CallId) ->
         {error, Why} ->
             log("call ~s: not in demo-fs: ~p", [CallId, Why]),
             chappe_sip_b2b:hangup(B2b, #{})
+    end.
+
+%% 7: hold the caller for 10 s with FreeSWITCH's music
+%% (local_stream://moh, its hold_music): the stream at the caller's rate,
+%% so an HD phone hears it in wideband. A hangup meanwhile ends it.
+hold(Ep, CallId) ->
+    case chappe_mrf:hold(Ep, #{}) of
+        ok ->
+            log("call ~s: on hold for 10 s", [CallId]),
+            receive
+                {chappe_mrf, Ep, {hangup, _}} -> ok
+            after 10000 ->
+                log("call ~s: off hold: ~p", [CallId, chappe_mrf:unhold(Ep)])
+            end;
+        {error, Why} ->
+            log("call ~s: no hold: ~p", [CallId, Why])
     end.
 
 %% 8: fork the caller's audio into chappe_audio for 10 s: a process
@@ -641,11 +675,13 @@ call_ref(Ep) ->
         #{id := Id} -> Id
     end.
 
-%% 9: record up to 10 s (or until silence), play it back, then adopt it
-%% into the store under the call's call_ref (record/3 with store =>
-%% default does both at once; the demo plays the file before moving it).
-%% The whole exchange is recorded too, in stereo: you on the left, the
-%% prompt and the playback on the right, at 16 kHz from an HD phone.
+%% 9: a voicemail. After the prompt a beep, then the message until # (or
+%% 30 s, or 5 s of silence), at 16 kHz whatever the caller's codec. It
+%% plays back at once, then is adopted into the store under the call's
+%% call_ref (record/3 with store => default does both at once; the demo
+%% plays the file before moving it). The whole exchange is recorded too,
+%% in stereo: you on the left, the prompt and the playback on the right,
+%% at 16 kHz from an HD phone.
 record(Ep, CallId) ->
     Id = binary:encode_hex(crypto:hash(md5, CallId), lowercase),
     File = <<"/media/msg-", Id/binary, ".wav">>,
@@ -654,10 +690,15 @@ record(Ep, CallId) ->
         stereo => true, store => default
     }),
     _ = chappe_mrf:play(Ep, prompt(record)),
-    _ = chappe_mrf:record(Ep, File, #{
-        max_secs => 10, silence_thresh => 200, silence_hits => 3
+    Recorded = chappe_mrf:record(Ep, File, #{
+        beep => true,
+        terminators => <<"#">>,
+        rate => 16000,
+        max_secs => 30,
+        silence_thresh => 200,
+        silence_hits => 5
     }),
-    log("call ~s: recorded ~s", [CallId, File]),
+    log("call ~s: recorded ~s: ~p", [CallId, File, Recorded]),
     _ = chappe_mrf:play(Ep, File),
     session_stored(Ep, CallId, Session, Stereo),
     Ref = call_ref(Ep),
@@ -692,6 +733,29 @@ wait_end({_, Ref}, CallId) ->
             log("call ~s ended ~p", [CallId, Why])
     end.
 
+%% The IVR's call once bob has it: while bob holds, rtpengine plays the
+%% music to the caller, in the caller's codec (chappe_sip_b2b:music/3).
+%% The IVR's calls carry no hold_music: it would play into a room too,
+%% to the other members, when a caller there holds.
+with_bob({_, Ref} = B2b, CallId) ->
+    receive
+        {chappe_sip_b2b, Ref, {hold, b}} ->
+            log("call ~s: bob holds, music: ~p", [
+                CallId, chappe_sip_b2b:music(B2b, a, ?HOLD_MUSIC)
+            ]),
+            with_bob(B2b, CallId);
+        {chappe_sip_b2b, Ref, {unhold, b}} ->
+            _ = chappe_sip_b2b:music(B2b, a, stop),
+            with_bob(B2b, CallId);
+        {chappe_sip_b2b, Ref, {done, Why}} ->
+            log("call ~s ended ~p", [CallId, Why])
+    end.
+
+%% A call to bob holds with music: while bob holds, the caller hears it
+%% (on an anchored call; hold_music plays through rtpengine).
+bob_music(<<"bob">>, Opts) -> Opts#{hold_music => ?HOLD_MUSIC};
+bob_music(_Called, Opts) -> Opts.
+
 %% The IVR's prompts, in /media of the FreeSWITCH nodes: spoken by macOS
 %% `say' when it is there, else a tone each. 16 kHz files, so an HD phone
 %% hears them in wideband; FreeSWITCH resamples them for a G.711 one.
@@ -700,12 +764,13 @@ prompts(Dir) ->
     Texts = [
         {menu, 440,
             "Press 1 for bob, 2 for an echo, 3 for the chappe conference, "
-            "4 for the FreeSWITCH conference, 8 to see your voice level, "
-            "or 9 to record a message."},
+            "4 for the FreeSWITCH conference, 7 to be put on hold, 8 to "
+            "see your voice level, or 9 to leave a message."},
         {speak, 600, "Speak now. The demo prints your level for ten seconds."},
         {pin, 520, "Enter the conference PIN."},
         {record, 700,
-            "Record your message after the beep. Stop talking to hear it back."},
+            "Leave your message after the beep, then press pound to hear "
+            "it back."},
         {sorry, 300, "Bob is not available."},
         {hd_pin, 520, "Welcome to the HD room. Enter its PIN."},
         {bad_pin, 300, "That PIN is not right. Goodbye."}
@@ -733,12 +798,18 @@ prompt_file(Dir, Name, Freq, Text) ->
 %% one second of Freq at ?PROMPT_RATE, 16-bit mono
 tone_wav(Path, Freq) ->
     Rate = ?PROMPT_RATE,
-    Data = <<
-        <<
-            (round(8000 * math:sin(2 * math:pi() * Freq * I / Rate))):16/little-signed
-        >>
-     || I <- lists:seq(0, Rate - 1)
-    >>,
+    write_wav(
+        Path,
+        [
+            round(8000 * math:sin(2 * math:pi() * Freq * I / Rate))
+         || I <- lists:seq(0, Rate - 1)
+        ],
+        Rate
+    ).
+
+%% Samples, 16-bit mono at Rate
+write_wav(Path, Samples, Rate) ->
+    Data = <<<<S:16/little-signed>> || S <- Samples>>,
     Size = byte_size(Data),
     file:write_file(
         Path,
@@ -746,6 +817,77 @@ tone_wav(Path, Freq) ->
             1:16/little, 1:16/little, Rate:32/little, (2 * Rate):32/little,
             2:16/little, 16:16/little, "data", Size:32/little, Data/binary>>
     ).
+
+%% The music on hold, one file per rate in moh-src/<rate> of the media
+%% folder, written once: FreeSWITCH's local_stream://moh plays the one at
+%% the caller's rate (8000 for G.711, 16000 for G.722, 48000 for Opus),
+%% none of them resampled, and rtpengine the 16 kHz one (?HOLD_MUSIC).
+%% FreeSWITCH plays the files of moh/<rate> in turn and waits 1 s each
+%% time it starts that folder over, so the folder holds a playlist that
+%% repeats the 8 s file for 10 hours: the stream runs from the module's
+%% load, and the pause comes once per 10 hours, not every 9 s.
+music(Dir) ->
+    lists:foreach(
+        fun(Rate) ->
+            R = integer_to_list(Rate),
+            Src = filename:join([Dir, "moh-src", R]),
+            ok = filelib:ensure_path(Src),
+            Path = filename:join(Src, ?MOH_FILE),
+            _ =
+                filelib:is_regular(Path) orelse
+                    write_wav(Path, arpeggio(Rate), Rate),
+            ok = file:change_mode(Path, 8#644),
+            D = filename:join([Dir, "moh", R]),
+            ok = filelib:ensure_path(D),
+            List = filename:join(D, ?MOH_LIST),
+            Line = ["/media/moh-src/", R, "/", ?MOH_FILE, "\n"],
+            _ =
+                filelib:is_regular(List) orelse
+                    file:write_file(List, lists:duplicate(?MOH_LOOPS, Line)),
+            file:change_mode(List, 8#644)
+        end,
+        ?MOH_RATES
+    ).
+
+%% 8 s of an arpeggio (C, A minor, F, G), a plucked note each 250 ms with
+%% its harmonics up to 7 kHz or what Rate carries: an HD phone hears the
+%% top of the band, a G.711 one the music cut at 4 kHz. Each note fades
+%% out before the next, so the file loops with no click.
+arpeggio(Rate) ->
+    Notes = [
+        262,
+        330,
+        392,
+        523,
+        220,
+        262,
+        330,
+        440,
+        175,
+        220,
+        262,
+        349,
+        196,
+        247,
+        294,
+        392
+    ],
+    Top = min(7000, Rate div 2 - 500),
+    lists:append([pluck(F, Rate div 4, Top, Rate) || _ <- [1, 2], F <- Notes]).
+
+pluck(F, N, Top, Rate) ->
+    Ks = lists:seq(1, Top div F),
+    Attack = Rate div 200,
+    [
+        round(
+            5000 * min(1.0, I / Attack) * math:exp(-6 * I / N) *
+                lists:sum([
+                    math:sin(2 * math:pi() * K * F * I / Rate) / K
+                 || K <- Ks
+                ])
+        )
+     || I <- lists:seq(0, N - 1)
+    ].
 
 %% ---- 1003, 1004 and 1005: the HD rooms ----
 

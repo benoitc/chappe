@@ -54,9 +54,26 @@ Make `local_stream://moh` the default music, in the global variables:
 
 `local_stream://moh` plays `moh/<rate>` at the channel's rate when there is
 one: a G.722 caller (16 kHz) hears `moh/16000`, an Opus caller (48 kHz)
-`moh/48000`, a PCMU caller `moh/8000`, none of them resampled. Put a file
-recorded at each rate in each folder: an 8 kHz file played to an HD caller
+`moh/48000`, a PCMU caller `moh/8000`, none of them resampled. Give each
+folder music recorded at its rate: an 8 kHz file played to an HD caller
 sounds narrowband.
+
+mod_local_stream plays the files of a folder in turn, then pauses 1 s
+before it starts the folder over, and a caller on hold hears that second
+of silence. The stream runs from the module's load, so the pause comes
+once per length of the folder: with one short file alone in it, every
+few seconds. Make the folder last: put many tracks in it, or a playlist,
+a `.loc` file that lists one file path per line, repeated for hours:
+
+```sh
+mkdir -p /media/moh-src/16000
+cp music-16k.wav /media/moh-src/16000/music.wav
+for i in $(seq 3600); do echo /media/moh-src/16000/music.wav; done \
+    > /media/moh/16000/music.loc
+```
+
+Keep the files out of the `moh` folder itself, which then holds the
+playlist alone. The chappe_mrf lab and the demo do this for each rate.
 
 The folders must exist when FreeSWITCH starts: mod_local_stream drops a
 stream whose folder it cannot open. An empty folder is fine, it is read

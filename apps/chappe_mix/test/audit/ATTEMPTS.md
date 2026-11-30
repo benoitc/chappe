@@ -75,6 +75,13 @@ against deliberate mutations. A test that cannot fail is worse than no test.
   a newer packet, the comparison without the wrap, and the BYE-time highest
   counted as newer were each caught by
   `resume_after_bye_test` and `resume_wrap_test`.
+- `chappe_mix_gaps_tests` (`chappe_mix_test_tone:wav_gaps/3`, the dropout
+  check of the HD services suite): its 6 cases failed with `undef` before
+  the check existed. Five mutations, each caught: a silence floor of -90
+  dBFS (a hole of idle noise passes), of -30 dBFS (a quiet tone becomes a
+  gap), the threshold doubled (the 60 ms holes pass, 4 failures), the gap's
+  start in frames instead of ms (2), and runs of silent frames never joined
+  (4).
 
 ## The first tick-trace run: ticks fire early
 
