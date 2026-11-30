@@ -128,6 +128,23 @@ Give the room its rate when you start it:
   tested here).
 - A PCMU member is heard, and hears the room, through 8 kHz; the others
   keep their band.
+- A caller that offers G.722 or Opus anywhere in its list is answered in
+  wideband, even when it lists PCMU first. The room's flags carry
+  `prefer_wideband => true`, so a caller that dials in has its wideband
+  codecs put first in the offer rtpengine gets. A caller that dials a
+  room with a PIN is answered the same way on the endpoint where it
+  enters the PIN, and keeps that codec in the room.
+- A call you move in from your IVR keeps the codec the IVR answered it
+  with. Pass `prefer_wideband => true` to `chappe_mrf:connect_caller/3`
+  so that a PCMU-first phone reaches the room in HD:
+
+  ```erlang
+  {ok, Ep, B2b} = chappe_mrf:connect_caller(Req, Res, #{
+      prefer_wideband => true
+  }).
+  ```
+
+- An 8 kHz room keeps the caller's order.
 - Give the room's prompts as 16 kHz files. `chappe_mrf_conf:play/2` has
   rtpengine play the file on each member's leg in the member's codec: a
   G.722 or Opus member hears it in wideband, a PCMU member at 8 kHz. An
@@ -747,7 +764,8 @@ Every join marks the leg that faces the room as a conference
   in `chappe_mrf`
 - Tests: `apps/chappe_mrf/test/chappe_mrf_SUITE.erl`,
   `chappe_mrf_live_SUITE.erl`, `chappe_mrf_hd_live_SUITE.erl` (HD rooms with
-  pjsua callers), `chappe_mrf_pin_live_SUITE.erl` (PIN rooms with pjsua
-  callers), `chappe_mrf_cluster_SUITE.erl` (rooms on three peer nodes)
+  pjsua callers), `chappe_mrf_call_hd_live_SUITE.erl`
+  (`room_answers_narrow_first_hd`), `chappe_mrf_pin_live_SUITE.erl` (PIN
+  rooms with pjsua callers), `chappe_mrf_cluster_SUITE.erl` (rooms on three peer nodes)
 - Lab: `make interop-mrf` (native and FreeSWITCH rooms, HD and PIN rooms)
 - Design: [overview](../design/overview.md#native-conferences-and-the-loopback-middleware)

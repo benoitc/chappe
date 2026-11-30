@@ -11,7 +11,8 @@
 %% converts Opus to G.722 with the whole band (G.722 to Opus only
 %% narrowband, a limit of rtpengine 26.3), an HD phone talks to a
 %% PCMU-only one, a WebRTC-style leg (ICE, DTLS-SRTP, Opus) to a plain
-%% Opus phone. Holds
+%% Opus phone. A phone that lists PCMU before G.722 keeps PCMU on a plain
+%% call and is answered G.722 by a 16 kHz room. Holds
 %% and resumes from either side (hd.sh -A) leave each phone on its codec
 %% and its band. A caller moved to another party (the IVR's bridge to a
 %% phone or onto a FreeSWITCH endpoint, replace_b/3, a blind transfer by
@@ -32,6 +33,7 @@
 -export([init_per_testcase/2, end_per_testcase/2]).
 -export([direct_g722/1, anchored_g722/1, anchored_opus/1, anchored_pcmu/1]).
 -export([opus_to_g722_conversion/1, hd_to_pcmu_phone/1]).
+-export([narrow_first_keeps_pcmu/1, room_answers_narrow_first_hd/1]).
 -export([hold_resume_g722/1, hold_resume_opus/1, hold_resume_pcmu/1]).
 -export([ivr_bridge_g722_phone/1, ivr_bridge_pcmu_phone/1]).
 -export([endpoint_bridge_hd/1, move_codec_order/1, transfer_keeps_hd/1]).
@@ -64,6 +66,8 @@ all() ->
         anchored_pcmu,
         opus_to_g722_conversion,
         hd_to_pcmu_phone,
+        narrow_first_keeps_pcmu,
+        room_answers_narrow_first_hd,
         hold_resume_g722,
         hold_resume_opus,
         hold_resume_pcmu,
@@ -205,6 +209,50 @@ hd_to_pcmu_phone(Config) ->
     ),
     both_ways(R, fun early/2),
     same_codec(R, [a, b], <<"PCMU">>).
+
+%% A lists PCMU before G.722 and B, which prefers G.722, takes both: a
+%% plain anchored call keeps A's order, so both are on PCMU and hear each
+%% other narrowband.
+narrow_first_keeps_pcmu(Config) ->
+    R = run(
+        Config,
+        two(
+            #{codec => "PCMU,G722", rate => ?RATE},
+            #{codec => "G722,PCMU", rate => 8000}
+        ),
+        b2b(anchor()),
+        fun nothing/1
+    ),
+    both_ways(R, fun early/2),
+    same_codec(R, [a, b], <<"PCMU">>).
+
+%% A lists PCMU before G.722 and dials a native 16 kHz room, where a G.722
+%% member is: the room's call offers rtpengine A's G.722 first
+%% (prefer_wideband), so A is answered G.722, and A and the member hear
+%% each other's whole band.
+room_answers_narrow_first_hd(Config) ->
+    {ok, Conf} = chappe_mrf:conference(<<"call-hd-narrow">>, #{
+        rate => 16000, anchor_params => #{b => host()}
+    }),
+    Test = self(),
+    %% run/4 goes on once a call is up: each join tells it
+    Handler = fun(Req, Res) ->
+        Test ! {joined, chappe_mrf_conf:join(Conf, {call, Req, Res}, #{})},
+        Test ! {call, none, self()}
+    end,
+    R = run(
+        Config,
+        [
+            {b, g722(#{dur => 24}), <<"room">>},
+            {a, #{codec => "PCMU,G722", rate => ?RATE, dur => 22}, <<"room">>}
+        ],
+        Handler,
+        fun(_B2b) -> [joined(), joined()] end
+    ),
+    ok = chappe_mrf_conf:stop(Conf),
+    ?assertMatch([{ok, _}, {ok, _}], maps:get(during, R)),
+    check([hears(R, a, b, fun tail/2), hears(R, b, a, fun tail/2)]),
+    same_codec(R, [a], <<"G722">>).
 
 %% ---- hold and resume ----
 

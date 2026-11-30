@@ -144,6 +144,7 @@
     conf_edges/1,
     native_endpoint/1,
     native_hd_room/1,
+    hd_room_prefers_wideband/1,
     dial_codecs_refused/1,
     fs_conference_edges/1,
     fs_join_waits_its_room/1,
@@ -290,6 +291,7 @@ all() ->
         conf_edges,
         native_endpoint,
         native_hd_room,
+        hd_room_prefers_wideband,
         dial_codecs_refused,
         fs_conference_edges,
         fs_join_waits_its_room,
@@ -5554,6 +5556,48 @@ native_hd_room(Config) ->
     ok = chappe_mrf_conf:stop(Nb),
     Owner3 ! stop.
 
+%% A 16 kHz room answers a caller that lists PCMU before G.722 in
+%% wideband: its offer reaches rtpengine with G.722 first, on its way to
+%% the mixer when it dials in, and to the PIN endpoint's node when the
+%% room asks a PIN (it keeps that codec in the room). An 8 kHz room keeps
+%% the caller's order.
+hd_room_prefers_wideband(Config) ->
+    Narrow = #{fmts => <<"0 9 101">>},
+    %% the formats of the first offer's m= line
+    First = fun() ->
+        [#{<<"sdp">> := Sdp} = O | _] = rtpe_offers(),
+        ?assertNot(maps:is_key(<<"prefer-wideband">>, O)),
+        [Fmts] = [
+            F
+         || <<"m=audio ", L/binary>> <- binary:split(
+                Sdp, <<"\r\n">>, [global]
+            ),
+            [_, F] <- [binary:split(L, <<" RTP/AVP ">>)]
+        ],
+        Fmts
+    end,
+    {ok, Hd} = chappe_mrf:conference(<<"hd-wide">>, #{rate => 16000}),
+    _ = rtpe_offers(),
+    {Ua, _} = room_caller(Config, Hd, Narrow),
+    ?assertEqual(<<"9 0 101">>, First()),
+    ?F:ua_bye(Ua),
+    ok = chappe_mrf_conf:stop(Hd),
+    {ok, Nb} = chappe_mrf:conference(<<"nb-wide">>, #{}),
+    _ = rtpe_offers(),
+    {Ua2, _} = room_caller(Config, Nb, Narrow),
+    ?assertEqual(<<"0 9 101">>, First()),
+    ?F:ua_bye(Ua2),
+    ok = chappe_mrf_conf:stop(Nb),
+    {ok, Pin} = chappe_mrf:conference(<<"hd-pin">>, #{rate => 16000}),
+    fs_set_digits(Config, <<"1234">>),
+    _ = rtpe_offers(),
+    Ua3 = pin_caller(Config, Pin, #{pin => <<"1234">>}, Narrow),
+    {ok, 200} = ua_final(Ua3),
+    ?assertEqual(<<"9 0 101">>, First()),
+    {ok, _} = join_within(10000),
+    ?F:ua_bye(Ua3),
+    ok = chappe_mrf_conf:stop(Pin).
+
 %% The rtpengine offers received so far.
 rtpe_offers() ->
     receive
@@ -5985,6 +6029,10 @@ loop_offer_call({'$gen_call', _, {within, _, {backend, {loop_offer, _, _}}}}) ->
 %% endpoint on the fake node: {join, Result} comes back, and its worker
 %% as {pin_worker, Pid}.
 pin_caller(Config, Conf, Opts) ->
+    pin_caller(Config, Conf, Opts, #{}).
+
+%% UaOpts: ?F:ua_call/2's
+pin_caller(Config, Conf, Opts, UaOpts) ->
     Test = self(),
     PinEp = #{pin_endpoint => #{targets => [{fs1, fs_uri(Config)}]}},
     ok = chappe_sip:invite(fun(Req, Res) ->
@@ -5995,7 +6043,7 @@ pin_caller(Config, Conf, Opts) ->
                     Conf, {call, Req, Res}, maps:merge(PinEp, Opts)
                 )}
     end),
-    ?F:ua_call(?config(ep, Config), #{}).
+    ?F:ua_call(?config(ep, Config), UaOpts).
 
 %% the endpoints running (chappe_mrf_ep_sup's children)
 endpoint_pids() ->
