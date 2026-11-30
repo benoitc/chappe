@@ -146,8 +146,10 @@ says how apps are released.
   callers hear wideband music and G.711 callers hear it at 8 kHz.
   FreeSWITCH needs no setup for it and is told nothing. A file rtpengine
   cannot play is refused at once. A prompt or a recording sent during
-  the hold ends it first, and the owner is told how each hold ended. The
-  call must go through rtpengine, with its media player on.
+  the hold ends it first; other commands leave it alone. A caller on
+  hold keeps the music while you bridge it to another party, and stays
+  on hold if that party does not answer. The owner is told how each hold
+  ended. The call must go through rtpengine, with its media player on.
 - Voicemail: a recording can play a beep first, end when the caller
   presses a key and be written at the rate you ask.
 - Without these options, prompts, recordings and holds work as before.

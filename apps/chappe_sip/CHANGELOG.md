@@ -55,8 +55,10 @@ says how apps are released.
   the held party heard silence. A party that holds with "inactive" is
   passed on as "send only", so the other party can receive the music.
   Your app is told when the music starts and stops, and when rtpengine
-  cannot play the file; the hold goes through either way. Without the
-  option, holds work as before.
+  cannot play the file; the hold goes through either way. The party that
+  stays on a call keeps hearing its music while the other party changes
+  (a transfer, a new callee ringing), and keeps it if the change fails.
+  Without the option, holds work as before.
 - Your app can start and stop music to either party of a bridged call
   itself, for a queue or a park. It can also play music to whoever faces
   a call leg it knows, in the call that carries that leg now, even after

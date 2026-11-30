@@ -117,10 +117,14 @@ chappe_sip:create_b2bua(Req, Res, Callee, #{
   call keeps its hold and its music, and `notify` hears no hold event.
 - On resume, `notify` gets `{music, Leg, off}` as the music stops, then
   `{unhold, Leg}` once the other party answered the resume.
-- The music stops when the call ends, and while a party changes
-  (`replace_b/3`, `replace_leg/4`, a transfer). Once the call has its new
-  party, the music follows the hold as it is then. A blind transferee
-  hears no music while the transfer target rings.
+- The music stops when the call ends. While a party changes
+  (`replace_b/3`, `replace_leg/4`, a transfer), the music to the party
+  leaving stops at once, and the party that stays keeps hearing its
+  music while the new party rings: a blind transferee hears the music
+  while the transfer target rings. Once the new party answered, music
+  your app started toward the party that stayed stops, and the hold's
+  music follows the hold as it is then. When the change fails, the music
+  plays on.
 - `notify` gets `{music, Leg, on | off}`, `Leg` being the party that
   hears it. When rtpengine refuses the file (a missing file, a daemon
   built without transcoding), it gets `{music_failed, Leg, Why}`; the hold
