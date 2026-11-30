@@ -270,6 +270,11 @@ muted(Id, Mute, ok, S) ->
 muted(_Id, _Mute, {error, _} = Err, _S) ->
     Err.
 
+hangup(_Id, #{rtpe := _, ep := Ep, joining := dialed_out}, _S) ->
+    %% the endpoint a REFER dialed the party from is the room's: its
+    %% channel goes, and the party's call with it (hangup_after_bridge)
+    _ = chappe_mrf_lib:later(fun() -> chappe_mrf:destroy(Ep) end),
+    ok;
 hangup(_Id, #{rtpe := _}, _S) ->
     %% an endpoint of the app: out of the room, its channel stays
     ok;

@@ -38,10 +38,14 @@
 %% write timed for the case
 -export([open/2, write/2, close/2]).
 %% the phones and the judges of a stream, which
-%% chappe_mrf_services_hd_live_SUITE shares
+%% chappe_mrf_services_hd_live_SUITE shares; the recording server and
+%% the checks of a recording across changes, which
+%% chappe_mrf_continuous_live_SUITE shares
 -export([phone/5, mark/1, marks/4, mark_level/3, stored_band/2]).
 -export([want_rate/2, settled_wav/1, told/1, ivr_endpoint/0, yes/1]).
 -export([probe/1, now_ms/0]).
+-export([with_srs/2, start_siprec/2, recording/0, one_session/1, streams/1]).
+-export([closed/1, silence/3, lost/3, ok_of/1]).
 
 -define(HD, chappe_mrf_hd_live_SUITE).
 -define(PIN, chappe_mrf_pin_live_SUITE).

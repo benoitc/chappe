@@ -33,10 +33,11 @@
 -export([native_room_prompt/1, fs_wideband_prompt/1, ivr_prompt_hd/1]).
 -export([speak_hd/1]).
 %% the pjsua callers, the wav files and the windows of a recording, which
-%% chappe_mrf_pin_live_SUITE, chappe_mrf_call_hd_live_SUITE and
-%% chappe_mrf_record_hd_live_SUITE share
+%% chappe_mrf_pin_live_SUITE, chappe_mrf_call_hd_live_SUITE,
+%% chappe_mrf_record_hd_live_SUITE and chappe_mrf_continuous_live_SUITE
+%% share
 -export([pjsua/4, wait_pjsua/2, target/2, to_fs/0, narrow_tones/1]).
--export([container/1, ports/1, running/2]).
+-export([container/1, ports/1, running/2, lab_network/1, refer_final/1]).
 -export([wav/4, wav_samples/1, window/4, heard/3, heard_at/2, has/2]).
 
 -define(LIVE, chappe_mrf_live_SUITE).
@@ -837,7 +838,7 @@ container(Name) ->
 %% a pjsua's SIP port and first RTP port, by its rank after the first ones
 %% (MRF_PJSUA_SIP, MRF_PJSUA_RTP)
 ports(Name) ->
-    K = maps:get(Name, #{a => 0, b => 1, c => 2, callee => 3}),
+    K = maps:get(Name, #{a => 0, b => 1, c => 2, callee => 3, d => 4}),
     {
         env_port("MRF_PJSUA_SIP", 19560) + K,
         env_port("MRF_PJSUA_RTP", 19600) + 20 * K

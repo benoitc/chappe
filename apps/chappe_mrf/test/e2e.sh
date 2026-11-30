@@ -4,7 +4,8 @@
 #
 # Runs chappe_mrf_live_SUITE, chappe_mrf_hd_live_SUITE,
 # chappe_mrf_pin_live_SUITE, chappe_mrf_call_hd_live_SUITE,
-# chappe_mrf_record_hd_live_SUITE and chappe_mrf_services_hd_live_SUITE
+# chappe_mrf_record_hd_live_SUITE, chappe_mrf_services_hd_live_SUITE and
+# chappe_mrf_continuous_live_SUITE
 # (pjsua phones through apps/chappe_sip/interop/pjsua/hd.sh) against the
 # lab of
 # apps/chappe_mrf/interop/docker-compose.yml (rtpengine, fs1, fs2),
@@ -59,6 +60,7 @@ MEDIA_IP="$($COMPOSE exec -T rtpengine getent hosts host.docker.internal \
 SUITES=chappe_mrf_live_SUITE,chappe_mrf_hd_live_SUITE,chappe_mrf_pin_live_SUITE
 SUITES=$SUITES,chappe_mrf_call_hd_live_SUITE,chappe_mrf_record_hd_live_SUITE
 SUITES=$SUITES,chappe_mrf_services_hd_live_SUITE
+SUITES=$SUITES,chappe_mrf_continuous_live_SUITE
 SUITES=${MRF_SUITES:-$SUITES}
 CASES=""
 [ -z "${MRF_CASES:-}" ] || CASES="--case $MRF_CASES"

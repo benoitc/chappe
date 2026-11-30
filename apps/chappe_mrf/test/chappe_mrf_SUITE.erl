@@ -1065,6 +1065,11 @@ refer_native_joined_on_answer(Config) ->
     ?assertMatch([#{id := M}], chappe_mrf_conf:members(Conf)),
     %% the roster shows it dialed out, referred by nobody (no Referred-By)
     ?assert(roster_until(W, <<"<joining-method>dialed-out</joining-method>">>)),
+    %% the endpoint the room dialed it from is the room's: a kick hangs it
+    %% up, and with it the party's call (hangup_after_bridge)
+    ok = chappe_mrf_conf:kick(Conf, M),
+    conf_event(Conf, {left, M, kicked}),
+    _ = fs_cmd(<<"uuid_kill">>),
     gen_udp:close(W).
 
 %% A dial-out that fails tells the referrer how (busy 486, declined 603,
