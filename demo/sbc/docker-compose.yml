@@ -23,6 +23,10 @@
 # FreeSWITCH), and the demo picks the pair per call.
 # --audio-player=play-media encodes the music on hold (the IVR's 7, a
 # call to bob) into the caller's own codec, G.722 and Opus in wideband.
+# --dtmf-no-suppress keeps a caller's audio in the SIPREC recording
+# (3001) after the digits it enters at the IVR: without it rtpengine
+# drops that audio for up to 10 s of G.722 (chappe_sip's SIPREC guide,
+# "Digits on a recorded call").
 name: chappe-demo
 
 x-freeswitch: &freeswitch
@@ -65,6 +69,7 @@ services:
       --port-min=31000 --port-max=31100
       --delete-delay=0
       --audio-player=play-media
+      --dtmf-no-suppress
       --foreground --log-stderr"
 
   kamailio:
