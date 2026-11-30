@@ -105,6 +105,38 @@ yourself.
 An UPDATE from the SRS asking for a snapshot is answered 200 and followed
 by a re-INVITE with a full snapshot; the owner gets `snapshot`.
 
+## Digits on a recorded call
+
+rtpengine 26.3.1.4 drops a party's audio from the recording after each
+RFC 4733 digit the party sends, when the tap converts that party's codec
+(a G.722 or Opus party recorded as L16 or PCMU, a PCMA party recorded as
+PCMU). The call itself keeps its audio. You need to act on this when
+callers enter digits on a recorded call: a PIN, an IVR menu.
+
+Start rtpengine with `--dtmf-no-suppress` (or `dtmf-no-suppress = true`
+in `rtpengine.conf`), as the chappe_mrf lab does:
+
+```sh
+rtpengine --dtmf-no-suppress ...
+```
+
+Without it, after each digit the tap sends nothing until the party's
+next digit starts, or until the party's RTP clock has run 80000 units
+past the start of its last digit: 10 s for G.722 (an 8000 Hz clock), 5 s
+for L16/16000, 1.7 s for Opus. A call that stays where it is after its
+digits loses that whole span. A tap the server answers in the party's
+own codec (PCMU to PCMU) decodes nothing and is not affected.
+
+The upstream bug, for the record: `packet_dtmf_event()` in rtpengine's
+`daemon/codec.c` ends a digit once per media (`media->dtmf_ts`), in the
+first sink, the call's own leg. Every other sink of that party, the tap
+among them, returns before it clears its own `dtmf_start_ts`, and
+`packet_decode()` drops that sink's decoded audio while it is set. The
+rtpengine log (`--log-level-core=7 --log-level-transcoding=7`) shows one
+`DTMF event packet: ... end 1` per digit where every other event packet
+shows twice, then `Resetting decoder DTMF state due to TS discrepancy`
+once the 80000 units have passed.
+
 ## Keep metadata back
 
 RFC 7865 lets the SRC limit what it sends. Name the parties as you want
