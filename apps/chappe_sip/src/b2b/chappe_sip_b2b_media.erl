@@ -27,7 +27,7 @@
 %% rtpengine converts it (a re-offer toward a leg whose flags mask every
 %% codec): see keep() and offer/4.
 %%
-%% A session's first offer may go to rtpengine with its wideband codecs
+%% The call's first offer may go to rtpengine with its wideband codecs
 %% first (chappe_sip_sdp:prefer_wideband/1), when the call's
 %% prefer_wideband option or the flags toward the other leg (a 16 kHz
 %% room's, chappe_sip_media:mixer_params/2) ask for it: rtpengine answers
@@ -101,9 +101,12 @@
     %% as sendonly: its leg and those m-lines (from 1), which every answer
     %% to it keeps inactive
     inactive := {leg(), [pos_integer()]} | undefined,
-    %% the session's first offer goes with its wideband codecs first
+    %% the call's first offer goes with its wideband codecs first
     %% (create_b2bua/4's prefer_wideband)
-    prefer_wideband := boolean()
+    prefer_wideband := boolean(),
+    %% the call's first offer is still to come: a session started later
+    %% (set_media/2 back to anchor) is no first offer
+    first_offer := boolean()
 }.
 %% The media side of a fork branch: whether B is a WebRTC endpoint, the
 %% anchor params of the call with the branch's over them, and the
@@ -151,7 +154,8 @@ new(Init, Opts) ->
         moving => false,
         undo => undefined,
         inactive => undefined,
-        prefer_wideband => maps:get(prefer_wideband, Opts, false)
+        prefer_wideband => maps:get(prefer_wideband, Opts, false),
+        first_offer => true
     }.
 
 %% The calling process serves the call of M as its B2BUA, under the
@@ -282,7 +286,10 @@ offer(X, Sdp, M0, Keep) ->
         Out ->
             case anchor_offer(X, Out, M, Keep) of
                 {ok, Out1, M1} ->
-                    {ok, Out1, chappe_sip_b2b_music:offered(M1)};
+                    %% an offerless INVITE's empty offer is none
+                    #{first_offer := First} = M1,
+                    M2 = M1#{first_offer := First andalso Sdp =:= <<>>},
+                    {ok, Out1, chappe_sip_b2b_music:offered(M2)};
                 Rej ->
                     Rej
             end
@@ -392,11 +399,12 @@ fork_offer(Sdp, [P0 | _] = Ps, M0, Keep) ->
 
 %% The flags rtpengine writes the SDP toward B with.
 -spec b_flags(state()) -> map().
-b_flags(M) -> toward(b, M).
+b_flags(M) -> flags(b, M).
 
-%% The flags rtpengine writes the SDP toward Leg with.
+%% The flags rtpengine writes the SDP toward Leg with (prefer_wideband,
+%% which changes the SDP only, is none of them).
 -spec flags(leg(), state()) -> map().
-flags(Leg, M) -> toward(Leg, M).
+flags(Leg, M) -> maps:remove(prefer_wideband, toward(Leg, M)).
 
 %% Leg now has another party behind it, which is not on hold.
 -spec unhold(leg(), state()) -> state().
@@ -468,7 +476,7 @@ profile_offers(Sdp, Ps, Keys, Distinct, #{session := S} = M0) ->
                  || {P, Key} <- lists:zip(Ps, Keys),
                     {Via, Out} <- [maps:get(Key, ByKey)]
                 ],
-                M1#{last := undefined}};
+                M1#{last := undefined, first_offer := false}};
         {[Why | _], []} ->
             logger:warning("chappe_sip_b2b: rtpengine offer failed: ~p", [Why]),
             {reject, 500};
@@ -566,12 +574,12 @@ other(b) -> a.
 
 %% The flags of an offer made toward Flags, as Keep keeps its party's
 %% codec (offer/4): prefer_wideband (chappe_sip_media:offer/3 puts the
-%% offer's wideband codecs first) on the session's first offer, when the
+%% offer's wideband codecs first) on the call's first offer, when the
 %% call's option or the flags toward the other leg ask for it; never on
 %% a later one, a move or a re-offer, whose party keeps its codec.
-wideband(Flags, none, #{origin := undefined, prefer_wideband := true}) ->
+wideband(Flags, none, #{first_offer := true, prefer_wideband := true}) ->
     Flags#{prefer_wideband => true};
-wideband(#{prefer_wideband := true} = Flags, none, #{origin := undefined}) ->
+wideband(#{prefer_wideband := true} = Flags, none, #{first_offer := true}) ->
     Flags;
 wideband(Flags, _Keep, _M) ->
     maps:remove(prefer_wideband, Flags).

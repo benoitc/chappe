@@ -77,6 +77,7 @@
     prefer_wideband_first_offer/1,
     prefer_wideband_off_keeps_order/1,
     prefer_wideband_toward_room/1,
+    prefer_wideband_not_on_switch/1,
     reinvite_plain_untouched/1,
     replace_b_rewrites_before_the_cut/1,
     reinvite_toward_mixer_rewrites_before_the_cut/1,
@@ -170,6 +171,7 @@ all() ->
         prefer_wideband_first_offer,
         prefer_wideband_off_keeps_order,
         prefer_wideband_toward_room,
+        prefer_wideband_not_on_switch,
         reinvite_plain_untouched,
         replace_b_rewrites_before_the_cut,
         reinvite_toward_mixer_rewrites_before_the_cut,
@@ -2182,6 +2184,33 @@ prefer_wideband_toward_room(_Config) ->
     ?assert(has(Sdp, <<"m=audio 40000 RTP/AVP 9 0 101\r\n">>), Sdp),
     ?assertMatch(#{<<"mask">> := [<<"all">>]}, maps:get(<<"codec">>, First)),
     ?assertNot(maps:is_key(<<"prefer-wideband">>, First)).
+
+%% A call that starts direct made its first offer then: set_media/2 to
+%% anchor starts an rtpengine session mid-call, and A's fresh offer goes
+%% to it in A's own order, so B keeps its codec.
+%% req: B2B-06
+prefer_wideband_not_on_switch(_Config) ->
+    rtpe(),
+    {EP, CP} = setup(#{prefer_wideband => true}),
+    callee(CP, #{sdp => codec_sdp(<<"callee">>, g722())}, fun(Sock, _D) ->
+        serve_codecs(Sock, <<"callee">>, g722())
+    end),
+    caller(EP, #{body => codec_sdp(<<"caller">>, narrow_first())}, fun(
+        Sock, _D
+    ) ->
+        {Re, S} = ?UA:recv_req(Sock, <<"INVITE">>),
+        Sdp = codec_sdp(<<"caller">>, <<"1">>, narrow_first()),
+        ?UA:send(
+            Sock, S, ?UA:resp(Re, 200, <<"OK">>, <<>>, [contact(Sock)], Sdp)
+        ),
+        {_, _} = ?UA:recv_req(Sock, <<"ACK">>),
+        timer:sleep(infinity)
+    end),
+    #{b2b := B2b} = got(legs),
+    ?assertEqual([], offers()),
+    ok = chappe_sip_b2b:set_media(B2b, anchor),
+    [#{<<"sdp">> := Fresh} | _] = offers(),
+    ?assert(has(Fresh, <<"m=audio 40000 RTP/AVP 0 9 101\r\n">>), Fresh).
 
 %% Without a mask the phones renegotiate themselves: A's hold and resume
 %% re-INVITEs go to rtpengine whole and with no codec flags, before a

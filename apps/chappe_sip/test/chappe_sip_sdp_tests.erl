@@ -517,3 +517,33 @@ prefer_wideband_sections_test() ->
 mlines(Sdp) ->
     {_, Media} = chappe_sip_sdp:sections(Sdp),
     [M || [M | _] <- Media].
+
+%% RFC 3551 6: the static types 10 and 11 are L16 at 44100, stereo and
+%% mono: wideband, the same codec as their a=rtpmap, and named as
+%% rtpengine names them.
+static_l16_test() ->
+    Section = [<<"m=audio 4000 RTP/AVP 0 10 11">>],
+    ?assertEqual(
+        [
+            {<<"0">>, {<<"pcmu">>, 8000, 1}},
+            {<<"10">>, {<<"l16">>, 44100, 2}},
+            {<<"11">>, {<<"l16">>, 44100, 1}}
+        ],
+        chappe_sip_sdp:formats(Section)
+    ),
+    Sdp = media_sdp([Section]),
+    ?assertEqual(
+        [<<"m=audio 4000 RTP/AVP 10 11 0">>],
+        mlines(chappe_sip_sdp:prefer_wideband(Sdp))
+    ),
+    ?assertEqual(
+        [<<"PCMU">>, <<"L16/44100/2">>, <<"L16/44100">>],
+        chappe_sip_sdp:codecs(Sdp, <<"audio">>)
+    ),
+    Answer = media_sdp([
+        [<<"m=audio 5000 RTP/AVP 97">>, <<"a=rtpmap:97 L16/44100/1">>]
+    ]),
+    ?assertEqual(
+        [<<"m=audio 4000 RTP/AVP 11">>],
+        mlines(chappe_sip_sdp:answered(Sdp, Answer))
+    ).

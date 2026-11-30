@@ -512,16 +512,24 @@ codec(Fmt, Maps) ->
     case {Maps, static(Fmt)} of
         {#{Fmt := Codec}, _} -> Codec;
         {#{}, undefined} -> {pt, Fmt};
-        {#{}, Name} -> encoding(<<Name/binary, "/8000">>)
+        {#{}, Name} -> encoding(rated(split_codec(Name)))
     end.
 
-%% RFC 3551 6: the codecs of the static audio payload types, all at
-%% 8000, by the names rtpengine gives them
+rated({Name, Rate, Channels}) ->
+    iolist_to_binary([
+        Name, $/, integer_to_binary(Rate), $/, integer_to_binary(Channels)
+    ]).
+
+%% RFC 3551 6: the codecs of the static audio payload types, by the names
+%% rtpengine gives them: a name alone is at 8000 with one channel
+%% (split_codec/1); L16 is at 44100, stereo (10) or mono (11)
 static(<<"0">>) -> <<"PCMU">>;
 static(<<"3">>) -> <<"GSM">>;
 static(<<"4">>) -> <<"G723">>;
 static(<<"8">>) -> <<"PCMA">>;
 static(<<"9">>) -> <<"G722">>;
+static(<<"10">>) -> <<"L16/44100/2">>;
+static(<<"11">>) -> <<"L16/44100">>;
 static(<<"13">>) -> <<"CN">>;
 static(<<"18">>) -> <<"G729">>;
 static(_Fmt) -> undefined.
