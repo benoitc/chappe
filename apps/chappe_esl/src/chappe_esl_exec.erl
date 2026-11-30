@@ -6,14 +6,13 @@
 %% process (chappe_esl_call:exec/5), uuid_break, the audio fork commands,
 %% the quoting of the arguments FreeSWITCH splits on spaces, and the
 %% variables an option gives one application only (scoped/2: the keys that
-%% stop a playback or a recording, a recording's rate, the hold music).
+%% stop a playback or a recording, a recording's rate).
 -module(chappe_esl_exec).
 
 -export([expands/1, one_line/1, event_word/1, event_names/1]).
 -export([exec/5, send/6, break/3, app_uuid/0, arg/1, channel_uuid/1]).
 -export([record_session_arg/2, scoped/2]).
--export([playback_vars/1, record_vars/1, playable/1, music_source/1]).
--export([displace_cmd/3]).
+-export([playback_vars/1, record_vars/1, playable/1]).
 -export([record_stop_cmd/2]).
 -export([fork_key/1, fork_start_cmd/4, fork_ctl_cmd/4, cleanup_cmds/3]).
 
@@ -364,42 +363,6 @@ playable(File) when is_binary(File); is_list(File) ->
     end;
 playable(_) ->
     error.
-
-%% The hold music of chappe_esl_call:hold/2, as uuid_displace takes it: a
-%% stream (scheme://, such as local_stream://moh) or an absolute file
-%% path with its extension, one line, nothing FreeSWITCH expands.
-%% FreeSWITCH names the displace by this text (switch_channel_set_private
-%% in switch_ivr_displace_session) after rewriting a relative path (the
-%% sound prefix) or one with no extension, and the stop finds it by that
-%% name: so only text it keeps as is.
--spec music_source(term()) -> {ok, binary()} | error.
-music_source(Music) ->
-    case playable(Music) of
-        {ok, <<"/", _/binary>> = Path} ->
-            case filename:extension(Path) of
-                <<>> -> error;
-                _ -> {ok, Path}
-            end;
-        {ok, Bin} ->
-            case binary:match(Bin, <<"://">>) of
-                nomatch -> error;
-                _ -> {ok, Bin}
-            end;
-        error ->
-            error
-    end.
-
-%% uuid_displace: the music replaces what the channel sends, a media bug
-%% and not an application. start takes no time limit (0) and loops a file
-%% (flag l: the bug seeks back to its start when it ends); stop names the
-%% music. FreeSWITCH's uuid_hold would not do: it sets CF_HOLD, and
-%% switch_core_session_write_frame then writes nothing to the channel,
-%% and it plays hold music only to a bridged partner (switch_ivr_hold).
--spec displace_cmd(binary(), start | stop, binary()) -> iodata().
-displace_cmd(Uuid, start, Music) ->
-    [<<"uuid_displace ">>, Uuid, <<" start ">>, arg(Music), <<" 0 l">>];
-displace_cmd(Uuid, stop, Music) ->
-    [<<"uuid_displace ">>, Uuid, <<" stop ">>, arg(Music)].
 
 %% The fork an audio_fork_start names: its module (audio_fork, the default,
 %% or audio_stream) and its bug name (mod_audio_fork only; undefined for

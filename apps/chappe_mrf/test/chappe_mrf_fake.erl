@@ -514,26 +514,6 @@ esl_cmd(Block, #{tcp := Tcp} = C) ->
 api(<<"uuid_kill ", _/binary>>, #{tcp := Tcp} = C) ->
     tcp(Tcp, api_resp(<<"+OK">>)),
     end_channel(C, <<"NORMAL_CLEARING">>, true);
-api(<<"uuid_getvar ", Rest/binary>>, #{tcp := Tcp} = C) ->
-    %% the lab's configured music and idle frames, a value for any other
-    %% variable
-    Value =
-        case binary:split(Rest, <<" ">>) of
-            [_, <<"hold_music">>] -> <<"local_stream://moh">>;
-            [_, <<"send_silence_when_idle">>] -> <<"-1">>;
-            _ -> <<"+OK">>
-        end,
-    tcp(Tcp, api_resp(Value)),
-    C;
-api(<<"uuid_displace ", Rest/binary>>, #{tcp := Tcp} = C) ->
-    %% a music that does not exist does not open
-    Reply =
-        case binary:match(Rest, <<"missing">>) of
-            nomatch -> <<"+OK Success\n">>;
-            _ -> <<"-ERR Cannot displace session!\n">>
-        end,
-    tcp(Tcp, api_resp(Reply)),
-    C;
 api(<<"conference ", Rest/binary>>, #{tcp := Tcp, node := #{opts := Opts}} = C) ->
     case binary:split(Rest, <<" ">>, [global]) of
         [_Room, <<"dial">> | _] ->

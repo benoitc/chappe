@@ -16,9 +16,10 @@
 %%   {complete, App, Ev} an application nobody waited for ended (one
 %%                       run with wait => false, or the dialplan's)
 %%   {unheld, Why}       the hold of chappe_mrf:hold/2 ended other than
-%%                       by unhold/1: {exec, App} (a command sent while
-%%                       held), stopped (stop_play/1,2), ended (the node
-%%                       no longer had the music) or hangup
+%%                       by unhold/1: {exec, App} (a command that plays
+%%                       or records sent while held), stopped
+%%                       (stop_play/1,2), hangup, or {error, Reason}
+%%                       when the music's stop failed
 %%   {recorded, Id}      a session recording started with store =>
 %%                       default ended with the channel and is in the
 %%                       recording store under Id
@@ -36,6 +37,12 @@
 %% Commands run in the caller's process on the chappe_esl_call (call/1),
 %% so a long playback blocks the caller, not the endpoint: DTMF keeps
 %% flowing to the owner meanwhile.
+%%
+%% The endpoint keeps the hold of chappe_mrf:hold/2: rtpengine plays the
+%% music to the caller (chappe_sip_b2b:music_to_peer/2 on the endpoint's
+%% leg) and FreeSWITCH is told nothing. A command that plays or records
+%% asks for the call with exec_call/2, which stops the music first
+%% (chappe_mrf_hold).
 %%
 %% Watchers (a conference) get {chappe_mrf_endpoint, Ep, Event}: hangup,
 %% {event, Ev} for the channel's CUSTOM events (conference::maintenance),
@@ -55,6 +62,7 @@
 -export([bridged/2, mark_call/2]).
 -export([handed/1, destroy/1, check_events/1, set_owner/2]).
 -export([track_recording/4]).
+-export([hold/2, unhold/1, exec_call/2, stop_call/2]).
 -export([callback_mode/0, init/1, waiting/3, ready/3, gone/3, terminate/3]).
 
 -export_type([endpoint/0]).
@@ -94,7 +102,9 @@
     %% path FreeSWITCH writes: the call_ref and meta to adopt them under
     recordings = #{} :: #{binary() => {binary(), map()}},
     %% adoptions started whose outcome has not come yet
-    adopting = 0 :: non_neg_integer()
+    adopting = 0 :: non_neg_integer(),
+    %% rtpengine plays hold/2's music to the caller (chappe_mrf_hold)
+    held = false :: boolean()
 }).
 -type state() :: #state{}.
 %% What an owner may ask to hear (events => [...] at start).
@@ -184,6 +194,44 @@ mark_call(Ep, Is) ->
         {error, _} = Err -> Err
     end.
 
+%% Play File, a file rtpengine reads, to the endpoint's caller, looped,
+%% until unhold/1: the call that carries the endpoint's leg plays it to
+%% the party facing that leg (chappe_sip_b2b:music_to_peer/2). Its result
+%% is rtpengine's answer. {error, already_held}, {error, no_call} for an
+%% endpoint no call carries, {error, hangup} after the hangup.
+-spec hold(endpoint(), binary()) -> ok | {error, term()}.
+hold(Ep, File) ->
+    held(Ep, {hold, File}).
+
+%% Stop the music of hold/2: the music's stop result, {error, not_held}
+%% without a hold, {error, hangup} after the hangup.
+-spec unhold(endpoint()) -> ok | {error, term()}.
+unhold(Ep) ->
+    held(Ep, unhold).
+
+%% The chappe_esl_call to run App on, a command that plays or records: a
+%% hold ends first (its music stopped), and the owner gets {unheld,
+%% {exec, App}}.
+-spec exec_call(endpoint(), binary()) ->
+    {ok, chappe_esl_call:call()} | {error, term()}.
+exec_call(Ep, App) ->
+    held(Ep, {exec, App}).
+
+%% The chappe_esl_call to stop the media on (stop_play/1,2 with Scope),
+%% or held: a hold ends first, the owner told {unheld, stopped}, and with
+%% Scope current that is the whole stop.
+-spec stop_call(endpoint(), current | all) ->
+    {ok, chappe_esl_call:call()} | held | {error, term()}.
+stop_call(Ep, Scope) ->
+    held(Ep, {stop, Scope}).
+
+%% the music's play or stop waits on rtpengine (10 s at most)
+held(Ep, Req) ->
+    case safe(Ep, {held, Req}, 15000) of
+        {error, {timeout, _}} -> {error, timeout};
+        Other -> Other
+    end.
+
 %% The dialog was handed to a call (bridge/2): it is not the endpoint's
 %% to tear down any more.
 -spec handed(endpoint()) -> {ok, chappe_sip_dialog:dialog()} | {error, term()}.
@@ -252,18 +300,30 @@ waiting(internal, answer, #state{call = Call} = Data) ->
     end;
 waiting({call, _From}, await, _Data) ->
     {keep_state_and_data, [postpone]};
+waiting({call, _From}, {held, _}, _Data) ->
+    {keep_state_and_data, [postpone]};
 waiting(EventType, Msg, Data) ->
     common(EventType, Msg, waiting, Data).
 
 ready({call, From}, Req, Data) when Req =:= await; Req =:= call ->
     {keep_state_and_data, [{reply, From, {ok, ready_value(Req, Data)}}]};
+ready({call, From}, {held, Req}, #state{held = Held, call = Call} = Data) ->
+    Ctx = #{
+        call => Call,
+        leg => call_leg(ready, Data),
+        notify => fun(Ev) -> notify(Data, Ev) end
+    },
+    {Reply, Held1} = chappe_mrf_hold:request(Req, Held, Ctx),
+    {keep_state, Data#state{held = Held1}, [{reply, From, Reply}]};
 ready(info, {chappe_esl_call, Call, Msg}, #state{call = Call} = Data) ->
     call_msg(Msg, Data);
 ready(EventType, Msg, Data) ->
     common(EventType, Msg, ready, Data).
 
 gone({call, From}, Req, _Data) when Req =:= await; Req =:= call ->
-    {keep_state_and_data, [{reply, From, {error, hangup}}]};
+    hung_up(From);
+gone({call, From}, {held, _}, _Data) ->
+    hung_up(From);
 gone(state_timeout, linger, #state{recordings = R, adopting = 0}) when
     map_size(R) =:= 0
 ->
@@ -386,9 +446,6 @@ call_msg({event, Ev}, Data) ->
 call_msg({complete, App, Ev}, Data) ->
     notify(Data, {complete, App, Ev}),
     tell(Data, {complete, App, Ev}),
-    keep_state_and_data;
-call_msg({unheld, Why}, Data) ->
-    notify(Data, {unheld, Why}),
     keep_state_and_data.
 
 call_event(Name, Ev, Data) ->
@@ -445,10 +502,18 @@ esl_event(playback_stop) -> <<"PLAYBACK_STOP">>;
 esl_event({custom, S}) -> {custom, S};
 esl_event({channel, N}) -> N.
 
+%% a request the hangup came before
+hung_up(From) ->
+    {keep_state_and_data, [{reply, From, {error, hangup}}]}.
+
 hungup(Cause, #state{linger = Linger} = Data) ->
+    %% the music goes with the call: nothing to stop
+    _ = Data#state.held andalso notify(Data, {unheld, hangup}),
     notify(Data, {hangup, Cause}),
     tell(Data, hangup),
-    {next_state, gone, Data, [{state_timeout, Linger, linger}]}.
+    {next_state, gone, Data#state{held = false}, [
+        {state_timeout, Linger, linger}
+    ]}.
 
 recording({track, Path, Ref, Meta}, #state{recordings = Recs} = Data) ->
     {ok, Data#state{recordings = Recs#{Path => {Ref, Meta}}}};

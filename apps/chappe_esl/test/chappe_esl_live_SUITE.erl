@@ -47,11 +47,7 @@
     call_say_speak/1,
     call_detect/1,
     call_barge_in/1,
-    call_record_voicemail/1,
-    call_hold_music/1,
-    call_hold_missing_music/1,
-    call_hold_commands/1,
-    call_hold_owner_exit/1
+    call_record_voicemail/1
 ]).
 -export([handle_channel/3]).
 
@@ -74,11 +70,7 @@
     call_say_speak,
     call_detect,
     call_barge_in,
-    call_record_voicemail,
-    call_hold_music,
-    call_hold_missing_music,
-    call_hold_commands,
-    call_hold_owner_exit
+    call_record_voicemail
 ]).
 
 all() ->
@@ -732,164 +724,6 @@ call_record_voicemail(Config) ->
     ?assertEqual({16000, 1}, {Rate, Channels}),
     ?assert(Secs > 1.0 andalso Secs < 10.0),
     ?assert(Db > -40).
-
-%% hold/2 plays the music to the caller until unhold/1. The caller is
-%% fs1's leg, which records what it receives (the left of a stereo
-%% uuid_record): nothing before the hold, the looped 1 s prompt during
-%% it, nothing after. No application runs for it: the music is a media
-%% bug (uuid_displace) on what the parked channel sends, which writes
-%% frames because the lab's socket extension sets send_silence_when_idle.
-%% An application sent after unhold/1 runs at once. The live side of
-%% ESL-41.
-call_hold_music(Config) ->
-    Call = live_call(Config, self()),
-    ok = chappe_esl_call:answer(Call),
-    Conn = ?config(conn, Config),
-    AUuid = ?config(a_uuid, Config),
-    Name = "hold-" ++ integer_to_list(erlang:unique_integer([positive])),
-    File = ["/media/", Name, ".wav"],
-    {ok, <<"+OK", _/binary>>} = chappe_esl:api(Conn, [
-        "uuid_record ", AUuid, " start ", File, " 0 {RECORD_STEREO=true}"
-    ]),
-    T0 = erlang:monotonic_time(millisecond),
-    timer:sleep(1500),
-    Held = erlang:monotonic_time(millisecond) - T0,
-    _ = executes(Call),
-    ok = chappe_esl_call:hold(Call, #{music => <<"/media/prompt.wav">>}),
-    ?assertEqual({error, already_held}, chappe_esl_call:hold(Call, #{})),
-    timer:sleep(4000),
-    %% no application ran for the music
-    ?assertEqual([], executes(Call)),
-    Unheld = erlang:monotonic_time(millisecond) - T0,
-    ok = chappe_esl_call:unhold(Call),
-    timer:sleep(2500),
-    ?assertEqual(
-        {ok, undefined}, chappe_esl_call:getvar(Call, "playback_terminators")
-    ),
-    End = erlang:monotonic_time(millisecond) - T0,
-    {ok, _} = chappe_esl:api(Conn, ["uuid_record ", AUuid, " stop ", File]),
-    T1 = erlang:monotonic_time(millisecond),
-    {ok, Ev} = chappe_esl_call:playback(Call, "/media/prompt.wav"),
-    ?assert(erlang:monotonic_time(millisecond) - T1 < 5000),
-    ?assertEqual(
-        <<"FILE PLAYED">>,
-        chappe_esl_event:header(<<"Application-Response">>, Ev)
-    ),
-    receive
-        {chappe_esl_call, Call, {complete, _, _} = Leak} ->
-            ct:fail({leaked, Leak})
-    after 300 ->
-        ok
-    end,
-    Path = filename:join(?config(media_dir, Config), Name ++ ".wav"),
-    ok = wait(fun() -> filelib:file_size(Path) > 8000 * 4 * 5 end, 100),
-    timer:sleep(300),
-    {ok, Bin} = file:read_file(Path),
-    {Rate, 2, Data} = read_wav(Bin),
-    {Before, _} = stereo_db(Data, Rate, 200, Held - 200),
-    {During, _} = stereo_db(Data, Rate, Held + 800, Unheld - 200),
-    {After, _} = stereo_db(Data, Rate, Unheld + 1000, End - 300),
-    ct:pal("what fs1 hears: before ~.1f dBFS, held ~.1f, after ~.1f", [
-        float(Before), float(During), float(After)
-    ]),
-    ?assert(During > -40),
-    ?assert(Before < During - 20),
-    ?assert(After < During - 20).
-
-%% FreeSWITCH opens the music when the hold starts: a missing file, or a
-%% stream it does not know, is refused by hold/2, and the next hold plays.
-call_hold_missing_music(Config) ->
-    Call = live_call(Config, self()),
-    ok = chappe_esl_call:answer(Call),
-    [
-        ?assertMatch(
-            {error, {music, <<"-ERR", _/binary>>}},
-            chappe_esl_call:hold(Call, #{music => M})
-        )
-     || M <- [<<"/media/missing.wav">>, <<"local_stream://moh">>]
-    ],
-    ?assertEqual({error, not_held}, chappe_esl_call:unhold(Call)),
-    ok = chappe_esl_call:hold(Call, #{music => <<"/media/prompt.wav">>}),
-    timer:sleep(2500),
-    ?assertEqual(ok, chappe_esl_call:unhold(Call)),
-    receive
-        {chappe_esl_call, Call, {unheld, _} = Late} -> ct:fail({unheld, Late})
-    after 500 -> ok
-    end.
-
-%% No command waits behind the music: while held, a prompt plays at once
-%% (the owner hears {unheld, {exec, <<"playback">>}}), and a hangup ends
-%% the call within a second.
-call_hold_commands(Config) ->
-    Call = live_call(Config, self()),
-    ok = chappe_esl_call:answer(Call),
-    ok = chappe_esl_call:hold(Call, #{music => <<"/media/prompt.wav">>}),
-    timer:sleep(1500),
-    T0 = erlang:monotonic_time(millisecond),
-    {ok, Ev} = chappe_esl_call:playback(Call, "/media/prompt.wav"),
-    Played = erlang:monotonic_time(millisecond) - T0,
-    ?assertEqual(
-        <<"FILE PLAYED">>,
-        chappe_esl_event:header(<<"Application-Response">>, Ev)
-    ),
-    ?assertEqual({unheld, {exec, <<"playback">>}}, call_msg(Call, unheld)),
-    ok = chappe_esl_call:hold(Call, #{music => <<"/media/prompt.wav">>}),
-    timer:sleep(1500),
-    Conn = ?config(conn, Config),
-    ok = chappe_esl:subscribe(Conn, ['CHANNEL_HANGUP']),
-    T1 = erlang:monotonic_time(millisecond),
-    ok = chappe_esl_call:hangup(Call),
-    {hangup, _} = call_msg(Call, hangup),
-    HungUp = erlang:monotonic_time(millisecond) - T1,
-    ok = expect_event(Conn, <<"CHANNEL_HANGUP">>, 5000),
-    Gone = erlang:monotonic_time(millisecond) - T1,
-    ct:pal(
-        "held: the 1 s prompt played in ~p ms, the hangup took ~p ms, fs1's leg ~p ms",
-        [
-            Played, HungUp, Gone
-        ]
-    ),
-    ?assert(Played < 2500),
-    ?assert(HungUp < 1000),
-    ?assert(Gone < 1000).
-
-%% The owner dies while held, with a session recording running: the
-%% recording is stopped and the channel killed within a second (api
-%% commands, never behind the music); fs1's leg hangs up.
-call_hold_owner_exit(Config) ->
-    Owner = spawn(fun() -> receive
-        after infinity -> ok
-        end end),
-    Call = live_call(Config, Owner),
-    ok = chappe_esl_call:answer(Call),
-    ok = chappe_esl_call:record_session(Call, "/media/held-owner.wav"),
-    ok = chappe_esl_call:hold(Call, #{music => <<"/media/prompt.wav">>}),
-    timer:sleep(1500),
-    Conn = ?config(conn, Config),
-    ok = chappe_esl:subscribe(Conn, ['CHANNEL_HANGUP']),
-    T0 = erlang:monotonic_time(millisecond),
-    exit(Owner, kill),
-    ok = expect_event(Conn, <<"CHANNEL_HANGUP">>, 5000),
-    Ms = erlang:monotonic_time(millisecond) - T0,
-    ct:pal("owner gone while held: fs1's leg hung up after ~p ms", [Ms]),
-    ?assert(Ms < 1000).
-
-%% The applications started on the call so far (its CHANNEL_EXECUTE
-%% events in the mailbox), by name.
-executes(Call) ->
-    receive
-        {chappe_esl_call, Call, {event, Ev}} ->
-            case chappe_esl_event:name(Ev) of
-                <<"CHANNEL_EXECUTE">> ->
-                    [
-                        chappe_esl_event:header(<<"Application">>, Ev)
-                        | executes(Call)
-                    ];
-                _ ->
-                    executes(Call)
-            end
-    after 0 -> []
-    end.
 
 event_named(Call, Name) ->
     receive

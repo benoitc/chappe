@@ -33,13 +33,10 @@ cd "$(dirname "$0")/../../.."
 : "${MRF_FS1_ESL:=17031}" "${MRF_FS2_ESL:=17032}"
 : "${MRF_SOCKET_PORT:=17084}" "${MRF_SIP_PORT:=17060}"
 : "${MRF_AUDIO_PORT:=17085}"
-# created here, before docker would create it owned by root; FreeSWITCH's
-# music on hold reads moh/<rate>, which must exist when it starts
+# created here, before docker would create it owned by root
 MRF_MEDIA_DIR=${MRF_MEDIA_DIR:-$(pwd)/_build/mrf-media}
-mkdir -p "$MRF_MEDIA_DIR/moh/8000" "$MRF_MEDIA_DIR/moh/16000" \
-    "$MRF_MEDIA_DIR/moh/48000"
-chmod 777 "$MRF_MEDIA_DIR" "$MRF_MEDIA_DIR/moh" "$MRF_MEDIA_DIR/moh/8000" \
-    "$MRF_MEDIA_DIR/moh/16000" "$MRF_MEDIA_DIR/moh/48000"
+mkdir -p "$MRF_MEDIA_DIR"
+chmod 777 "$MRF_MEDIA_DIR"
 export MRF_NG_PORT MRF_RTP_MIN MRF_RTP_MAX MRF_FS1_SIP MRF_FS2_SIP \
     MRF_FS1_ESL MRF_FS2_ESL MRF_SOCKET_PORT MRF_SIP_PORT MRF_MEDIA_DIR \
     MRF_AUDIO_PORT

@@ -10,11 +10,7 @@
      dialplan socket application. wav playback and recording (mod_sndfile),
      tones, mod_conference and mod_audio_fork are loaded, with the
      wideband codecs (G722 from mod_spandsp, OPUS from mod_opus); prompts and
-     recordings live in /media, shared with the host and rtpengine. Music
-     on hold is mod_local_stream's `moh' (hold_music, played by
-     chappe_mrf:hold/2): one stream per rate, from /media/moh/<rate>,
-     and FreeSWITCH plays the one at the channel's rate (G.722 16000,
-     Opus 48000, PCMU 8000); the suites write the music there. The
+     recordings live in /media, shared with the host and rtpengine. The
      chappe node is behind Docker's NAT as FreeSWITCH sees it, so its
      requests go back where they came from (apply-nat-acl). Never ship an
      allow-all ESL ACL or an unauthenticated profile. -->
@@ -23,13 +19,6 @@
   <X-PRE-PROCESS cmd="exec-set" data="sip_port=printenv FS_SIP_PORT"/>
   <X-PRE-PROCESS cmd="exec-set" data="ext_ip=printenv FS_EXT_IP"/>
   <X-PRE-PROCESS cmd="exec-set" data="mrf_socket=printenv MRF_SOCKET"/>
-  <!-- the default music of hold/2: the moh streams below -->
-  <X-PRE-PROCESS cmd="set" data="hold_music=local_stream://moh"/>
-  <!-- a stream whose folder is missing when the module loads is dropped
-       (mod_local_stream gives up on a folder it cannot open), and an
-       empty one is read again every second: make the folders before
-       mod_local_stream loads, writable by the suites -->
-  <X-PRE-PROCESS cmd="exec-set" data="moh_dirs=mkdir -p -m 777 /media/moh/8000 /media/moh/16000 /media/moh/48000"/>
 
   <section name="configuration" description="Various Configuration">
     <configuration name="switch.conf" description="Core Configuration">
@@ -59,7 +48,6 @@
         <load module="mod_dialplan_xml"/>
         <load module="mod_tone_stream"/>
         <load module="mod_sndfile"/>
-        <load module="mod_local_stream"/>
         <load module="mod_audio_fork"/>
         <load module="mod_say_en"/>
         <load module="mod_flite"/>
@@ -78,34 +66,6 @@
           </tone>
         </descriptor>
       </descriptors>
-    </configuration>
-
-    <!-- music on hold: local_stream://moh plays moh/<channel rate> when
-         there is one (mod_local_stream tries <name>/<rate> first), so a
-         G.722 caller hears the 16 kHz stream, an Opus one the 48 kHz
-         one and a PCMU one the 8 kHz one, each without resampling -->
-    <configuration name="local_stream.conf" description="Music on hold">
-      <directory name="moh/8000" path="/media/moh/8000">
-        <param name="rate" value="8000"/>
-        <param name="channels" value="1"/>
-        <param name="interval" value="20"/>
-        <param name="timer-name" value="soft"/>
-        <param name="shuffle" value="false"/>
-      </directory>
-      <directory name="moh/16000" path="/media/moh/16000">
-        <param name="rate" value="16000"/>
-        <param name="channels" value="1"/>
-        <param name="interval" value="20"/>
-        <param name="timer-name" value="soft"/>
-        <param name="shuffle" value="false"/>
-      </directory>
-      <directory name="moh/48000" path="/media/moh/48000">
-        <param name="rate" value="48000"/>
-        <param name="channels" value="1"/>
-        <param name="interval" value="20"/>
-        <param name="timer-name" value="soft"/>
-        <param name="shuffle" value="false"/>
-      </directory>
     </configuration>
 
     <configuration name="console.conf" description="Console Logger">
@@ -219,13 +179,9 @@
   <section name="dialplan" description="Regex/XML Dialplan">
     <context name="default">
       <!-- mrf: chappe_mrf takes the channel over its outbound socket
-           (connect_caller/3, create_endpoint/1). send_silence_when_idle
-           first: the socket parks the channel, and a parked channel
-           writes frames (which hold/2's music replaces) only when it is
-           set when park starts -->
+           (connect_caller/3, create_endpoint/1) -->
       <extension name="mrf">
         <condition field="destination_number" expression="^mrf$">
-          <action application="set" data="send_silence_when_idle=-1"/>
           <action application="socket" data="$${mrf_socket} async full"/>
         </condition>
       </extension>

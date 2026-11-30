@@ -89,8 +89,12 @@ not_in(_Ep, true, Err) ->
 %% hold music never reaches mod_conference; an endpoint no call carries
 %% has none. A mark that cannot be set (the call changes a party, busy;
 %% the endpoint is gone) fails the join with {not_marked, Why} at once:
-%% no music may reach the room while it is in.
+%% no music may reach the room while it is in. A hold of the endpoint
+%% (chappe_mrf:hold/2) ends first, as for any command that plays: the
+%% caller hears the room, and the owner gets {unheld, {exec,
+%% <<"conference">>}}.
 conference_call(Ep) ->
+    _ = chappe_mrf_endpoint:exec_call(Ep, <<"conference">>),
     case chappe_mrf_endpoint:mark_call(Ep, true) of
         ok -> {ok, Ep, false};
         {error, Why} -> {error, {not_marked, Why}}
