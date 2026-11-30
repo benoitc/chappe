@@ -138,6 +138,12 @@ says how apps are released.
 
 ### New
 
+- A real browser is now tested as a WebRTC caller: headless Chromium,
+  on Opus with DTLS-SRTP over chappe's WebSocket transport, calls a
+  G.722 phone through rtpengine and joins a 16 kHz room. In the room
+  both hear each other in wideband; on the call the phone hears the
+  browser in wideband and the browser hears the phone in narrowband, a
+  limit of rtpengine 26.3's conversion.
 - A caller can stop a prompt with a key (barge-in): you give the keys,
   and the prompt says which one stopped it. You can also stop a prompt,
   or a whole list of prompts, from your code.
