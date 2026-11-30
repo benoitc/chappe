@@ -176,6 +176,24 @@ ok = chappe_sip_b2b:replace_b(B2b, RoomUri, #{conference => true}).
   boolean; anything else is `{error, badarg}`.
 - chappe_mrf rooms set it when a call joins (`chappe_mrf_conf:join/3`).
 
+The other ways a party becomes a conference:
+
+- `create_b2bua/4` with `conference => true`: B is one from the start.
+- A party whose Contact says `isfocus` (RFC 4579 4.2) is one without
+  any option: A when its INVITE says so, B or a new party when its 2xx
+  says so. That covers a transfer by REFER to a focus room's URI.
+- A leg an attended transfer joins to the call stays a conference if it
+  was one in the call it came from.
+- A party you moved into a room some other way: mark it on the running
+  call. The music that plays there stops, and `false` takes the mark off.
+
+```erlang
+ok = chappe_sip_b2b:set_conference(B2b, b, true).
+```
+
+`set_conference/3` returns `{error, busy}` while a party of the call
+changes, and `{error, badarg}` for a leg other than `a` or `b`.
+
 ## Hold and resume on a converted leg
 
 On a plain anchored call the two phones renegotiate themselves: a hold or a

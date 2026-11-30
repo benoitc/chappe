@@ -71,8 +71,10 @@
     via := binary() | undefined,
     %% the file rtpengine plays to a party the other one holds
     hold_music := binary() | undefined,
-    %% whether a leg's party is a conference (replace_b/3's conference
-    %% option): no music goes there, every member would hear it
+    %% whether a leg's party is a conference (the conference option of
+    %% create_b2bua/4 or replace_b/3, set_conference/3, or a party whose
+    %% Contact says isfocus; chappe_sip_b2b_music:mark/3): no music goes
+    %% there, every member would hear it
     conference := #{leg() => boolean()},
     %% what plays to each party, who started it (a hold or the app) and
     %% the party's tag it plays to
@@ -98,8 +100,10 @@
     via => binary() | undefined
 }.
 
-%% Init: #{mode, call_id, a_tag, b_webrtc, a_webrtc, ref, call_ref,
-%% related} plus the app's Opts (rewrite_sdp, anchor_params, notify).
+%% Init: #{mode, call_id, a_tag, b_webrtc, a_webrtc, a_focus, ref,
+%% call_ref, related} plus the app's Opts (rewrite_sdp, anchor_params,
+%% notify, hold_music, conference). A is a conference when its INVITE's
+%% Contact says isfocus (a_focus), B when Opts' conference says so.
 -spec new(map(), map()) -> state().
 new(Init, Opts) ->
     #{
@@ -123,7 +127,10 @@ new(Init, Opts) ->
         origin => undefined,
         via => undefined,
         hold_music => maps:get(hold_music, Opts, undefined),
-        conference => #{a => false, b => false},
+        conference => #{
+            a => maps:get(a_focus, Init, false),
+            b => maps:get(conference, Opts, false)
+        },
         music => #{},
         refused => #{},
         moving => false,

@@ -16,12 +16,14 @@
 -define(LEND_WAIT, 200000).
 
 %% The call that holds the named dialog (Info's dialog2, of the call
-%% b2b2) lends its other leg to the calling process.
+%% b2b2) lends its other leg to the calling process, with whether that
+%% leg's party is a conference there (chappe_sip_b2b_media), which it
+%% stays in the call that takes it.
 -spec lend(map()) ->
-    {ok, chappe_sip_b2b:b2b(), chappe_sip_dialog:dialog()} | error.
+    {ok, chappe_sip_b2b:b2b(), chappe_sip_dialog:dialog(), boolean()} | error.
 lend(#{dialog2 := D2, b2b2 := B}) ->
     case chappe_sip_b2b:call(B, {detach, D2}) of
-        {ok, Target} -> {ok, B, Target};
+        {ok, Target, Conference} -> {ok, B, Target, Conference};
         _ -> error
     end.
 
@@ -42,19 +44,20 @@ settle({Pid, Ref}, How) ->
 detach(From, D, #{a := A, b := B, pending := undefined} = S) ->
     P = chappe_sip_dialog:pid(D),
     case {chappe_sip_dialog:pid(A), chappe_sip_dialog:pid(B)} of
-        {P, _} -> lend_out(From, A, B, S);
-        {_, P} -> lend_out(From, B, A, S);
+        {P, _} -> lend_out(From, A, {b, B}, S);
+        {_, P} -> lend_out(From, B, {a, A}, S);
         _ -> not_mine(From, S)
     end;
 detach(From, _D, S) ->
     not_mine(From, S).
 
-lend_out({Caller, Tag}, D, Keep, #{refs := {RefA, RefB}} = S) ->
+lend_out({Caller, Tag}, D, {Leg, Keep}, #{refs := {RefA, RefB}} = S) ->
+    #{media := #{conference := #{Leg := Conference}}} = S,
     try chappe_sip_dialog:set_owner(Keep, Caller) of
         ok ->
             erlang:demonitor(RefA, [flush]),
             erlang:demonitor(RefB, [flush]),
-            Caller ! {Tag, {ok, Keep}},
+            Caller ! {Tag, {ok, Keep, Conference}},
             lent(Caller, erlang:monitor(process, Caller), D, Keep, S)
     catch
         exit:_ ->

@@ -29,18 +29,20 @@
 %% that when it stops. The notify process gets {music, Leg, on | off}
 %% and {music_failed, Leg, Why}.
 %%
-%% No music ever goes to a leg whose party is a conference (replace_b/3's
-%% conference option, a mixer room): every member would hear it. A hold
-%% toward it passes as without hold_music, demand/3 refuses a file there,
-%% and the music a move into a room stopped stays off; it comes back
-%% when that leg gets a plain party again while the hold is still on.
+%% No music ever goes to a leg whose party is a conference (a mixer room:
+%% the conference option of create_b2bua/4 or replace_b/3,
+%% set_conference/3, or a Contact with isfocus): every member would hear
+%% it. A hold toward it passes as without hold_music, demand/3 refuses a
+%% file there, and what still plays there (a stop rtpengine failed) is
+%% stopped again at each settle; the hold's music comes back when that
+%% leg gets a plain party again while the hold is still on.
 %%
 %% rtpengine (mr26.3) plays a play media to the party its from-tag names,
 %% from that party's own stream, and only when that party's SDP receives;
 %% the loop is its repeat counter.
 -module(chappe_sip_b2b_music).
 
--export([valid/1, demand/3, on/1, off/1, playing/1]).
+-export([valid/1, demand/3, conference/3, mark/3, on/1, off/1, playing/1]).
 -export([offered/1, settle/1, sendable/3, kept_inactive/3, holder_answer/3]).
 
 %% How many times rtpengine plays the music: as often as its counter goes
@@ -79,6 +81,25 @@ demand(Leg, File, #{conference := Conf} = M) when
     {{error, conference}, M};
 demand(Leg, What, #{refused := Refused} = M) ->
     demanded(Leg, What, M#{refused := maps:remove(Leg, Refused)}).
+
+%% Leg's party is a conference (Is) or a plain party
+%% (chappe_sip_b2b:set_conference/3): the music follows at once. {error,
+%% busy} while a party changes, whose move sets the mark itself.
+-spec conference(
+    chappe_sip_b2b_media:leg(), boolean(), chappe_sip_b2b_media:state()
+) ->
+    {ok | {error, busy}, chappe_sip_b2b_media:state()}.
+conference(_Leg, _Is, #{moving := true} = M) ->
+    {{error, busy}, M};
+conference(Leg, Is, M) ->
+    {ok, settle(mark(Leg, Is, M))}.
+
+%% Leg's party is a conference (Is), or no more. The music follows on the
+%% next settle.
+-spec mark(chappe_sip_b2b_media:leg(), boolean(), chappe_sip_b2b_media:state()) ->
+    chappe_sip_b2b_media:state().
+mark(Leg, Is, #{conference := Conf} = M) ->
+    M#{conference := Conf#{Leg := Is}}.
 
 demanded(Leg, stop, #{music := Music} = M) when is_map_key(Leg, Music) ->
     case stop(Leg, M) of
@@ -140,9 +161,10 @@ offered(M) ->
 
 %% What each party hears matches the hold flags: the hold's music where
 %% they call for it and nothing plays (but a file rtpengine refused for
-%% this hold), none where they do not. The app's music stays. Music that
-%% plays to a tag the leg no longer has (its party changed under a new
-%% one) is stopped as well as rtpengine can and dropped: that party left.
+%% this hold), none where they do not. The app's music stays, but toward
+%% a conference, where nothing may play. Music that plays to a tag the
+%% leg no longer has (its party changed under a new one) is stopped as
+%% well as rtpengine can and dropped: that party left.
 -spec settle(chappe_sip_b2b_media:state()) -> chappe_sip_b2b_media:state().
 settle(#{moving := true} = M) ->
     M;
@@ -157,7 +179,20 @@ settle(Leg, #{tags := Tags, music := Music} = M) ->
             follow(Leg, M)
     end.
 
-follow(Leg, #{refused := Refused} = M) ->
+follow(Leg, M) ->
+    case hears(Leg, M) of
+        true -> follow_hold(Leg, M);
+        false -> silence(Leg, M)
+    end.
+
+%% a conference: what still plays there is stopped, whoever started it
+%% (the app's music when the leg became one, a stop rtpengine failed)
+silence(Leg, #{music := Music} = M) when is_map_key(Leg, Music) ->
+    element(2, stop(Leg, M));
+silence(_Leg, M) ->
+    M.
+
+follow_hold(Leg, #{refused := Refused} = M) ->
     case {origin(Leg, M), wanted(Leg, M), maps:get(Leg, Refused, none)} of
         {hold, undefined, _} ->
             element(2, stop(Leg, M));

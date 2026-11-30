@@ -30,7 +30,8 @@
 
 -include("chappe_sip.hrl").
 
--export([contact/1, contact_params/0, headers/1, privacy_requested/1]).
+-export([contact/1, contact_params/0, is_focus/1, headers/1]).
+-export([privacy_requested/1]).
 -export([departure/1, referred/1, referred_by/1, media/2, leg_status/1]).
 -export([refer_info/2, refer/4]).
 -export([check_subscribe/1, subscribe/4]).
@@ -87,6 +88,13 @@
 -spec contact(binary()) -> binary().
 contact(ConfUri) ->
     <<"<", ConfUri/binary, ">;isfocus">>.
+
+%% Whether Contact, a Contact header value (a name-addr), names a
+%% conference focus: isfocus among its parameters (RFC 4579 4.2). false
+%% for undefined or anything else than a name-addr.
+-spec is_focus(binary() | undefined) -> boolean().
+is_focus(Contact) ->
+    chappe_sip_hdr:has_param(Contact, <<"isfocus">>).
 
 %% For a UAC contact_params option: the focus's own INVITEs carry isfocus
 %% too (RFC 4579 5.2).

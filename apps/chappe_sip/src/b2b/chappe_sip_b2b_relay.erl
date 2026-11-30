@@ -422,6 +422,10 @@ handle_call(From, {music, Leg, What}, #{media := M} = S) ->
     {Reply, M1} = chappe_sip_b2b_music:demand(Leg, What, M),
     reply(From, Reply),
     S#{media := M1};
+handle_call(From, {conference, Leg, Is}, #{media := M} = S) ->
+    {Reply, M1} = chappe_sip_b2b_music:conference(Leg, Is, M),
+    reply(From, Reply),
+    S#{media := M1};
 handle_call(From, {set_media, Mode}, #{media := #{mode := Mode}} = S) ->
     reply(From, ok),
     S;
@@ -493,8 +497,8 @@ music_on(#{media := M} = S) ->
 
 %% the new party answered and carries the call, or the old one keeps it
 %% and rtpengine gets the old party's SDP back as the answer
-replaced(From, {Leg, Old, Moved, Keeper}, {ok, New, Answer, Won}, S) ->
-    case chappe_sip_b2b_replace:swap(Leg, New, Answer, Won, Keeper, S) of
+replaced(From, {Leg, Old, Moved, Keeper}, {ok, New, Answer, Won, Focus}, S) ->
+    case chappe_sip_b2b_replace:swap(Leg, New, Answer, Won, Focus, Keeper, S) of
         {ok, #{principal := Ps} = S1} ->
             reply(From, chappe_sip_b2b_replace:result(Won)),
             %% the new party is not who the app authenticated there
