@@ -529,7 +529,7 @@ b2b_moh_off(Config) ->
     #{b := #{rec := RecB}} = R,
     ?assertEqual([{hold, a}, {unhold, a}], music_events(R)),
     ?CALL:check([{no_music, ?REC:yes(present(RecB, ?RATE, ?MUSIC_MARK) =:= [])}]),
-    ?CALL:both_ways(R, fun ?CALL:early/2),
+    ?CALL:both_ways(R, early),
     ?CALL:both_ways(R, fun ?CALL:tail/2),
     ?CALL:same_codec(R, [a, b], <<"G722">>),
     clean().
