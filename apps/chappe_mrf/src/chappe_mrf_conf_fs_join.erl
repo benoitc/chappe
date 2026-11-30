@@ -90,11 +90,17 @@ not_in(_Ep, true, Err) ->
 %% has none. A mark that cannot be set (the call changes a party, busy;
 %% the endpoint is gone) fails the join with {not_marked, Why} at once:
 %% no music may reach the room while it is in. A hold of the endpoint
-%% (chappe_mrf:hold/2) ends first, as for any command that plays: the
-%% caller hears the room, and the owner gets {unheld, {exec,
-%% <<"conference">>}}.
+%% (chappe_mrf:hold/2) ends first, as for any application that puts
+%% media on the channel: the caller hears the room, and the owner gets
+%% {unheld, {exec, <<"conference">>}}; a music rtpengine fails to stop
+%% fails the join with {held, Why}, the endpoint still held.
 conference_call(Ep) ->
-    _ = chappe_mrf_endpoint:exec_call(Ep, <<"conference">>),
+    case chappe_mrf_endpoint:exec_call(Ep, <<"conference">>) of
+        {error, Why} when Why =/= hangup, Why =/= gone -> {error, {held, Why}};
+        _ -> mark_call(Ep)
+    end.
+
+mark_call(Ep) ->
     case chappe_mrf_endpoint:mark_call(Ep, true) of
         ok -> {ok, Ep, false};
         {error, Why} -> {error, {not_marked, Why}}

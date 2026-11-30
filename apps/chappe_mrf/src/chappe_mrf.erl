@@ -17,10 +17,9 @@
 %%
 %% Each FreeSWITCH node needs a dialplan extension that hands the call to
 %% this node: `<action application="socket" data="Host:Port async full"/>'
-%% (after `<action application="set" data="send_silence_when_idle=-1"/>'
-%% for hold/2's music) for the user the INVITE is sent to (`mrf' by
-%% default), where Port is the listener of start/1 (or the `esl_port' app
-%% env). The listener binds
+%% for the user the INVITE is sent to (`mrf' by default), where Port is
+%% the listener of start/1 (or the `esl_port' app env). The listener
+%% binds
 %% 127.0.0.1 unless esl_ip is given; with FreeSWITCH on another host, set
 %% esl_ip and esl_allow. The INVITE carries
 %% X-Chappe-Call; FreeSWITCH reports it as variable_sip_h_X-Chappe-Call,
@@ -378,15 +377,9 @@ play(Ep, Files) ->
 %% play returns ok as before, whatever stopped the prompt.
 -spec play(endpoint(), iodata() | [binary()], map()) ->
     ok | {ok, {stopped, binary()}} | {error, term()}.
-play(Ep, [F | _] = Files, Opts) when is_binary(F) ->
+play(Ep, Files, Opts) ->
     with_exec(Ep, <<"playback">>, fun(C) ->
-        chappe_mrf_lib:play_list(C, Files, Opts)
-    end);
-play(Ep, File, Opts) ->
-    with_exec(Ep, <<"playback">>, fun(C) ->
-        chappe_mrf_lib:play_result(
-            chappe_esl_call:playback(C, File, Opts), Opts
-        )
+        chappe_mrf_lib:play(C, Files, Opts)
     end).
 
 %% Stop what the endpoint plays or records now (uuid_break): a prompt,
@@ -404,13 +397,8 @@ stop_play(Ep) ->
 %% a hold included: a command waiting for one of them gets {error,
 %% flushed}.
 -spec stop_play(endpoint(), current | all) -> ok | {error, term()}.
-stop_play(Ep, Scope) when Scope =:= current; Scope =:= all ->
-    case chappe_mrf_endpoint:stop_call(Ep, Scope) of
-        held -> ok;
-        Got -> with(Got, fun(C) -> chappe_esl_call:break(C, Scope) end)
-    end;
-stop_play(_Ep, _Scope) ->
-    {error, {bad_option, scope}}.
+stop_play(Ep, Scope) ->
+    chappe_mrf_hold:stop_play(Ep, Scope).
 
 %% Play music to the endpoint's caller until unhold/1: rtpengine plays
 %% it, looped, in the caller's own codec (wideband for G.722 and Opus),
@@ -420,27 +408,24 @@ stop_play(_Ep, _Scope) ->
 %% digits. Opts: music, a file rtpengine reads (a non-empty binary); by
 %% default the application's hold_music, and {error, no_music} without
 %% one. The result is rtpengine's answer: {error, Why} when it refuses
-%% the file (no media player, a missing file). {error, not_anchored} on
-%% a call with direct media, {error, no_call} for an endpoint no call
-%% carries, {error, already_held}, {error, hangup}. A command that plays
-%% or records sent while held (play, play_collect, record, say, speak,
-%% execute, a join to an fs room) stops the music first, and the owner
-%% gets {unheld, {exec, App}}; stop_play/1,2 is then an unhold, told as
-%% {unheld, stopped}; a hangup is {unheld, hangup}; a music stop
-%% rtpengine fails is {unheld, {error, Reason}}. modify(Ep, hold) is
-%% FreeSWITCH's uuid_hold, which re-INVITEs the caller instead.
+%% the file (no media player, a missing file); see the music on hold
+%% guide for every error. An application that puts media on the channel
+%% sent while held (play, play_collect, record, say, speak, execute of
+%% such an application, a join to an fs room) stops the music first, and
+%% the owner gets {unheld, {exec, App}}; stop_play/1,2 is then an unhold,
+%% told as {unheld, stopped}; a hangup is {unheld, hangup}; the call
+%% tells when a party change or a room ended the music ({unheld, moved |
+%% conference | replaced}); see chappe_mrf_hold. A bridge/2,3 keeps the
+%% music while the new party rings, and keeps the hold when it fails.
+%% modify(Ep, hold) is FreeSWITCH's uuid_hold, which re-INVITEs the
+%% caller instead.
 -spec hold(endpoint(), #{music => binary()}) -> ok | {error, term()}.
-hold(Ep, Opts) when is_map(Opts) ->
-    case chappe_mrf_hold:music(Opts) of
-        {ok, File} -> chappe_mrf_endpoint:hold(Ep, File);
-        {error, _} = Err -> Err
-    end;
-hold(_Ep, _Opts) ->
-    {error, badarg}.
+hold(Ep, Opts) ->
+    chappe_mrf_hold:hold(Ep, Opts).
 
 %% Stop the music of hold/2: ok, rtpengine's error when it fails the
-%% stop, {error, not_held} without a hold, {error, hangup} after the
-%% hangup.
+%% stop (the endpoint stays held: try again), {error, not_held} without
+%% a hold, {error, hangup} after the hangup.
 -spec unhold(endpoint()) -> ok | {error, term()}.
 unhold(Ep) ->
     chappe_mrf_endpoint:unhold(Ep).

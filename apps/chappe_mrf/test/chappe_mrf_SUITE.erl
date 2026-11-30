@@ -78,6 +78,10 @@
     hold_music/1,
     stop_play_list/1,
     hold_ends/1,
+    hold_through_bridge/1,
+    hold_kept_on_failed_bridge/1,
+    hold_kept_on_failed_stop/1,
+    hold_and_other_apps/1,
     record_voicemail/1,
     owner_events/1,
     call_ref/1,
@@ -220,6 +224,10 @@ all() ->
         hold_music,
         stop_play_list,
         hold_ends,
+        hold_through_bridge,
+        hold_kept_on_failed_bridge,
+        hold_kept_on_failed_stop,
+        hold_and_other_apps,
         record_voicemail,
         owner_events,
         call_ref,
@@ -3030,6 +3038,118 @@ hold_ends(Config) ->
     ?assertEqual({error, hangup}, Hold()),
     ?assertEqual({error, hangup}, Run(fun() -> chappe_mrf:unhold(Ep) end)),
     Owner ! stop.
+
+%% The held caller is bridged to a callee: it hears the music while the
+%% callee rings (no stop reaches rtpengine before the callee's INVITE),
+%% the callee's answer stops it, and the owner hears the hold ended,
+%% moved, before the endpoint's channel goes (no {unheld, hangup}).
+%% req: MRF-35
+hold_through_bridge(Config) ->
+    {_Callee, CP} = ?F:callee_start(<<"agent">>),
+    ivr(Config),
+    {Ua, Ep, B2b, Owner} = call_in(Config),
+    ok = in_owner(Owner, fun() -> chappe_mrf:hold(Ep, #{music => ?MOH}) end),
+    _ = media_cmds(),
+    Agent = <<"sip:agent@127.0.0.1:", (integer_to_binary(CP))/binary>>,
+    ok = chappe_mrf:bridge(B2b, Agent),
+    ?assertEqual([invite, stop], invite_then_stop()),
+    ?assertEqual({unheld, moved}, owner_unheld(Ep)),
+    _ = owner_msg({hangup, <<"NORMAL_CLEARING">>}),
+    receive
+        {owner, {chappe_mrf, Ep, {unheld, _}} = M} -> ct:fail({unexpected, M})
+    after 300 -> ok
+    end,
+    ?F:ua_bye(Ua),
+    Owner ! stop.
+
+%% The callee refuses the bridge: the caller kept the music the whole
+%% time (no stop reached rtpengine), the endpoint is still held, and
+%% unhold/1 stops the music.
+%% req: MRF-35
+hold_kept_on_failed_bridge(Config) ->
+    {_Callee, CP} = ?F:callee_start(<<"busy">>),
+    ivr(Config),
+    {Ua, Ep, B2b, Owner} = call_in(Config),
+    Run = fun(F) -> in_owner(Owner, F) end,
+    ok = Run(fun() -> chappe_mrf:hold(Ep, #{music => ?MOH}) end),
+    _ = media_cmds(),
+    Busy = <<"sip:busy@127.0.0.1:", (integer_to_binary(CP))/binary>>,
+    ?assertMatch({error, _}, chappe_mrf:bridge(B2b, Busy)),
+    ?assertEqual([], media_cmds()),
+    ?assertMatch(#{music := #{a := ?MOH}}, chappe_sip_b2b:info(B2b)),
+    ?assertEqual(
+        {error, already_held},
+        Run(fun() -> chappe_mrf:hold(Ep, #{music => ?MOH}) end)
+    ),
+    ok = Run(fun() -> chappe_mrf:unhold(Ep) end),
+    ?assertMatch([#{<<"command">> := <<"stop media">>}], media_cmds()),
+    ?F:ua_bye(Ua),
+    Owner ! stop.
+
+%% rtpengine fails the music's stop: unhold/1 and a play sent while held
+%% return the error, the play does not go out, and the endpoint stays
+%% held, so the next unhold/1 stops the music. A play that rtpengine
+%% never answers counts as held: hold/2 is timeout, and unhold/1 then
+%% stops what may play.
+%% req: MRF-35
+hold_kept_on_failed_stop(Config) ->
+    ivr(Config),
+    {Ua, Ep, _B2b, Owner} = call_in(Config),
+    Rtpe = ?config(rtpe, Config),
+    Run = fun(F) -> in_owner(Owner, F) end,
+    Hold = fun() -> Run(fun() -> chappe_mrf:hold(Ep, #{music => ?MOH}) end) end,
+    ok = Hold(),
+    ok = ?F:rtpe_fail(Rtpe, #{<<"stop media">> => error}),
+    ?assertMatch({error, _}, Run(fun() -> chappe_mrf:unhold(Ep) end)),
+    ?assertMatch(
+        {error, _}, Run(fun() -> chappe_mrf:play(Ep, <<"/media/a.wav">>) end)
+    ),
+    no_fs_cmd(<<"execute-app-name: playback">>, 200),
+    ok = ?F:rtpe_fail(Rtpe, #{}),
+    ?assertEqual({error, already_held}, Hold()),
+    ok = Run(fun() -> chappe_mrf:unhold(Ep) end),
+    ok = ?F:rtpe_fail(Rtpe, #{<<"play media">> => hold}),
+    ?assertEqual({error, timeout}, Hold()),
+    ok = ?F:rtpe_fail(Rtpe, #{}),
+    ?assertEqual({error, already_held}, Hold()),
+    ok = Run(fun() -> chappe_mrf:unhold(Ep) end),
+    ?F:ua_bye(Ua),
+    Owner ! stop.
+
+%% Only an application that puts media on the channel ends a hold: a set
+%% sent while held leaves the music playing; a hangup ends the hold with
+%% the call ({unheld, hangup}), and no stop goes to rtpengine for it.
+%% req: MRF-35
+hold_and_other_apps(Config) ->
+    ivr(Config),
+    {_Ua, Ep, _B2b, Owner} = call_in(Config),
+    Run = fun(F) -> in_owner(Owner, F) end,
+    ok = Run(fun() -> chappe_mrf:hold(Ep, #{music => ?MOH}) end),
+    _ = media_cmds(),
+    {ok, _} = Run(fun() -> chappe_mrf:execute(Ep, <<"set">>, <<"a=1">>) end),
+    ?assertEqual([], media_cmds()),
+    {ok, _} = Run(fun() -> chappe_mrf:execute(Ep, "export", "b=2") end),
+    ?assertEqual([], media_cmds()),
+    _ = Run(fun() -> chappe_mrf:execute(Ep, <<"hangup">>, <<>>) end),
+    ?assertEqual({unheld, hangup}, owner_unheld(Ep)),
+    ?assertEqual([], media_cmds()),
+    Owner ! stop.
+
+%% the callee's INVITE and rtpengine's stop media, in the order the test
+%% heard of them
+invite_then_stop() ->
+    invite_then_stop([]).
+
+invite_then_stop([_, _] = Seen) ->
+    lists:reverse(Seen);
+invite_then_stop(Seen) ->
+    receive
+        {callee, invite, _} ->
+            invite_then_stop([invite | Seen]);
+        {rtpe_cmd, #{<<"command">> := <<"stop media">>}} ->
+            invite_then_stop([stop | Seen])
+    after 5000 -> ct:fail({no_invite_or_stop, Seen})
+    end.
 
 owner_unheld(Ep) ->
     receive

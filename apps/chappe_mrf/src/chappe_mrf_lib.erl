@@ -7,7 +7,7 @@
 -export([new_id/0, to_bin/1, destroy_dialog/1, destroy_later/1, done/1]).
 -export([set_dialog_owner/2]).
 -export([later/1, with_name/2, api_ok/1, playback_result/1, play_result/2]).
--export([play_list/3]).
+-export([play/3, play_list/3]).
 
 %% A random id, hex: correlation ids, member ids, loopback tokens.
 -spec new_id() -> binary().
@@ -90,6 +90,15 @@ playback_result(Ev) ->
                 response => to_bin(Response)
             }}
     end.
+
+%% chappe_mrf:play/3 on the endpoint's call: a list (play_list/3) or
+%% one file.
+-spec play(pid(), iodata() | [binary()], map()) ->
+    ok | {ok, {stopped, binary()}} | {error, term()}.
+play(C, [F | _] = Files, Opts) when is_binary(F) ->
+    play_list(C, Files, Opts);
+play(C, File, Opts) ->
+    play_result(chappe_esl_call:playback(C, File, Opts), Opts).
 
 %% chappe_mrf:play/3 on a list, on the endpoint's call: one file after the
 %% other, stopping at the first error or key. Each file is given the

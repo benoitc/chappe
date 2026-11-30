@@ -16,10 +16,11 @@
 %%   {complete, App, Ev} an application nobody waited for ended (one
 %%                       run with wait => false, or the dialplan's)
 %%   {unheld, Why}       the hold of chappe_mrf:hold/2 ended other than
-%%                       by unhold/1: {exec, App} (a command that plays
-%%                       or records sent while held), stopped
-%%                       (stop_play/1,2), hangup, or {error, Reason}
-%%                       when the music's stop failed
+%%                       by unhold/1: {exec, App} (an application that
+%%                       puts media on the channel sent while held),
+%%                       stopped (stop_play/1,2), hangup, or what the
+%%                       call says ended the music: moved, conference,
+%%                       replaced (chappe_mrf_hold)
 %%   {recorded, Id}      a session recording started with store =>
 %%                       default ended with the channel and is in the
 %%                       recording store under Id
@@ -317,6 +318,10 @@ ready({call, From}, {held, Req}, #state{held = Held, call = Call} = Data) ->
     {keep_state, Data#state{held = Held1}, [{reply, From, Reply}]};
 ready(info, {chappe_esl_call, Call, Msg}, #state{call = Call} = Data) ->
     call_msg(Msg, Data);
+ready(info, {chappe_sip_b2b, music_to_peer, {ended, Why}}, Data) ->
+    %% the call ended the hold's music (a party change, a room)
+    _ = Data#state.held andalso notify(Data, {unheld, Why}),
+    {keep_state, Data#state{held = false}};
 ready(EventType, Msg, Data) ->
     common(EventType, Msg, ready, Data).
 

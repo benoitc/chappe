@@ -1239,13 +1239,8 @@ callee_loop(Sock, Parent, Tag) ->
     receive
         {udp, Sock, _, Src, <<"INVITE ", _/binary>> = I} ->
             Parent ! {callee, invite, I},
-            P = integer_to_binary(element(2, inet:port(Sock))),
-            C = {<<"Contact">>, <<"<sip:callee@127.0.0.1:", P/binary, ">">>},
             ok = gen_udp:send(
-                Sock,
-                {127, 0, 0, 1},
-                Src,
-                resp(I, 200, <<"OK">>, Tag, [C], sdp(<<"callee">>, 40200))
+                Sock, {127, 0, 0, 1}, Src, callee_answer(I, Tag, Sock)
             ),
             callee_loop(Sock, Parent, Tag);
         {udp, Sock, _, Src, <<"BYE ", _/binary>> = B} ->
@@ -1260,6 +1255,14 @@ callee_loop(Sock, Parent, Tag) ->
         {udp, Sock, _, _, _} ->
             callee_loop(Sock, Parent, Tag)
     end.
+
+%% a callee tagged busy refuses with 486; any other answers 200
+callee_answer(I, <<"busy">>, _Sock) ->
+    resp(I, 486, <<"Busy Here">>, <<"busy">>, [], <<>>);
+callee_answer(I, Tag, Sock) ->
+    P = integer_to_binary(element(2, inet:port(Sock))),
+    C = {<<"Contact">>, <<"<sip:callee@127.0.0.1:", P/binary, ">">>},
+    resp(I, 200, <<"OK">>, Tag, [C], sdp(<<"callee">>, 40200)).
 
 %% ---- SIP text ----
 
