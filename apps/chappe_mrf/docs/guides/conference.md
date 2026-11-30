@@ -704,8 +704,9 @@ Every join marks the leg that faces the room as a conference
 - a call (`B2b`): its leg B, once it is moved into the room;
 - an incoming call the room answers (`{call, Req, Res}`): its leg B, from
   the start;
-- an endpoint a call is bridged to (`connect_caller/3`, `bridge/3`):
-  that call's leg B, the endpoint, when the endpoint joins an fs room;
+- an endpoint a call carries (`connect_caller/3`, `bridge/3`, or a call
+  an attended transfer moved it to), when it joins an fs room: the leg
+  of that call the endpoint is, A or B;
 - a transfer into a focus room, by REFER to its URI or attended: the
   transferred leg, as the room answers with `isfocus`.
 
@@ -720,6 +721,12 @@ Every join marks the leg that faces the room as a conference
   holds, the music comes back toward that party.
 - An endpoint you made with `create_endpoint/1` and bridged to nothing
   has no call to mark.
+- When the mark cannot be set, an fs join of an endpoint fails at once
+  with `{error, {not_marked, Why}}`: `busy` while its call changes a
+  party (join again once it is done), `gone` once its channel hung up.
+- An endpoint of yours that does not get in (a wrong PIN, a full or
+  locked room), or that leaves the room (a kick, `leave/2`), has the
+  mark taken off its call. A transfer to another room keeps it.
 
 ## Notes
 

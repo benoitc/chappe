@@ -98,6 +98,10 @@
     room_leg_is_conference/1,
     room_caller_leg_is_conference/1,
     fs_endpoint_join_marks_its_call/1,
+    fs_endpoint_marks_its_leg/1,
+    fs_endpoint_mark_cleared/1,
+    fs_endpoint_busy_call/1,
+    fs_gone_endpoint_not_marked/1,
     conference_focus/1,
     attach_timeout/1,
     failover/1,
@@ -234,6 +238,10 @@ all() ->
         room_leg_is_conference,
         room_caller_leg_is_conference,
         fs_endpoint_join_marks_its_call,
+        fs_endpoint_marks_its_leg,
+        fs_endpoint_mark_cleared,
+        fs_endpoint_busy_call,
+        fs_gone_endpoint_not_marked,
         conference_focus,
         attach_timeout,
         failover,
@@ -3662,6 +3670,115 @@ fs_endpoint_join_marks_its_call(Config) ->
     ),
     ?F:ua_bye(Ua),
     Owner ! stop.
+
+%% An endpoint whose dialog a call took on leg A (replace_leg/4, not
+%% bridge/3) joins an fs room: the call that carries the endpoint's
+%% dialog marks that leg, whichever it is.
+fs_endpoint_marks_its_leg(Config) ->
+    ivr(Config),
+    {ok, Fs} = chappe_mrf:conference(<<"fsleg">>, #{
+        backend => fs, node => fs1
+    }),
+    {_Ua, _Ep0, B2b, Owner} = call_in(Config),
+    {ok, Ep} = chappe_mrf:create_endpoint(#{targets => [{fs1, fs_uri(Config)}]}),
+    {ok, D} = chappe_mrf_endpoint:handed(Ep),
+    ok = chappe_sip_b2b:replace_leg(B2b, a, {dialog, D}, #{}),
+    {ok, _} = chappe_mrf_conf:join(Fs, Ep, #{}),
+    ?assertEqual(
+        {error, conference},
+        chappe_sip_b2b:music(B2b, a, <<"/media/moh.wav">>)
+    ),
+    Owner ! stop.
+
+%% The mark an fs join puts on an endpoint's call goes when the endpoint
+%% does not get in (a wrong PIN) and when it leaves the room (a kick).
+fs_endpoint_mark_cleared(Config) ->
+    ivr(Config),
+    {ok, Fs} = chappe_mrf:conference(<<"fsclear">>, #{
+        backend => fs, node => fs1
+    }),
+    {Ua, Ep, B2b, Owner} = call_in(Config),
+    fs_set_digits(Config, <<"0000">>),
+    ?assertEqual(
+        {error, bad_pin},
+        chappe_mrf_conf:join(Fs, Ep, #{pin => <<"1234">>, pin_tries => 1})
+    ),
+    ?assertEqual(ok, chappe_sip_b2b:music(B2b, b, <<"/media/moh.wav">>)),
+    {ok, Id} = chappe_mrf_conf:join(Fs, Ep, #{}),
+    ?assertEqual(
+        {error, conference},
+        chappe_sip_b2b:music(B2b, b, <<"/media/moh.wav">>)
+    ),
+    ok = chappe_mrf_conf:kick(Fs, Id),
+    conf_event(Fs, {left, Id, kicked}),
+    ok = until_music(B2b, b, 50),
+    ?F:ua_bye(Ua),
+    Owner ! stop.
+
+%% The endpoint's call is changing a party when the endpoint joins an fs
+%% room: the mark cannot be set, so the join fails with busy at once.
+fs_endpoint_busy_call(Config) ->
+    ivr(Config),
+    {ok, Fs} = chappe_mrf:conference(<<"fsbusy">>, #{
+        backend => fs, node => fs1
+    }),
+    {Ua, Ep, B2b, Owner} = call_in(Config),
+    {ok, Mute} = gen_udp:open(0, [binary, {ip, {127, 0, 0, 1}}]),
+    {ok, MP} = inet:port(Mute),
+    Nobody = <<"sip:nobody@127.0.0.1:", (integer_to_binary(MP))/binary>>,
+    Test = self(),
+    _ = spawn(fun() ->
+        Test !
+            {replaced,
+                chappe_sip_b2b:replace_b(B2b, Nobody, #{timer_c => 3000})}
+    end),
+    timer:sleep(500),
+    ?assertEqual(
+        {error, {not_marked, busy}}, chappe_mrf_conf:join(Fs, Ep, #{})
+    ),
+    receive
+        {replaced, R} -> ?assertMatch({error, _}, R)
+    after 10000 -> ct:fail(no_replace_result)
+    end,
+    ok = gen_udp:close(Mute),
+    ?F:ua_bye(Ua),
+    Owner ! stop.
+
+%% The endpoint's call moved to a phone: the endpoint is gone (its
+%% channel hung up) though it still lingers. A join of it marks nothing,
+%% the phone least of all, and fails.
+fs_gone_endpoint_not_marked(Config) ->
+    ivr(Config),
+    {ok, Fs} = chappe_mrf:conference(<<"fsgone">>, #{
+        backend => fs, node => fs1
+    }),
+    {_Callee, CP} = ?F:callee_start(<<"carol">>),
+    {Ua, Ep, B2b, Owner} = call_in(Config),
+    Carol = <<"sip:carol@127.0.0.1:", (integer_to_binary(CP))/binary>>,
+    ok = chappe_mrf:bridge(B2b, Carol),
+    _ = fs_what(bye),
+    receive
+        {owner, {chappe_mrf, Ep, {hangup, _}}} -> ok
+    after 5000 -> ct:fail(no_hangup)
+    end,
+    ?assertEqual(
+        {error, {not_marked, gone}}, chappe_mrf_conf:join(Fs, Ep, #{})
+    ),
+    ?assertEqual(ok, chappe_sip_b2b:music(B2b, b, <<"/media/moh.wav">>)),
+    ?F:ua_bye(Ua),
+    Owner ! stop.
+
+%% music/3 toward Leg is played again (no conference mark), tried N times
+until_music(_B2b, _Leg, 0) ->
+    ct:fail(still_marked);
+until_music(B2b, Leg, N) ->
+    case chappe_sip_b2b:music(B2b, Leg, <<"/media/moh.wav">>) of
+        ok ->
+            ok;
+        {error, conference} ->
+            timer:sleep(100),
+            until_music(B2b, Leg, N - 1)
+    end.
 
 %% A caller the room answers itself ({call, Req, Res}), once it is in:
 %% its UA and its call's handle, found by the request's call_ref

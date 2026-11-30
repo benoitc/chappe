@@ -176,6 +176,10 @@ left(_Mb, transferred) ->
     ok;
 left(#{ep := Ep, owned := true}, _Why) ->
     chappe_mrf_lib:later(fun() -> chappe_mrf:destroy(Ep) end);
+left(#{ep := Ep}, _Why) ->
+    %% the app's endpoint lives on out of the room: its call's leg is a
+    %% plain party again
+    chappe_mrf_lib:later(fun() -> chappe_mrf_endpoint:mark_call(Ep, false) end);
 left(_Mb, _Why) ->
     ok.
 
