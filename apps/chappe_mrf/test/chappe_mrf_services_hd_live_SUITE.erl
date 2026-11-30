@@ -47,7 +47,7 @@
 -export([echo_g722/1, echo_opus/1, echo_pcmu/1]).
 -export([b2b_moh_g722/1, b2b_moh_opus/1, b2b_moh_pcmu/1]).
 -export([b2b_moh_inactive/1, b2b_moh_off/1]).
--export([moh_g722/1, moh_opus/1, moh_pcmu/1]).
+-export([moh_g722/1, moh_opus/1, moh_pcmu/1, moh_failed_bridge/1]).
 -export([voicemail_g722/1, voicemail_opus/1, voicemail_pcmu/1]).
 
 -define(HD, chappe_mrf_hd_live_SUITE).
@@ -113,6 +113,7 @@ all() ->
         moh_g722,
         moh_opus,
         moh_pcmu,
+        moh_failed_bridge,
         voicemail_g722,
         voicemail_opus,
         voicemail_pcmu
@@ -653,6 +654,58 @@ moh(Config, Codec) ->
             held(Rec, Rate, {?MUSIC_MARK, 5000, []}, [], ?AFTER_MARK)
     ),
     clean().
+
+%% A G.722 caller held on the IVR is bridged to a party that rings 3 s,
+%% then answers 486: the caller hears the music from the hold through
+%% the ring and the refusal (one stretch, no dropout over ?GAP_MS: the
+%% move's offer and the old party's SDP given back to rtpengine do not
+%% stop it), and it is still held, so unhold/1 brings FreeSWITCH's prompt
+%% back.
+moh_failed_bridge(Config) ->
+    Busy = list_to_binary(?HD:target(Config, <<"busy">>)),
+    R = ?CALL:run(
+        Config,
+        [{a, phone(Config, a, "G722", #{dur => 20}), <<"ivr">>}],
+        busy_or(ivr()),
+        fun(B2b) ->
+            Ep = ?REC:ivr_endpoint(),
+            timer:sleep(1000),
+            Held = chappe_mrf:hold(Ep, #{music => ?MUSIC}),
+            timer:sleep(1000),
+            Bridged = chappe_mrf:bridge(B2b, Busy),
+            timer:sleep(2000),
+            Unheld = chappe_mrf:unhold(Ep),
+            #{
+                held => Held,
+                bridged => Bridged,
+                unheld => Unheld,
+                played => chappe_mrf:play(Ep, ?AFTER_HOLD)
+            }
+        end
+    ),
+    #{during := During, a := #{rec := Rec}} = R,
+    ct:log("~p", [During]),
+    ?CALL:check(
+        [{K, want(ok, maps:get(K, During))} || K <- [held, unheld, played]] ++
+            [{bridge_refused, refused(maps:get(bridged, During))}] ++
+            held(Rec, ?RATE, {?MUSIC_MARK, 5500, []}, [], ?AFTER_MARK)
+    ),
+    clean().
+
+%% Handler, but an INVITE to busy rings 3 s, then is refused 486
+busy_or(Handler) ->
+    fun(Req, Res) ->
+        case chappe_sip_uri:parse(chappe_sip_req:uri(Req)) of
+            {ok, #{user := <<"busy">>}} ->
+                timer:sleep(3000),
+                chappe_sip_res:send(Res, 486, #{reason => <<"Busy Here">>});
+            _ ->
+                Handler(Req, Res)
+        end
+    end.
+
+refused({error, _}) -> ok;
+refused(Other) -> {error, {not_refused, Other}}.
 
 %% Trace the ESL commands this node sends (chappe_esl_conn:request/4:
 %% api, bgapi, sendmsg), whichever process sends them.
