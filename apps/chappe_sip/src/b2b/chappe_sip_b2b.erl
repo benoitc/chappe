@@ -54,7 +54,8 @@
 -include("chappe_sip_uac.hrl").
 
 -export([create_b2bua/4, relay/1, relay/2, relay_async/2, set_media/2, info/1]).
--export([hangup/2, replace_b/3, replace_leg/4, music/3, set_conference/3]).
+-export([hangup/2, replace_b/3, replace_leg/4, music/3]).
+-export([set_conference/2, set_conference/3]).
 -export([call/2, call/3, contact/0, contact/1]).
 %% helpers of the chappe_sip_b2b_* modules
 -export([timer_c/1, remote_tag/1, remote_sdp/1, local_sdp/1]).
@@ -395,9 +396,7 @@ media_init(Req, #{uri := Uri} = First, Ref, Opts) ->
         a_tag => chappe_sip_req:from_tag(Req),
         a_webrtc => Sdp =/= <<>> andalso chappe_sip_sdp:webrtc(Sdp),
         %% a conference focus calling (RFC 4579 4.2) gets no music
-        a_focus => chappe_sip_focus:is_focus(
-            chappe_sip_req:get(<<"contact">>, Req)
-        ),
+        a_focus => chappe_sip_msg:focus(chappe_sip_req:msg(Req)),
         b_webrtc => webrtc(First, Opts),
         ref => Ref,
         call_ref => maps:get(call_ref, Opts),
@@ -790,7 +789,7 @@ answer_a(W0, BDialog) ->
 focus_b(undefined, M) ->
     M;
 focus_b(Answer, M) ->
-    case chappe_sip_focus:is_focus(chappe_sip_msg:get(<<"contact">>, Answer)) of
+    case chappe_sip_msg:focus(Answer) of
         true -> chappe_sip_b2b_music:mark(b, true, M);
         false -> M
     end.
@@ -1304,6 +1303,23 @@ set_conference(B2b, Leg, Is) when
 set_conference(_B2b, _Leg, _Is) ->
     {error, badarg}.
 
+%% set_conference/3 for the leg that carries Dialog, in the call that
+%% carries it now (the dialog's owner): a dialog an attended transfer
+%% moved into another call is marked there, on whichever leg it is.
+%% {error, not_found} when that process carries it on no leg, {error,
+%% noproc} once the dialog or its call is gone, {error, timeout} past
+%% 5 s (a leg lent to a transfer under way).
+-spec set_conference(chappe_sip_dialog:dialog(), boolean()) ->
+    ok | {error, term()}.
+set_conference(D, Is) when is_boolean(Is) ->
+    try chappe_sip_dialog:owner(D) of
+        Owner -> ask(Owner, {leg, D}, {conference, Is}, 5000)
+    catch
+        exit:_ -> {error, noproc}
+    end;
+set_conference(_D, _Is) ->
+    {error, badarg}.
+
 %% A request to the relay loop of a call.
 -spec call(b2b(), term()) -> term().
 call(B2b, Req) ->
@@ -1314,8 +1330,12 @@ call({Pid, _Ref}, _Req, _Timeout) when Pid =:= self() ->
     %% the relay loop runs in this process: it cannot answer itself
     {error, relay_process};
 call({Pid, Ref}, Req, Timeout) ->
+    ask(Pid, Ref, Req, Timeout).
+
+%% Req to the relay Pid, addressed To its call's ref or {leg, Dialog}
+ask(Pid, To, Req, Timeout) ->
     MRef = erlang:monitor(process, Pid),
-    Pid ! {chappe_sip_b2b, Ref, {call, {self(), MRef}, Req}},
+    Pid ! {chappe_sip_b2b, To, {call, {self(), MRef}, Req}},
     receive
         {MRef, Reply} ->
             erlang:demonitor(MRef, [flush]),

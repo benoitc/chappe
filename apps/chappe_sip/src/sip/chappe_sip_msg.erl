@@ -15,7 +15,7 @@
 -export([type/1, method/1, uri/1, set_uri/2, status/1, reason/1, body/1]).
 -export([get/2, get_all/2, has/2, set/3, add/3, remove/2, set_body/2]).
 -export([all_headers/1, drop_first/2, prepend/3, decr_max_forwards/1]).
--export([parsed/2, option_tags/2, is_token/1]).
+-export([parsed/2, option_tags/2, is_token/1, focus/1]).
 -export([
     call_id/1,
     cseq/1,
@@ -303,6 +303,12 @@ reason(#sip_msg{reason = R}) -> R.
 
 -spec body(msg()) -> binary().
 body(#sip_msg{body = B}) -> B.
+
+%% Whether the message's Contact says its sender is a conference focus:
+%% isfocus among its parameters (RFC 4579 4.2).
+-spec focus(msg()) -> boolean().
+focus(Msg) ->
+    chappe_sip_hdr:has_param(get(<<"contact">>, Msg), <<"isfocus">>).
 
 %% First matching header value, unfolded and trimmed. Accepts any case
 %% and compact names.

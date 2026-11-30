@@ -673,14 +673,15 @@ unanswered(M) ->
 %% the state the switch reached): the hold flags are Old's, and the
 %% notify process hears each one the switch's offer changed go back; the
 %% music is what plays now (M's, when the switch kept Old's session), and
-%% then follows the flags.
+%% then follows the flags; the conference marks are M's, as the switch
+%% changed no party.
 -spec revert(state(), state()) -> state().
 revert(Old, M) ->
     ok = chappe_sip_b2b_hold:back(Old, M),
     Now =
         case session(Old) =:= session(M) of
-            true -> maps:with([music, refused], M);
-            false -> #{}
+            true -> maps:with([music, refused, conference], M);
+            false -> maps:with([conference], M)
         end,
     chappe_sip_b2b_music:settle(
         maps:merge(Old#{undo := undefined, inactive := undefined}, Now)

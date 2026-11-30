@@ -21,10 +21,20 @@
 %% stays in the call that takes it.
 -spec lend(map()) ->
     {ok, chappe_sip_b2b:b2b(), chappe_sip_dialog:dialog(), boolean()} | error.
+%% A lender of an earlier release answers badarg to {detach, D2,
+%% conference}: it is asked again as it knows, and its leg is no
+%% conference.
 lend(#{dialog2 := D2, b2b2 := B}) ->
-    case chappe_sip_b2b:call(B, {detach, D2}) of
-        {ok, Target, Conference} -> {ok, B, Target, Conference};
-        _ -> error
+    case chappe_sip_b2b:call(B, {detach, D2, conference}) of
+        {ok, Target, Conference} ->
+            {ok, B, Target, Conference};
+        {error, badarg} ->
+            case chappe_sip_b2b:call(B, {detach, D2}) of
+                {ok, Target} -> {ok, B, Target, false};
+                _ -> error
+            end;
+        _ ->
+            error
     end.
 
 %% Tell the lender whether its leg was taken (done) or comes back (back).
@@ -38,26 +48,37 @@ settle({Pid, Ref}, How) ->
 %% and waits for the outcome (lent/5): taken, D gets a BYE, the call's
 %% rtpengine session goes and the relay ends; given back, the call goes
 %% on as it was. {loop, S} when D is not one of its legs or an offer is
-%% pending; the caller then gets an error.
--spec detach({pid(), term()}, chappe_sip_dialog:dialog(), map()) ->
+%% pending; the caller then gets an error. Asked {D, conference}, the
+%% caller gets {ok, Keep, Conference}, whether Keep's party is a
+%% conference; asked D alone, as earlier releases ask, {ok, Keep}.
+-spec detach(
+    {pid(), term()},
+    chappe_sip_dialog:dialog() | {chappe_sip_dialog:dialog(), conference},
+    map()
+) ->
     {done, transferred} | {loop, map()}.
-detach(From, D, #{a := A, b := B, pending := undefined} = S) ->
+detach(From, {D, conference}, S) ->
+    detach(From, D, conference, S);
+detach(From, D, S) ->
+    detach(From, D, plain, S).
+
+detach(From, D, How, #{a := A, b := B, pending := undefined} = S) ->
     P = chappe_sip_dialog:pid(D),
     case {chappe_sip_dialog:pid(A), chappe_sip_dialog:pid(B)} of
-        {P, _} -> lend_out(From, A, {b, B}, S);
-        {_, P} -> lend_out(From, B, {a, A}, S);
+        {P, _} -> lend_out(From, A, {b, B, How}, S);
+        {_, P} -> lend_out(From, B, {a, A, How}, S);
         _ -> not_mine(From, S)
     end;
-detach(From, _D, S) ->
+detach(From, _D, _How, S) ->
     not_mine(From, S).
 
-lend_out({Caller, Tag}, D, {Leg, Keep}, #{refs := {RefA, RefB}} = S) ->
+lend_out({Caller, Tag}, D, {Leg, Keep, How}, #{refs := {RefA, RefB}} = S) ->
     #{media := #{conference := #{Leg := Conference}}} = S,
     try chappe_sip_dialog:set_owner(Keep, Caller) of
         ok ->
             erlang:demonitor(RefA, [flush]),
             erlang:demonitor(RefB, [flush]),
-            Caller ! {Tag, {ok, Keep, Conference}},
+            Caller ! {Tag, lend_reply(How, Keep, Conference)},
             lent(Caller, erlang:monitor(process, Caller), D, Keep, S)
     catch
         exit:_ ->
@@ -93,6 +114,9 @@ lent(Caller, CMon, D, Keep, #{ref := Ref, media := M} = S) ->
         logger:warning("chappe_sip_b2b: lent leg not settled"),
         handed_over(D, M)
     end.
+
+lend_reply(conference, Keep, Conference) -> {ok, Keep, Conference};
+lend_reply(plain, Keep, _Conference) -> {ok, Keep}.
 
 handed_over(D, M) ->
     _ = chappe_sip_b2b_media:stop(M),

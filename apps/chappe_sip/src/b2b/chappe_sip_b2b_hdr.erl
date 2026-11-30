@@ -8,6 +8,8 @@
 %% Split out of chappe_sip_b2b, which owns the call flow.
 -module(chappe_sip_b2b_hdr).
 
+-include("chappe_sip.hrl").
+
 -export([
     reason_headers/1,
     proxy_request_headers/2,
@@ -17,6 +19,7 @@
     caller/1
 ]).
 -export([privacy_unsupported/2, privacy_failure/1]).
+-export([sdp_reply/1, sip_error/2]).
 
 %% RFC 3323 5.3: the informational headers a user agent adds that a
 %% privacy service removes under user (and header) privacy
@@ -288,3 +291,24 @@ copy_all(Msg, ExtraExclude) ->
      || {Norm, Name, Value} <- chappe_sip_msg:all_headers(Msg),
         not lists:member(Norm, Exclude)
     ].
+
+%% The chappe_sip_res:send/3 options of a 200 carrying Sdp (none: <<>>).
+-spec sdp_reply(binary()) -> map().
+sdp_reply(<<>>) ->
+    #{reason => <<"OK">>};
+sdp_reply(Sdp) ->
+    #{
+        reason => <<"OK">>,
+        headers => [{<<"Content-Type">>, <<"application/sdp">>}],
+        body => Sdp
+    }.
+
+%% The error a final response Msg of Status (300 or more) makes.
+-spec sip_error(300..699, chappe_sip_msg:msg()) -> #chappe_sip_error{}.
+sip_error(Status, Msg) ->
+    Reason =
+        case chappe_sip_msg:reason(Msg) of
+            undefined -> <<>>;
+            R -> R
+        end,
+    #chappe_sip_error{status = Status, reason = Reason, response = Msg}.

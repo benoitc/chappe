@@ -192,7 +192,14 @@ ok = chappe_sip_b2b:set_conference(B2b, b, true).
 ```
 
 `set_conference/3` returns `{error, busy}` while a party of the call
-changes, and `{error, badarg}` for a leg other than `a` or `b`.
+changes, and `{error, badarg}` for a leg other than `a` or `b`. When you
+hold a leg's dialog but not the call (a transfer may have moved it),
+`set_conference/2` marks the leg that carries the dialog, in the call
+that carries it now:
+
+```erlang
+ok = chappe_sip_b2b:set_conference(Dialog, true).
+```
 
 ## Hold and resume on a converted leg
 

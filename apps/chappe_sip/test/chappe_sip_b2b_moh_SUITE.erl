@@ -36,6 +36,7 @@
     created_as_conference/1,
     focus_answer_is_conference/1,
     set_conference_on_a_leg/1,
+    conference_mark_survives_failed_switch/1,
     refused_hold_rolls_back/1,
     refused_resume_keeps_music/1,
     rtpengine_refused_resume_keeps_music/1,
@@ -85,6 +86,7 @@ all() ->
         created_as_conference,
         focus_answer_is_conference,
         set_conference_on_a_leg,
+        conference_mark_survives_failed_switch,
         refused_hold_rolls_back,
         refused_resume_keeps_music,
         rtpengine_refused_resume_keeps_music,
@@ -566,6 +568,24 @@ set_conference_on_a_leg(_Config) ->
     ?assertEqual([{music, b, on}], events(C)),
     ?assertEqual({error, badarg}, chappe_sip_b2b:set_conference(B2b, c, true)),
     ?assertEqual({error, badarg}, chappe_sip_b2b:set_conference(B2b, b, 1)).
+
+%% B is marked a conference while a set_media/2 switch runs (A is slow
+%% to answer its offerless re-INVITE), and B then refuses the switch:
+%% the call goes back to its media, and B is still a conference.
+%% req: B2B-03
+conference_mark_survives_failed_switch(_Config) ->
+    C = call(#{hold_music => ?MUSIC}),
+    B2b = b2b(C),
+    next(a, {slow, 1500, ok}),
+    next(b, 488),
+    Test = self(),
+    _ = spawn(fun() ->
+        Test ! {switched, chappe_sip_b2b:set_media(B2b, direct)}
+    end),
+    timer:sleep(500),
+    ok = chappe_sip_b2b:set_conference(B2b, b, true),
+    ?assertMatch({error, _}, got(switched)),
+    ?assertEqual({error, conference}, chappe_sip_b2b:music(B2b, b, ?QUEUE)).
 
 %% A failed replace on a call without hold_music answers its caller
 %% before rtpengine gets the old party's SDP back, as it always did.
@@ -1155,8 +1175,8 @@ reinvite(Who, Sdp) ->
     after 10000 -> ct:fail({no_final, Who})
     end.
 
-%% How Who answers the next INVITE it gets: Status (no SDP), or 200 with
-%% {dir, Dir}
+%% How Who answers the next INVITE it gets: Status (no SDP), 200 with
+%% {dir, Dir}, or {slow, Ms, Spec}: as Spec, Ms later
 next(Who, Spec) ->
     maps:get(Who, get(parties)) ! {next, Spec},
     ok.
@@ -1212,6 +1232,9 @@ party(Sock, #{who := Who, marker := Marker, next := Next} = P, V) ->
             party(Sock, P, V)
     end.
 
+response(Re, {slow, Ms, Spec}, Marker, V, Sock) ->
+    timer:sleep(Ms),
+    response(Re, Spec, Marker, V, Sock);
 response(Re, Status, _Marker, _V, _Sock) when is_integer(Status) ->
     ?UA:resp(Re, Status, <<"Refused">>, <<>>, [], <<>>);
 response(Re, {dir, Dir}, Marker, V, Sock) ->

@@ -128,7 +128,7 @@ refer(D, Req, Res, Opts) ->
 %% dialog whose Contact (the member's remote target) carries isfocus
 is_focus(D) ->
     try chappe_sip_dialog:local_contact(D) of
-        C -> chappe_sip_focus:is_focus(C)
+        C -> chappe_sip_hdr:has_param(C, <<"isfocus">>)
     catch
         exit:_ -> false
     end.

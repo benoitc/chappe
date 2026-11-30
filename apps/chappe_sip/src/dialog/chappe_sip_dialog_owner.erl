@@ -103,6 +103,7 @@ is_query(local_sdp) -> true;
 is_query(local_contact) -> true;
 is_query(local_addr) -> true;
 is_query(call_ref) -> true;
+is_query(owner) -> true;
 is_query({set_handled, _}) -> true;
 is_query({set_owner, _}) -> true;
 is_query(_) -> false.
@@ -127,6 +128,8 @@ query(From, local_addr, #data{local_addr = LA} = D) ->
     {keep_state, D, [{reply, From, LA}]};
 query(From, call_ref, #data{call_ref = Ref} = D) ->
     {keep_state, D, [{reply, From, Ref}]};
+query(From, owner, #data{owner = Owner} = D) ->
+    {keep_state, D, [{reply, From, Owner}]};
 query(From, {set_handled, Events}, D) ->
     {keep_state, D#data{handled = Events}, [{reply, From, ok}]};
 query(From, {set_owner, Owner}, #data{owner_mon = Old} = D) ->

@@ -358,10 +358,8 @@ fork_event(_BRef, _Other, W) ->
 
 %% whether a 2xx (undefined: none came) says its party is a conference
 %% focus
-focus(undefined) ->
-    false;
-focus(Msg) ->
-    chappe_sip_focus:is_focus(chappe_sip_msg:get(<<"contact">>, Msg)).
+focus(undefined) -> false;
+focus(Msg) -> chappe_sip_msg:focus(Msg).
 
 %% the new B's answer; a dialog already gone leaves the call with the old B
 answered(D, Won, Focus) ->
