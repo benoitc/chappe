@@ -530,9 +530,11 @@ jobs:
       - uses: ./.github/actions/lab-image
         with:
           image: pjsua
-      - uses: ./.github/actions/lab-image
-        with:
-          image: browser
+      # built here, not cached: most of its 2.6 GB is the Playwright base,
+      # pulled either way, and the tarball would push the other lab images
+      # out of the repository's Actions cache
+      - name: Browser image
+        run: scripts/lab_image.sh browser
       - run: make interop-mrf
       - name: Test logs
         if: failure()
