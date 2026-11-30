@@ -21,6 +21,8 @@
 # rtpengine inside this compose network: rtpengine has a `host' interface (advertised as
 # DEMO_IP, for the softphones) and a `docker' one (its own address, for
 # FreeSWITCH), and the demo picks the pair per call.
+# --audio-player=play-media encodes the music on hold of a call to bob
+# (hold_music) into the caller's own codec, G.722 and Opus in wideband.
 name: chappe-demo
 
 x-freeswitch: &freeswitch
@@ -62,6 +64,7 @@ services:
       --listen-ng=0.0.0.0:22223
       --port-min=31000 --port-max=31100
       --delete-delay=0
+      --audio-player=play-media
       --foreground --log-stderr"
 
   kamailio:
