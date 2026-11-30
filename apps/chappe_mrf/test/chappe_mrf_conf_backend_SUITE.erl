@@ -66,6 +66,8 @@ unsupported(_Config) ->
     Unsupported = {error, {unsupported, ?B}},
     ?assertEqual(Unsupported, chappe_mrf_conf:deaf(Conf, A)),
     ?assertEqual(Unsupported, chappe_mrf_conf:relate(Conf, A, B, nohear)),
+    ?assertEqual(Unsupported, chappe_mrf_conf:whisper(Conf, A, B)),
+    ?assertEqual(Unsupported, chappe_mrf_conf:unwhisper(Conf, A)),
     ?assertEqual(Unsupported, chappe_mrf_conf:record(Conf, <<"/tmp/x.wav">>)),
     ?assertEqual(Unsupported, chappe_mrf_conf:stop_record(Conf)),
     Other = start(<<"fake-unsupported-to">>),

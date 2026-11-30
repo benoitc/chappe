@@ -54,6 +54,7 @@
 -export([fork_audio_resume/2, fork_audio_send_text/2, fork_audio_send_text/3]).
 -export([modify/2, destroy/1, uuid/1, node/1, info/1]).
 -export([conference/2, conferences/0, focus_subscribe/2, focus_refer/2]).
+-export([whisper/3, unwhisper/2, rooms/0]).
 -export([dial_codecs/1]).
 -export([inactive_sdp/0, loop_target/1]).
 
@@ -737,6 +738,27 @@ conferences() ->
         {N, P}
      || {{conf, N}, P} <- chappe_mrf_registry:select({conf, '_'})
     ]).
+
+%% The rooms running on this node by backend: #{native => [Name], fs =>
+%% [Name]}, each list sorted, and a backend module of yours under its
+%% name. A room that lost its name on a cluster is listed while its
+%% members finish. After a change of the conference_backend setting,
+%% the list of the backend left shrinks as its rooms end.
+-spec rooms() -> #{atom() => [binary()]}.
+rooms() ->
+    chappe_mrf_conf_backend:rooms().
+
+%% Supervisor is heard by Member only, and still hears the room. See
+%% chappe_mrf_conf:whisper/3.
+-spec whisper(chappe_mrf_conf:conf(), binary(), binary()) ->
+    ok | {error, term()}.
+whisper(Conf, Supervisor, Member) ->
+    chappe_mrf_conf:whisper(Conf, Supervisor, Member).
+
+%% Every member hears Supervisor again. See chappe_mrf_conf:unwhisper/2.
+-spec unwhisper(chappe_mrf_conf:conf(), binary()) -> ok | {error, term()}.
+unwhisper(Conf, Supervisor) ->
+    chappe_mrf_conf:unwhisper(Conf, Supervisor).
 
 %% A chappe_sip:refer/1 handler for REFERs to a conference's URI: the
 %% room named by the Request-URI's user decides and carries it out

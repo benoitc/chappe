@@ -93,6 +93,11 @@
     native_room_outlives_caller/1,
     native_join_unanswered/1,
     native_talking/1,
+    native_whisper/1,
+    whisper_target_leaves/1,
+    fs_whisper/1,
+    conference_backend_setting/1,
+    rooms_by_backend/1,
     fs_conference_pin/1,
     fs_conference_bad_pin/1,
     fs_conference_room/1,
@@ -239,6 +244,11 @@ all() ->
         native_room_outlives_caller,
         native_join_unanswered,
         native_talking,
+        native_whisper,
+        whisper_target_leaves,
+        fs_whisper,
+        conference_backend_setting,
+        rooms_by_backend,
         fs_conference_pin,
         fs_conference_bad_pin,
         fs_conference_room,
@@ -3611,6 +3621,178 @@ native_talking(Config) ->
     after 5000 -> ct:fail(no_talking)
     end.
 
+%% A supervisor whispers to one member: every other member stops hearing
+%% it (the supervisor's mixer leg in their nohear), while the target and
+%% the supervisor hear the room as before. A member who joins next does
+%% not hear it either; a whisper to another member moves it, and
+%% unwhisper/2 has everyone hear the supervisor again.
+%% req: MRF-37
+native_whisper(Config) ->
+    ivr(Config),
+    {ok, Conf} = chappe_mrf:conference(<<"whisper">>, #{}),
+    [M1, M2, Sup] = native_members(Config, Conf, 3),
+    ?assertEqual(
+        {error, not_member}, chappe_mrf:whisper(Conf, Sup, <<"nobody">>)
+    ),
+    ?assertEqual(
+        {error, not_member}, chappe_mrf:whisper(Conf, <<"nobody">>, M1)
+    ),
+    ?assertEqual({error, badarg}, chappe_mrf:whisper(Conf, Sup, Sup)),
+    ?assertEqual({error, not_member}, chappe_mrf:unwhisper(Conf, <<"x">>)),
+    ok = chappe_mrf:whisper(Conf, Sup, M1),
+    ?assertEqual(#{M1 => [], M2 => [Sup], Sup => []}, nohear(Conf)),
+    [M4] = native_members(Config, Conf, 1),
+    ?assertEqual(
+        #{M1 => [], M2 => [Sup], Sup => [], M4 => [Sup]}, nohear(Conf)
+    ),
+    ok = chappe_mrf:whisper(Conf, Sup, M2),
+    ?assertEqual(
+        #{M1 => [Sup], M2 => [], Sup => [], M4 => [Sup]}, nohear(Conf)
+    ),
+    ok = chappe_mrf:unwhisper(Conf, Sup),
+    ?assertEqual(#{M1 => [], M2 => [], Sup => [], M4 => []}, nohear(Conf)),
+    %% a member that whispers to no one: nothing to undo
+    ok = chappe_mrf:unwhisper(Conf, Sup),
+    ok = chappe_mrf_conf:stop(Conf).
+
+%% The target of a whisper leaves: the whisper ends and the receivers
+%% hear {whisper_ended, Sup, Target}. The supervisor stays unheard by
+%% every member, one who joins next too, until unwhisper/2 or another
+%% whisper. A supervisor who leaves ends its whisper the same way.
+%% req: MRF-37
+whisper_target_leaves(Config) ->
+    ivr(Config),
+    {ok, Conf} = chappe_mrf:conference(<<"whisper-left">>, #{}),
+    [M1, M2, Sup] = native_members(Config, Conf, 3),
+    ok = chappe_mrf:whisper(Conf, Sup, M1),
+    ok = chappe_mrf_conf:leave(Conf, M1),
+    conf_event(Conf, {left, M1, departed}),
+    conf_event(Conf, {whisper_ended, Sup, M1}),
+    ?assertEqual(#{M2 => [Sup], Sup => []}, nohear(Conf)),
+    [M3] = native_members(Config, Conf, 1),
+    ?assertEqual(#{M2 => [Sup], Sup => [], M3 => [Sup]}, nohear(Conf)),
+    ok = chappe_mrf:whisper(Conf, Sup, M3),
+    ?assertEqual(#{M2 => [Sup], Sup => [], M3 => []}, nohear(Conf)),
+    ok = chappe_mrf_conf:kick(Conf, Sup),
+    conf_event(Conf, {left, Sup, kicked}),
+    conf_event(Conf, {whisper_ended, Sup, M3}),
+    ?assertEqual(#{M2 => [], M3 => []}, nohear(Conf)),
+    ok = chappe_mrf_conf:stop(Conf).
+
+%% On fs a whisper is mod_conference's relate: nohear from every other
+%% member to the supervisor, the same for a member who joins next, and
+%% clear for each of them on unwhisper/2.
+%% req: MRF-37
+fs_whisper(Config) ->
+    {ok, Conf} = chappe_mrf:conference(<<"fswhisper">>, #{
+        backend => fs, node => fs1
+    }),
+    Join = fun() ->
+        {ok, Ep} = chappe_mrf:create_endpoint(#{
+            targets => [{fs1, fs_uri(Config)}]
+        }),
+        {ok, Id} = chappe_mrf_conf:join(Conf, Ep, #{}),
+        {Id, Ep}
+    end,
+    [{M1, E1}, {M2, E2}, {Sup, E3}] = [Join() || _ <- [1, 2, 3]],
+    Relate = fun(L, Sp, Rel) ->
+        iolist_to_binary([
+            "api conference fswhisper relate ", L, " ", Sp, " ", Rel
+        ])
+    end,
+    ok = chappe_mrf:whisper(Conf, Sup, M1),
+    ok = fs_cmds([Relate(M2, Sup, "nohear")]),
+    {M4, E4} = Join(),
+    ok = fs_cmds([Relate(M4, Sup, "nohear")]),
+    ok = chappe_mrf:unwhisper(Conf, Sup),
+    ok = fs_cmds([Relate(M2, Sup, "clear"), Relate(M4, Sup, "clear")]),
+    %% relate/4 too, now that fs has it
+    ok = chappe_mrf_conf:relate(Conf, M1, M2, nohear),
+    ok = fs_cmds([Relate(M1, M2, "nohear")]),
+    [ok = chappe_mrf:destroy(E) || E <- [E1, E2, E3, E4]].
+
+%% each command of Cmds comes to the fake node, in any order
+fs_cmds([]) ->
+    ok;
+fs_cmds(Cmds) ->
+    receive
+        {fake_fs, _, _, {cmd, Block}} ->
+            fs_cmds([C || C <- Cmds, binary:match(Block, C) =:= nomatch])
+    after 5000 -> ct:fail({no_fs_cmds, Cmds})
+    end.
+
+%% A room started without a backend option takes the chappe_mrf setting
+%% conference_backend (native by default): fs sends the next new rooms
+%% to FreeSWITCH, a rate among their options being the native room's (an
+%% fs room's is its profile's). A room given its backend keeps it, and a
+%% room running already is found as it is.
+%% req: MRF-38
+conference_backend_setting(_Config) ->
+    {ok, Old} = chappe_mrf:conference(<<"switch-old">>, #{}),
+    ok = application:set_env(chappe_mrf, conference_backend, fs),
+    try
+        {ok, Fs} = chappe_mrf:conference(<<"switch-fs">>, #{node => fs1}),
+        ?assertMatch(#{backend := fs}, chappe_mrf_conf:info(Fs)),
+        {ok, Fs16} = chappe_mrf:conference(<<"switch-fs16">>, #{
+            node => fs1, rate => 16000
+        }),
+        ?assertMatch(#{backend := fs}, chappe_mrf_conf:info(Fs16)),
+        {ok, Given} = chappe_mrf:conference(<<"switch-given">>, #{
+            backend => native, rate => 16000
+        }),
+        ?assertMatch(
+            #{backend := native, rate := 16000}, chappe_mrf_conf:info(Given)
+        ),
+        ?assertEqual({ok, Old}, chappe_mrf:conference(<<"switch-old">>, #{})),
+        ?assertMatch(#{backend := native}, chappe_mrf_conf:info(Old))
+    after
+        application:unset_env(chappe_mrf, conference_backend)
+    end,
+    {ok, Back} = chappe_mrf:conference(<<"switch-back">>, #{}),
+    ?assertMatch(#{backend := native}, chappe_mrf_conf:info(Back)).
+
+%% rooms/0 lists the rooms running on this node by backend, a room gone
+%% from its list once it stopped.
+%% req: MRF-38
+rooms_by_backend(_Config) ->
+    #{native := N0, fs := F0} = chappe_mrf:rooms(),
+    {ok, A} = chappe_mrf:conference(<<"rooms-a">>, #{}),
+    {ok, _} = chappe_mrf:conference(<<"rooms-b">>, #{rate => 16000}),
+    {ok, _} = chappe_mrf:conference(<<"rooms-f">>, #{
+        backend => fs, node => fs1
+    }),
+    #{native := N1, fs := F1} = chappe_mrf:rooms(),
+    ?assertEqual([<<"rooms-a">>, <<"rooms-b">>], N1 -- N0),
+    ?assertEqual([<<"rooms-f">>], F1 -- F0),
+    ok = chappe_mrf_conf:stop(A),
+    #{native := N2} = chappe_mrf:rooms(),
+    ?assertEqual([<<"rooms-b">>], N2 -- N0).
+
+%% N callers joined to the native room Conf: their member ids
+native_members(Config, Conf, N) ->
+    [
+        begin
+            {_Ua, _Ep, B2b, _Owner} = call_in(Config),
+            {ok, M} = chappe_mrf_conf:join(Conf, B2b, #{}),
+            M
+        end
+     || _ <- lists:seq(1, N)
+    ].
+
+%% #{Member => the members it does not hear}, from the room's mixer legs
+nohear(Conf) ->
+    Members = element(9, sys:get_state(Conf)),
+    Legs = maps:map(
+        fun(_Id, #{session := S}) -> chappe_sip_media:info(S) end, Members
+    ),
+    Of = #{Leg => Id || Id := #{leg := Leg} <- Legs},
+    [#{conf := Mix} | _] = maps:values(Legs),
+    #{
+        maps:get(Leg, Of) => lists:sort([maps:get(L, Of) || L <- No])
+     || #{id := Leg, nohear := No} <- chappe_mix:legs(Mix),
+        is_map_key(Leg, Of)
+    }.
+
 %% An fs room: the endpoint enters the PIN (play_collect), runs the
 %% conference application, and its member id comes from add-member; mute
 %% and kick are conference api commands.
@@ -3641,8 +3823,8 @@ fs_conference_pin(Config) ->
         {chappe_mrf_conf, Conf, {left, Id, kicked}} -> ok
     after 2000 -> ct:fail(no_left)
     end,
-    ?assertMatch(
-        {error, {unsupported, fs}}, chappe_mrf_conf:relate(Conf, Id, Id, hear)
+    ?assertEqual(
+        {error, not_member}, chappe_mrf_conf:relate(Conf, Id, Id, hear)
     ),
     chappe_mrf:destroy(Ep).
 

@@ -48,6 +48,12 @@
 %%   {recorded, Path, Result}   fs: a recording started with store =>
 %%                              default is in the store: {ok, Id}, or
 %%                              {error, Reason}
+%%   {whisper_ended, Supervisor, Target}
+%%                              the target or the supervisor of a
+%%                              whisper/3 left (after its {left, ...}); a
+%%                              supervisor still in stays unheard by every
+%%                              member until unwhisper/2 or another
+%%                              whisper/3
 %%
 %% With the chappe_mrf `cluster' setting chappe_cluster, a room's name has
 %% one owner in the region, and start/2 on any node returns the room of
@@ -72,6 +78,7 @@
 -export([start/2, start_link/1, stop/1, info/1, events/2]).
 -export([join/3, leave/2, kick/2, mute/2, unmute/2, deaf/2, undeaf/2]).
 -export([lock/1, unlock/1, members/1, relate/4, play/2, play/3]).
+-export([whisper/3, unwhisper/2]).
 -export([record/2, record/3, stop_record/1, transfer/3]).
 -export([loop_invite/4, subscribe/3, b2b_event/2]).
 %% for the backends, in the caller (chappe_mrf_conf_backend)
@@ -88,8 +95,13 @@
 %% ---- API ----
 
 %% Start the conference Name, or find it when it runs. Opts:
-%%   backend   => native | fs | module() (default native; a module is a
-%%                chappe_mrf_conf_backend)
+%%   backend   => native | fs | module() (a module is a
+%%                chappe_mrf_conf_backend). Without it, the chappe_mrf
+%%                setting conference_backend (native by default), read
+%%                as the room starts: a running room keeps its own. The
+%%                options of the other backend are left alone: a rate
+%%                asks nothing of a room the setting made fs (its rate is
+%%                its profile's)
 %%   owner     => pid(): the conference stops when it exits (default none:
 %%                it runs until stop/1)
 %%   notify    => pid(): gets its events (default the caller)
@@ -339,11 +351,31 @@ unlock(Conf) -> call(Conf, {lock, false}).
 -spec members(conf()) -> [map()] | {error, term()}.
 members(Conf) -> call(Conf, members).
 
-%% Whether Listener hears Speaker (native): nohear for a whisper or a
-%% listen-only supervisor, hear to undo it.
+%% Whether Listener hears Speaker: nohear for a listen-only supervisor,
+%% hear to undo it (native: chappe_mix:relate/4; fs: mod_conference's
+%% relate, clear for hear).
 -spec relate(conf(), member(), member(), hear | nohear) -> ok | {error, term()}.
 relate(Conf, Listener, Speaker, Rel) ->
-    call(Conf, {relate, Listener, Speaker, Rel}).
+    call(Conf, {relate, {set, Listener, Speaker, Rel}}).
+
+%% Supervisor is heard by Member only, and still hears the whole room:
+%% every other member, and each one who joins next, does not hear it
+%% (relate/4 nohear). A whisper to another member moves it. It ends when
+%% Member or Supervisor leaves ({whisper_ended, Supervisor, Member} to the
+%% receivers); the supervisor stays unheard until unwhisper/2. A member
+%% joining may hear the supervisor while it joins, until it is in. A
+%% whisper stays in its room: a member moved to another one
+%% (transfer/3, a cluster handoff) is a plain member there. {error,
+%% not_member} for either not in, {error, badarg} to oneself, {error,
+%% {unsupported, Backend}} on a backend without relate/4.
+-spec whisper(conf(), member(), member()) -> ok | {error, term()}.
+whisper(Conf, Supervisor, Member) ->
+    call(Conf, {relate, {whisper, Supervisor, Member}}).
+
+%% Every member hears Supervisor again (ok when it whispers to no one).
+-spec unwhisper(conf(), member()) -> ok | {error, term()}.
+unwhisper(Conf, Supervisor) ->
+    call(Conf, {relate, {unwhisper, Supervisor}}).
 
 %% Play a file to every member: on native, rtpengine plays it on each
 %% caller's leg (the file is read by rtpengine); on fs, mod_conference
@@ -570,8 +602,10 @@ run_backend(Name, Opts, Caller, Lease, Deferred, S) ->
         {stop, Why} -> {stop, normal, {error, Why}, S}
     end.
 
-init_backend(Name, Opts, Caller, Lease) ->
-    Backend = maps:get(backend, Opts, native),
+init_backend(Name, Opts0, Caller, Lease) ->
+    %% the backend it runs on, kept in its options for what reads them
+    %% (its dial codecs, a room that takes its members over)
+    #{backend := Backend} = Opts = chappe_mrf_conf_backend:listed(Name, Opts0),
     Mod = chappe_mrf_conf_backend:module(Backend),
     case Mod:init(Name, Opts) of
         {ok, B} ->
@@ -639,10 +673,9 @@ handle_call({drop, Id, Reason}, _From, S) ->
     end);
 handle_call({set, Id, Flag, Value}, _From, S) ->
     with_member(Id, S, fun(Mb) -> set_flag(Id, Mb, Flag, Value, S) end);
-handle_call({relate, L, Sp, Rel}, _From, S) ->
-    chappe_mrf_conf_backend:supported(relate, 4, S, fun(Mod) ->
-        relate(Mod, L, Sp, Rel, S)
-    end);
+handle_call({relate, Req}, _From, S) ->
+    %% relate/4, whisper/3, unwhisper/2: who hears whom
+    chappe_mrf_conf_whisper:call(Req, S);
 handle_call({play, Who, File}, _From, S) ->
     {reply, play_to(Who, File, S), S};
 handle_call(_Req, _From, S) ->
@@ -851,12 +884,6 @@ set_flag(Id, Mb, Flag, Value, #state{mod = Mod} = S) ->
             {reply, chappe_mrf_conf_backend:unsupported(S), S};
         {error, _} = Err ->
             {reply, Err, S}
-    end.
-
-relate(Mod, L, Sp, Rel, #state{members = M} = S) ->
-    case M of
-        #{L := LMb, Sp := SMb} -> {reply, Mod:relate(LMb, SMb, Rel, S), S};
-        _ -> {reply, {error, not_member}, S}
     end.
 
 play_to(all, File, #state{mod = Mod} = S) ->

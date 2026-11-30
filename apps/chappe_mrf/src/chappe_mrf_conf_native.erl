@@ -91,13 +91,17 @@ check_join_timeout(_Opts) ->
 %% The room that start/2 found or started, for Opts: asked a rate, it
 %% must run at that rate, as a chappe_sip_media join asking another rate
 %% than its room's is refused. A room of a backend with no rate (fs)
-%% takes none. A start that failed is returned as it is.
+%% takes none, unless Opts names no backend: the room's backend is then
+%% the conference_backend setting's choice (or the running room's), and
+%% an fs room's rate is its profile's. A start that failed is returned as
+%% it is.
 -spec same_rate({ok, pid()} | {error, term()}, map()) ->
     {ok, pid()} | {error, term()}.
-same_rate({ok, Conf}, #{rate := Want}) ->
+same_rate({ok, Conf}, #{rate := Want} = Opts) ->
     case chappe_mrf_conf:info(Conf) of
         #{rate := Want} -> {ok, Conf};
         #{rate := Rate} -> {error, {rate_mismatch, Rate}};
+        #{} when not is_map_key(backend, Opts) -> {ok, Conf};
         #{} -> {error, {unsupported, rate}};
         {error, _} = Err -> Err
     end;
