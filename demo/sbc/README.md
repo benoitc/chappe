@@ -9,8 +9,8 @@ before you build your own.
 
 It also fronts a pool of two FreeSWITCH nodes: `1000` echoes, `1001` plays
 a tone and `1002` joins a conference. `2000` is an IVR built on chappe_mrf:
-a menu that calls bob, echoes, or puts you in a conference on chappe_mix or
-on FreeSWITCH, and records a message. `1003` and `1004` are two HD (16 kHz)
+a menu that calls bob, echoes, puts you on hold with music, or puts you in
+a conference on chappe_mix or on FreeSWITCH, and takes a message. `1003` and `1004` are two HD (16 kHz)
 conference rooms, one on chappe_mix and one on FreeSWITCH, that take
 REFERs to add and remove members. `1005` is an HD room on chappe_mix that
 asks for a PIN first.
@@ -143,12 +143,13 @@ and waits for a digit:
 
 | digit | what happens |
 |-------|--------------|
-| 1 | bob's phone rings; once he answers, the IVR's channel goes and you talk to bob |
+| 1 | bob's phone rings; once he answers, the IVR's channel goes and you talk to bob; while bob holds, you hear music from rtpengine |
 | 2 | you move to a new FreeSWITCH endpoint that echoes you |
 | 3 | you join `demo-native`, a conference on chappe_mix behind rtpengine |
 | 4 | you enter the PIN `1234` and join `demo-fs`, a mod_conference room |
+| 7 | you are on hold for 10 s with FreeSWITCH's music, then the menu again |
 | 8 | you speak for 10 s while the demo prints your level, from a fork into chappe_audio |
-| 9 | you record a message after the prompt; it plays back, then the menu again. The whole exchange is also recorded in stereo: you on the left, the prompt and the playback on the right |
+| 9 | you leave a message after the beep and press `#` (or stay silent for 5 s); it is recorded at 16 kHz, plays back, then the menu again. The whole exchange is also recorded in stereo: you on the left, the prompt and the playback on the right |
 
 The prompts are spoken by macOS `say` when it is there (a tone each
 otherwise), written at 16 kHz to `_build/demo-media`, which is `/media`
@@ -232,6 +233,62 @@ passes, the probe came back in wideband.
   the move never re-INVITEs the caller, so it cannot upgrade it.
 - [Bridge a caller](../../apps/chappe_mrf/docs/guides/bridge.md#keep-the-callers-codec-hd-included)
   has what the caller keeps and when rtpengine converts.
+
+## Hold, echo and voicemail in HD
+
+The IVR's services keep HD: a key stops a prompt, the echo, music on hold
+from FreeSWITCH and from rtpengine, and a voicemail. Use these steps to
+hear each one in wideband from a G.722 or Opus phone, and at 8 kHz from a
+PCMU one.
+
+1. Call `2000` and press a key while the menu plays. The menu stops at
+   once (FreeSWITCH's `play_and_get_digits` reads the key).
+2. Press 2 for the echo: your voice comes back in wideband.
+3. Call again and press 7. You are on hold for 10 s with FreeSWITCH's
+   music in wideband (`chappe_mrf:hold/2`, the node's
+   `local_stream://moh`), then the menu plays again:
+
+   ```
+   demo: call 5c1f...@...: on hold for 10 s
+   demo: call 5c1f...@...: off hold: ok
+   ```
+
+4. Press 1 to reach bob, then press hold on bob's phone. You hear the
+   demo's music from rtpengine, in your codec, until bob resumes; then you
+   hear bob again. The IVR starts it when bob holds
+   (`chappe_sip_b2b:music/3`): its calls carry no `hold_music`, which
+   would play into a room when a caller there holds. A call you place to
+   bob directly carries `hold_music`, so it holds with music when
+   anchored.
+5. Call again and press 9. After the prompt and the beep, speak, then
+   press `#`. The message plays back at once, in HD, and is stored at
+   16 kHz:
+
+   ```
+   demo: call 5c1f...@...: recorded /media/msg-0b6e....wav: ok
+   demo: call 5c1f...@...: message 20261130-... in the store: [...]
+   ```
+
+6. From a PCMU phone the same steps work at 8 kHz: you hear the 8 kHz
+   music and your echo at 8 kHz, and your message is stored at 16 kHz
+   with the narrow band your phone sent.
+
+- The music is the demo's own: an 8 s arpeggio written at start as one
+  file per rate in `_build/demo-media/moh-src/8000`, `16000` and `48000`.
+  FreeSWITCH plays the one at your channel's rate (8000 for G.711, 16000
+  for G.722, 48000 for Opus), rtpengine the 16 kHz one
+  (`--audio-player=play-media` encodes it to your codec).
+- FreeSWITCH's `moh` folders, `_build/demo-media/moh/<rate>`, hold a
+  playlist (`demo-moh.loc`) that repeats the file for 10 hours:
+  mod_local_stream waits 1 s each time it starts its folder over. The
+  stream runs from the module's load, so the pause still comes, once
+  every 10 hours; with the 8 s file alone in the folder it would come
+  every 9 s.
+- The `mrf` extension sets `send_silence_when_idle` before handing the
+  channel to the demo: `hold/2` needs it
+  ([Music on hold](../../apps/chappe_mrf/docs/guides/music-on-hold.md)).
+- `apps/chappe_mrf/test/chappe_mrf_services_hd_live_SUITE.erl` proves the
+  same steps with pjsua phones (`make interop-mrf`).
 
 ## Talk in an HD room
 
@@ -407,8 +464,8 @@ caller's recording from a few seconds after its PIN.
 
 - The PIN prompt is a 16 kHz file, so an HD phone hears it in HD;
   FreeSWITCH converts it for a PCMU phone.
-- The prompt plays on FreeSWITCH, not in the room: the demo's rtpengine
-  needs no `--audio-player` option for it.
+- The prompt plays on FreeSWITCH, not in the room: rtpengine's
+  `--audio-player` plays no part in it.
 - A caller that cannot get in after the right PIN (the room was locked,
   or the move failed) hears a busy tone and the call ends.
 - [Ask callers for a PIN](../../apps/chappe_mrf/docs/guides/conference.md#ask-callers-for-a-pin)

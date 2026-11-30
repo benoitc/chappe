@@ -38,9 +38,12 @@
 -export([room_hold_keeps_codec/1, room_hold_plays_no_music/1]).
 -export([webrtc_style_opus/1]).
 %% the calls, the phones and the lab, which chappe_mrf_record_hd_live_SUITE
-%% shares
+%% and chappe_mrf_services_hd_live_SUITE share
 -export([run/4, start/2, two/2, b2b/1, anchor/0, host/0, uri/1]).
--export([ivr/1, in_ivr/4, in_ivr/5, joined/0, left/1, check/1, media_ip/0]).
+-export([ivr/1, ivr/2, in_ivr/4, in_ivr/5, joined/0, left/1, check/1]).
+-export([media_ip/0]).
+-export([early/2, tail/2, both_ways/2, same_codec/3, stamp/2, since/2]).
+-export([nothing/1]).
 
 -define(HD, chappe_mrf_hd_live_SUITE).
 -define(PIN, chappe_mrf_pin_live_SUITE).
@@ -620,8 +623,12 @@ ivr() ->
 
 %% the same, Then(B2b, Ep) run in the handler once the caller is on fs1
 ivr(Then) ->
+    ivr(Then, #{}).
+
+%% the same, Extra more options of connect_caller/3 (events, say)
+ivr(Then, Extra) ->
     Test = self(),
-    fun(Req, Res) -> in_ivr(Test, Req, Res, Then) end.
+    fun(Req, Res) -> in_ivr(Test, Req, Res, Then, Extra) end.
 
 %% connect_caller/3, the caller on fs1, Test the call's notify process;
 %% then Then(B2b, Ep). The handler owns the endpoint until the case ends, as
@@ -630,17 +637,12 @@ ivr(Then) ->
 in_ivr(Test, Req, Res, Then) ->
     in_ivr(Test, Req, Res, Then, #{}).
 
-%% in_ivr/4 with more connect_caller/3 options (hold_music, say)
+%% in_ivr/4 with more connect_caller/3 options (events, say, hold_music)
 in_ivr(Test, Req, Res, Then, Extra) ->
     case
-        chappe_mrf:connect_caller(
-            Req,
-            Res,
-            maps:merge(
-                #{node => fs1, anchor_params => ?HD:to_fs(), notify => Test},
-                Extra
-            )
-        )
+        chappe_mrf:connect_caller(Req, Res, Extra#{
+            node => fs1, anchor_params => ?HD:to_fs(), notify => Test
+        })
     of
         {ok, Ep, B2b} ->
             Then(B2b, Ep),
@@ -667,10 +669,15 @@ endpoint() ->
     after 40000 -> ct:fail(no_endpoint)
     end.
 
+%% the endpoint's events go on to Test as they came (its digits, say)
 own(Test, Ep) ->
     receive
-        {chappe_mrf, Ep, {hangup, _}} ->
+        {chappe_mrf, Ep, {hangup, _}} = Ev ->
             Test ! {ep_hangup, erlang:monotonic_time(millisecond)},
+            Test ! Ev,
+            own(Test, Ep);
+        {chappe_mrf, Ep, _} = Ev ->
+            Test ! Ev,
             own(Test, Ep);
         stop ->
             ok

@@ -6,7 +6,8 @@
 %% and a Goertzel detector that says how loud each tone is in it. The
 %% band check (band_probe/1, band_check/2,3, band_shape/2 through a
 %% codec) tells a 16 kHz path from one that went through 8 kHz on the
-%% way; band_energy/3 does the same for speech.
+%% way; band_energy/3 does the same for speech. wav_gaps/3 finds the
+%% dropouts of a recording.
 -module(chappe_mix_test_tone).
 
 -export([
@@ -27,11 +28,15 @@
 -export([law_pt/1, encode/2, decode/2]).
 -export([band_probe/1, band_calibrate/1, band_check/2, band_check/3]).
 -export([band_shape/2, band_shape/3, band_energy/3]).
--export([power/3, median/1]).
+-export([power/3, median/1, wav_gaps/3]).
 
 %% the default sample rate of every helper; the rate option or argument
 %% changes it
 -define(RATE, 8000).
+
+%% the gap check: 5 ms frames, silent below -50 dBFS RMS
+-define(GAP_FRAME_MS, 5).
+-define(GAP_FLOOR_DB, -50.0).
 
 %% the band check: Goertzel at 16 kHz over 200 ms windows
 -define(BAND_RATE, 16000).
@@ -424,6 +429,41 @@ band_levels(Samples, Freqs) ->
      || W <- windows(Samples, ?BAND_WINDOW)
     ],
     [{F, median([L || Ls <- Windows, {G, L} <- Ls, G =:= F])} || F <- Freqs].
+
+%% ---- gap check ----
+
+%% The dropouts of Samples (16-bit PCM at Rate, 8000 or 16000 say), a
+%% span that should carry audio from its first sample to its last: each
+%% run of silence longer than MaxMs, as [{AtMs, Ms}] from the span's
+%% start, [] for none. A 5 ms frame is silent when its RMS level is below
+%% -50 dBFS: the zeros a recorder writes for missing samples, and a
+%% codec's idle noise, are; a quiet tone is not (a 1000 Hz tone of 300
+%% amplitude is at -43.8 dBFS). A run is counted in whole frames, so a
+%% hole is found 0 to 10 ms shorter than it is; a trailing part frame is
+%% left out.
+wav_gaps(Samples, Rate, MaxMs) ->
+    N = Rate * ?GAP_FRAME_MS div 1000,
+    %% the sum of squares a frame of N samples stays below when silent
+    Floor = N * math:pow(32768 * math:pow(10, ?GAP_FLOOR_DB / 20), 2),
+    Silent = [
+        lists:sum([X * X || X <- F]) < Floor
+     || F <- windows(Samples, N)
+    ],
+    [
+        {At * ?GAP_FRAME_MS, Len * ?GAP_FRAME_MS}
+     || {At, Len} <- silent_runs(Silent, 0, []),
+        Len * ?GAP_FRAME_MS > MaxMs
+    ].
+
+%% [{FirstFrame, Frames}] of each run of true in Silent, in order
+silent_runs([], _I, Acc) ->
+    lists:reverse(Acc);
+silent_runs([true | T], I, [{At, Len} | Acc]) when At + Len =:= I ->
+    silent_runs(T, I + 1, [{At, Len + 1} | Acc]);
+silent_runs([true | T], I, Acc) ->
+    silent_runs(T, I + 1, [{I, 1} | Acc]);
+silent_runs([false | T], I, Acc) ->
+    silent_runs(T, I + 1, Acc).
 
 %% The median of a list of numbers (the upper one of an even count).
 median(L) ->
