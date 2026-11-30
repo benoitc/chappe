@@ -159,7 +159,9 @@ start_ws(Ws, undefined) -> ws_listen(Ws);
 start_ws(Ws, Wss) -> ws_listen(Ws#{tls => Wss}).
 
 %% Start (or replace) the SIP-over-WebSocket listener. Opts: #{port := P}
-%% for plain WS, plus tls => #{port := P, cert_dir := Dir} for WSS.
+%% for plain WS, plus tls => #{port := P, cert_dir := Dir} for WSS. Give
+%% ip => Address (in Opts for WS, in tls for WSS) to bind that address
+%% only, loopback say; without it the listener takes every interface.
 -spec ws_listen(map()) -> ok | {error, term()}.
 ws_listen(Opts) ->
     case chappe_sip_ws_sup:start_listener(Opts) of

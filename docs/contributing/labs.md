@@ -84,7 +84,7 @@ plain `rebar3 ct` stays green with no docker.
 | `make interop-ref` | `chappe_mix_ref_SUITE` against FreeSWITCH mod_conference | the mixer against its reference, same tones, same judge | `FREESWITCH_HOST` | `KEEP=1` |
 | `make interop-esl` | `chappe_esl_live_SUITE` against two FreeSWITCH nodes, then `chappe_audio_live_SUITE` | auth, api, bgapi, events, outbound sockets, the node registry, a node stopped and restarted; FreeSWITCH audio forks (mod_audio_fork, mod_audio_stream) into a chappe_audio listener and its store | `FS_HOST`; `FS_REQUIRED=1` turns a failed connect into a failure; the audio suite also needs chappe_esl on the code path (`AUDIO_PORT`, default 18085) | none: see [the lab README](../../apps/chappe_esl/interop/README.md) |
 | `make demo-esl` | two FreeSWITCH nodes and a shell with chappe_esl monitoring them | the node registry by hand: nodes up and down, load, drain, selection | none | the shell keeps it up; `q().` stops the nodes, see [the example README](../../apps/chappe_esl/examples/README.md) |
-| `make interop-mrf` | `chappe_mrf_live_SUITE`, then `chappe_mrf_hd_live_SUITE`, `chappe_mrf_pin_live_SUITE`, `chappe_mrf_call_hd_live_SUITE`, `chappe_mrf_record_hd_live_SUITE` and `chappe_mrf_services_hd_live_SUITE` with pjsua phones, against rtpengine and two FreeSWITCH nodes | IVR, bridging, recording, native and FreeSWITCH conferences, owner death, node failover; HD rooms and prompts; PIN entry and the move into a native room; HD on two-party calls, holds, bridges, moves and transfers; HD SIPREC recordings of calls and rooms, across a move, taps, FreeSWITCH stereo recordings and forks; barge-in, echo, music on hold from rtpengine on B2B calls and on endpoints, and voicemail in HD | `MRF=1` | `MRF_KEEP=1` |
+| `make interop-mrf` | `chappe_mrf_live_SUITE`, then `chappe_mrf_hd_live_SUITE`, `chappe_mrf_pin_live_SUITE`, `chappe_mrf_call_hd_live_SUITE`, `chappe_mrf_record_hd_live_SUITE` and `chappe_mrf_services_hd_live_SUITE` with pjsua phones, and `chappe_mrf_browser_live_SUITE` with headless Chromium, against rtpengine and two FreeSWITCH nodes | IVR, bridging, recording, native and FreeSWITCH conferences, owner death, node failover; HD rooms and prompts; PIN entry and the move into a native room; HD on two-party calls, holds, bridges, moves and transfers; HD SIPREC recordings of calls and rooms, across a move, taps, FreeSWITCH stereo recordings and forks; barge-in, echo, music on hold from rtpengine on B2B calls and on endpoints, and voicemail in HD; a real browser (JsSIP, Opus, DTLS-SRTP) on an anchored call and in a 16 kHz room | `MRF=1` | `MRF_KEEP=1` |
 | `make interop-conformance` | `chappe_sip_conformance_SUITE`: SIPp, pjsua, dnsmasq, heplify-server | one RFC flow per case, exact headers, RFC 3263, HEP | `CONFORMANCE=1` | none: drive `lab.sh` by hand, see [the lab README](../../apps/chappe_sip/interop/conformance/README.md) |
 | `make interop-sbc` | `chappe_sip_sbc_interop_SUITE`: SIPp, FreeSWITCH, rtpengine, Kamailio | the B2BUA as an SBC: direct and anchored calls, hold, glare, `set_media`, `replace_b`, failover | `INTEROP=1` | `SBC_KEEP=1` |
 | `make interop-cluster` | three to five chappe_cluster nodes under a seeded schedule of partitions, kills, pauses, delays and clock skews, then `chappe_cluster_lab_checker` over every node's log | no key ever had two valid leases at once; every node claims again after the last heal | none; `SEED` replays a run, `DURATION` (5m), `NODES` (3 to 5), `MODE=proofs` runs each fault against `chappe_cluster_lab_fake` and expects a violation (about 20 minutes, by hand) | `KEEP=1`; logs in `_build/clb/logs/<seed>/`, see [the lab README](../../apps/chappe_cluster/interop/README.md) |
@@ -141,7 +141,7 @@ Each lab takes a compose project name and its ports from the environment:
 |---|---|---|
 | rtpengine, mix | `RTPE_PROJECT` (interop), `RTPE_NAME` (rtpe-e2e) | `RTPE_NG_PORT`, `RTPE_TCP_PORT`, `RTPE_HTTP_PORT`, `RTPE_HTTPS_PORT`, `RTPE_RTP_MIN`, `RTPE_RTP_MAX` |
 | esl | `ESL_PROJECT` (chappe-esl) | `FS1_ESL_PORT`, `FS2_ESL_PORT`, `ESL_SOCKET_PORT` |
-| mrf | `MRF_PROJECT` (chappe-mrf) | `MRF_NG_PORT`, `MRF_RTP_MIN`, `MRF_RTP_MAX`, `MRF_FS1_SIP`, `MRF_FS2_SIP`, `MRF_FS1_ESL`, `MRF_FS2_ESL`, `MRF_SOCKET_PORT`, `MRF_SIP_PORT`, `MRF_AUDIO_PORT` (the chappe_audio listener the forks reach, 17085); the pjsua phones `MRF_PJSUA_SIP`, `MRF_PJSUA_RTP` and their container names `MRF_PJSUA_NAME` |
+| mrf | `MRF_PROJECT` (chappe-mrf) | `MRF_NG_PORT`, `MRF_RTP_MIN`, `MRF_RTP_MAX`, `MRF_FS1_SIP`, `MRF_FS2_SIP`, `MRF_FS1_ESL`, `MRF_FS2_ESL`, `MRF_SOCKET_PORT`, `MRF_SIP_PORT`, `MRF_AUDIO_PORT` (the chappe_audio listener the forks reach, 17085); the pjsua phones `MRF_PJSUA_SIP`, `MRF_PJSUA_RTP` and their container names `MRF_PJSUA_NAME`; the browser `MRF_WS_PORT` (the node's WebSocket port, 17086) and its container name `MRF_BROWSER_NAME` |
 | sbc | `SBC_LAB` (chappe-sbc) | none published: everything is on 10.253.9.0/24 |
 | cluster | `CLB_PROJECT` (clb) | none published: the nodes are on the `clb_lab` network |
 | cluster demo | chappe-demo-cluster (`DEMO_CLUSTER_PROJECT` for the smoke test) | none published; `DEMO_CLUSTER_PREFIX` moves its /24 (172.29.18) |
@@ -164,6 +164,7 @@ lab that uses it, and update this table.
 | rtpengine (`apps/chappe_rtpengine/interop/Dockerfile`) | upstream tag `mr26.3.1.4` (commit `1165c63`), built on `ubuntu:26.04` by digest | rtpengine 26.3.1.4, userspace only, with transcoding: L16, opus, G722, PCMU, telephone-event | `make interop`, `interop-mix`, `interop-mrf`, `interop-sbc`, both demos |
 | FreeSWITCH (`drachtio/drachtio-freeswitch-mrf`) | digest `sha256:2f1583c3...` (amd64 and arm64) | FreeSWITCH 1.10.10, git `4cb05e7`; G722 from mod_spandsp, OPUS from mod_opus | `interop-ref`, `interop-esl`, `interop-mrf`, `interop-sbc`, `make demo` |
 | pjsua (`apps/chappe_sip/interop/pjsua/Dockerfile`) | pjproject 2.15.1 by sha256, on `ubuntu:24.04` by digest | pjsua with Opus (libopus), G.722 and DTLS-SRTP | `interop-conformance`, `hd.sh` |
+| browser (`apps/chappe_mrf/interop/browser/Dockerfile`) | `mcr.microsoft.com/playwright:v1.65.1-noble` by digest `sha256:1507cbfc...` (amd64 and arm64); its `package-lock.json` | Chromium's headless shell of Playwright 1.65.1 (playwright-core 1.65.1), Node 26, JsSIP 3.13.9 bundled by esbuild 0.28.2 | `interop-mrf`, `browser.sh` |
 
 Until 2026-11 the rtpengine lab ran Ubuntu 24.04's package (11.5.1.18),
 which has no L16 RTP codec. Moving to 26.3 changed two replies: the `siprec`
@@ -253,6 +254,64 @@ To check a path for wideband audio, keep the clock at 16 kHz
 
 A G.722 or Opus path gives `ok`; a G.711 hop gives `{error, Faults}` with
 the 5000 and 6000 Hz tones missing.
+
+## The browser peer
+
+`apps/chappe_mrf/interop/browser/browser.sh` places (or, with no target,
+answers) one call from a real browser: headless Chromium running JsSIP
+over chappe's WebSocket transport, a wav as its microphone, and a 16 kHz
+mono recording of what it hears, made with WebAudio. Use it when you
+change what a WebRTC leg goes through (the WebSocket transport, ICE,
+DTLS-SRTP, Opus) and want a browser's view, not pjsua's.
+
+Run the browser suite with the mrf lab around it:
+
+```sh
+MRF_SUITES=chappe_mrf_browser_live_SUITE make interop-mrf
+MRF_SUITES=chappe_mrf_browser_live_SUITE MRF_CASES=browser_in_hd_room \
+    make interop-mrf
+```
+
+The suite's knobs, beside the other `MRF_*` ones:
+
+| Variable | Default | What |
+|---|---|---|
+| `MRF_WS_PORT` | 17086 | the node's SIP over WebSocket port, `ws://127.0.0.1:PORT/ws` |
+| `MRF_BROWSER_NAME` | `chappe-browser` | the browser's container, also its SIP user |
+| `MRF_BROWSER_CPUS` | 1 | the CPUs the container may use |
+
+Call by hand, from a node with a WebSocket listener on loopback
+(`chappe_sip:ws_listen(#{port => 17086, ip => {127, 0, 0, 1}})`):
+
+```sh
+apps/chappe_mrf/interop/browser/browser.sh -p probe.wav -o out/rec.wav \
+    -d 10 -c opus -b 64000 ws://127.0.0.1:17086/ws sip:room@127.0.0.1:17060
+```
+
+`-c` limits what it offers (`opus`, or `opus,G722`); without it the
+browser offers every codec Chromium has, in its order. `-b 64000` makes
+Chromium send Opus at 64 kbit/s (it sets `maxaveragebitrate` on the far
+end's SDP before the browser takes it). The suite does: at Chromium's
+default 32 kbit/s, libopus codes the band probe in its hybrid mode and
+drops its 5000 Hz tone by about 23 dB, on a call from Chromium to
+Chromium too; from 48 kbit/s the whole probe goes through. The browser's log
+lands next to the recording as `NAME.log` (`-N`, `chappe-browser` by
+default), each line stamped in ms on the page's clock: the SDP, the ICE,
+DTLS and call states, `rec start`, and the codecs and selected candidate
+pair from `getStats` (`codec in audio/opus/48000 packets ...`). `-v` adds
+JsSIP's own log.
+
+- The container runs on the host's network with one CPU (`-k`). Chromium
+  offers one ICE host candidate, the default route's address, not an mDNS
+  name: on a host with many docker networks it would offer one on each.
+- The launcher serves the page at `http://localhost:PORT/`, on a loopback
+  port the system picks: a secure context for `getUserMedia`, and one
+  Chromium's local network access checks let open the node's loopback
+  WebSocket.
+- Echo cancellation, noise suppression and gain control are off, so the
+  probe reaches the call as it is.
+- `scripts/lab_image.sh browser` builds the image (about 2.6 GB) when its
+  directory changed; `BROWSER_SKIP_BUILD=1` uses the one there is.
 
 ## Score speech through the HD rooms
 

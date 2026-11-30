@@ -28,6 +28,8 @@ says how apps are released.
   `prefer_wideband` option, a phone that lists PCMU before G.722 or Opus
   is answered with the wideband codec. Only the first offer changes, the
   caller's own SDP is untouched, and the option is off by default.
+- The WebSocket listener can bind one address instead of every
+  interface, loopback say, for WS and WSS alike.
 - A conference focus now handles a REFER that asks it to refer a
   participant into the conference (a Refer-To with method=REFER, RFC 4579
   5.7); before, such a REFER was refused with 403, although the guide
