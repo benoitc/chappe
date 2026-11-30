@@ -475,6 +475,15 @@ audio_checks(#{t := T}, #{a := RecA, callee := RecB, c := RecC, d := RecD}) ->
                         ?REC:marks(RecB, ?RATE, [], [?SUP_MARK])},
                     {whisper_not_to_pcmu,
                         ?REC:marks(RecC, 8000, [], [?SUP_MARK])},
+                    %% and the whisper takes nothing else from it: it
+                    %% still hears both callers
+                    {pcmu_hears_room_in_whisper,
+                        ?REC:marks(
+                            In(RecC, 8000, C, TW),
+                            8000,
+                            [?REC:mark(a), ?REC:mark(b)],
+                            []
+                        )},
                     {supervisor_hears_room,
                         ?REC:marks(
                             In(RecD, ?RATE, D, TW),
