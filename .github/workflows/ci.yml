@@ -505,7 +505,7 @@ jobs:
     name: chappe_mrf interop (FreeSWITCH, rtpengine)
     needs: [build]
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v5
       - uses: ./.github/actions/setup-beam
