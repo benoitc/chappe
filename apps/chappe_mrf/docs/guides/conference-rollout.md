@@ -35,9 +35,18 @@ Opts = #{
 {ok, Conf} = chappe_mrf:conference(Name, Opts).
 ```
 
-A room the setting sends to fs takes no rate: its rate is its profile's,
-so name the profile that matches. A room given `backend => fs` and a
-`rate` is still refused with `{error, {unsupported, rate}}`.
+A room the setting sends to fs, or to a backend module of yours, takes
+no rate: its rate is its profile's, so name the profile that matches. A
+room given `backend => fs` and a `rate` is still refused with
+`{error, {unsupported, rate}}`, and so is a `rate` without `backend` when
+the setting says native and an fs room of that name runs already.
+`chappe_mrf:dial_codecs/1` follows the setting too: `inherit` while it
+says fs.
+
+A setting that is not `native`, `fs` or a backend module that loads
+refuses every room started without `backend`, with
+`{error, {bad_setting, conference_backend}}`; a bad `backend` option is
+`{error, {bad_option, backend}}`.
 
 ## Roll out by room
 

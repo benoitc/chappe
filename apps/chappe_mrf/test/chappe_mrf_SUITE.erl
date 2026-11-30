@@ -100,6 +100,8 @@
     whisper_rehomed/1,
     conference_backend_setting/1,
     rooms_by_backend/1,
+    backend_setting_rate/1,
+    backend_setting_checked/1,
     fs_conference_pin/1,
     fs_conference_bad_pin/1,
     fs_conference_room/1,
@@ -253,6 +255,8 @@ all() ->
         whisper_rehomed,
         conference_backend_setting,
         rooms_by_backend,
+        backend_setting_rate,
+        backend_setting_checked,
         fs_conference_pin,
         fs_conference_bad_pin,
         fs_conference_room,
@@ -3764,6 +3768,83 @@ conference_backend_setting(_Config) ->
     end,
     {ok, Back} = chappe_mrf:conference(<<"switch-back">>, #{}),
     ?assertMatch(#{backend := native}, chappe_mrf_conf:info(Back)).
+
+%% A room started without a backend option is checked against the
+%% backend the setting picks. native: a rate on a running fs room of that
+%% name is refused; fs: it asks nothing (an fs room's rate is its
+%% profile's), and the default dial string's codecs are FreeSWITCH's
+%% (inherit). A backend of yours the setting picks keeps no rate either,
+%% so the options it opens with elsewhere (a rehome) open it again.
+%% req: MRF-38
+backend_setting_rate(_Config) ->
+    {ok, Fs} = chappe_mrf:conference(<<"rate-fs">>, #{
+        backend => fs, node => fs1
+    }),
+    ?assertEqual(
+        {error, {unsupported, rate}},
+        chappe_mrf:conference(<<"rate-fs">>, #{rate => 16000})
+    ),
+    ?assertEqual(
+        <<"OPUS,G722,PCMU,PCMA">>, chappe_mrf:dial_codecs(#{rate => 16000})
+    ),
+    ok = application:set_env(chappe_mrf, conference_backend, fs),
+    try
+        ?assertEqual(
+            {ok, Fs}, chappe_mrf:conference(<<"rate-fs">>, #{rate => 16000})
+        ),
+        ?assertEqual(inherit, chappe_mrf:dial_codecs(#{rate => 16000})),
+        ok = application:set_env(
+            chappe_mrf, conference_backend, chappe_mrf_conf_fake_backend
+        ),
+        {ok, Mine} = chappe_mrf:conference(<<"rate-mine">>, #{rate => 16000}),
+        #{opts := Opts} =
+            chappe_mrf_conf:call(Mine, {transfer, move, handoff}, 5000),
+        Deadline = erlang:monotonic_time(millisecond) + 5000,
+        {ok, New} = chappe_mrf_conf_move:open(
+            <<"rate-mine">>, Opts, [node()], Mine, Deadline
+        ),
+        ?assertMatch(
+            #{backend := chappe_mrf_conf_fake_backend},
+            chappe_mrf_conf:info(New)
+        )
+    after
+        application:unset_env(chappe_mrf, conference_backend)
+    end.
+
+%% A backend that is not native, fs or a loaded backend module is refused
+%% as the room starts, from the option as from the setting, and no room
+%% runs.
+%% req: MRF-38
+backend_setting_checked(_Config) ->
+    [
+        ?assertEqual(
+            {error, {bad_option, backend}},
+            chappe_mrf:conference(<<"bad-opt">>, #{backend => Bad})
+        )
+     || Bad <- [nope, lists, <<"fs">>]
+    ],
+    try
+        [
+            begin
+                ok = application:set_env(chappe_mrf, conference_backend, Bad),
+                ?assertEqual(
+                    {error, {bad_setting, conference_backend}},
+                    chappe_mrf:conference(<<"bad-set">>, #{})
+                )
+            end
+         || Bad <- [nope, lists, <<"fs">>]
+        ]
+    after
+        application:unset_env(chappe_mrf, conference_backend)
+    end,
+    ?assertEqual(
+        [],
+        [
+            N
+         || {N, _} <- chappe_mrf:conferences(),
+            lists:member(N, [<<"bad-opt">>, <<"bad-set">>])
+        ]
+    ).
 
 %% rooms/0 lists the rooms running on this node by backend, a room gone
 %% from its list once it stopped.

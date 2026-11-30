@@ -156,7 +156,8 @@ says how apps are released.
   it sends the new rooms to the other backend and leaves the running
   ones as they are, so you can go back to FreeSWITCH rooms without
   cutting a call. You can list a node's rooms by backend to watch the
-  old ones end.
+  old ones end. A value that names no backend refuses the rooms it would
+  start, with a clear error.
 - Choosing who hears whom in a room now works on FreeSWITCH rooms too;
   it was native only.
 - A caller can stop a prompt with a key (barge-in): you give the keys,

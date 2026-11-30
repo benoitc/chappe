@@ -32,7 +32,7 @@ nothing of it runs:
 | `drain_ms` | `5000` | On a cluster, how long a clean stop of chappe_mrf spends handing its rooms off to live nodes, in all. |
 | `rehome_ms` | `30000` | On a cluster, how long a room that lost its lease keeps trying to move its members to the room that owns its name next. |
 | `shared_dir` | unset | `#{freeswitch => Dir, local => Dir}`: the folder FreeSWITCH records into, as the node and as this host see it. Recordings asked with `store => default` must be in it; unset, both paths are the same. |
-| `conference_backend` | `native` | The backend of a room started without a `backend` option: `native`, `fs` or a backend module of yours. It is read as each room starts, so changing it at run time routes the new rooms only; the running ones keep theirs. `chappe_mrf:rooms/0` lists the rooms of this node by backend ([rollout guide](guides/conference-rollout.md)). |
+| `conference_backend` | `native` | The backend of a room started without a `backend` option: `native`, `fs` or a backend module of yours. It is read as each room starts, so changing it at run time routes the new rooms only; the running ones keep theirs. Any other value refuses those rooms with `{error, {bad_setting, conference_backend}}`. `chappe_mrf:rooms/0` lists the rooms of this node by backend ([rollout guide](guides/conference-rollout.md)). |
 | `hold_music` | unset | The music `hold/2` plays when it is given no `music`: a file rtpengine reads (a non-empty binary), at 16 or 48 kHz so every codec gets it in its band. Unset, `hold/2` without `music` is `{error, no_music}` ([music on hold guide](guides/music-on-hold.md)). |
 
 ```erlang
@@ -113,7 +113,7 @@ Passed to `chappe_mrf:conference/2`.
 
 | Key | Backend | Default | What it does |
 |---|---|---|---|
-| `backend` | both | the `conference_backend` setting (`native`) | `native` (chappe_mix), `fs` (mod_conference) or a backend module. Each backend leaves the other's options alone; a room the setting sends to fs takes no `rate` (its profile's). |
+| `backend` | both | the `conference_backend` setting (`native`) | `native` (chappe_mix), `fs` (mod_conference) or a backend module; anything else is `{error, {bad_option, backend}}`. Each backend leaves the other's options alone; a room the setting sends to fs or to a module of yours takes no `rate` (fs: its profile's). |
 | `owner` | both | none | The conference stops when it exits; unset, it runs until `chappe_mrf_conf:stop/1`. |
 | `notify` | both | the caller | Gets `{chappe_mrf_conf, Conf, Event}`. |
 | `anchor_params` | native | `#{}` | rtpengine flags (`#{a, b => map()}`) for a caller moved into the mixer. |

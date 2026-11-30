@@ -130,14 +130,15 @@ check_codecs(#{}) ->
 %% first, an 8 kHz room G.711 first (a G.711 party then needs no
 %% transcoding). fs (and a backend of your own): `inherit', FreeSWITCH's
 %% own choice (mod_conference's bgdial has no A-leg: the profile's
-%% codecs).
+%% codecs). Options that name no backend get the one the
+%% conference_backend setting gives a room started now.
 -spec default_codecs(map()) -> binary() | inherit.
-default_codecs(#{backend := B}) when B =/= native ->
-    inherit;
-default_codecs(#{rate := 16000}) ->
-    ?HD_CODECS;
-default_codecs(#{}) ->
-    ?NB_CODECS.
+default_codecs(Opts) ->
+    case {chappe_mrf_conf_backend:named(Opts), Opts} of
+        {native, #{rate := 16000}} -> ?HD_CODECS;
+        {native, #{}} -> ?NB_CODECS;
+        {_Other, _} -> inherit
+    end.
 
 codecs(inherit) ->
     [];

@@ -103,7 +103,10 @@
 %%                as the room starts: a running room keeps its own. The
 %%                options of the other backend are left alone: a rate
 %%                asks nothing of a room the setting made fs (its rate is
-%%                its profile's)
+%%                its profile's) or a module. {error, {bad_option,
+%%                backend}}, or {error, {bad_setting,
+%%                conference_backend}} for the setting, when it is none
+%%                of these, or a module without a backend's callbacks
 %%   owner     => pid(): the conference stops when it exits (default none:
 %%                it runs until stop/1)
 %%   notify    => pid(): gets its events (default the caller)
@@ -217,8 +220,10 @@
 -spec start(binary(), map()) -> {ok, conf()} | {error, term()}.
 start(Name, Opts) ->
     maybe
+        {ok, Backend} ?= chappe_mrf_conf_backend:chosen(Opts),
         ok ?= chappe_mrf_conf_backend:check_opts(Opts),
-        chappe_mrf_conf_native:same_rate(find_or_start(Name, Opts), Opts)
+        Found = find_or_start(Name, Opts),
+        chappe_mrf_conf_native:same_rate(Found, Backend, Opts)
     end.
 
 %% a room that runs is returned as it is
@@ -610,8 +615,14 @@ run_backend(Name, Opts, Caller, Lease, Deferred, S) ->
 
 init_backend(Name, Opts0, Caller, Lease) ->
     %% the backend it runs on, kept in its options for what reads them
-    %% (its dial codecs, a room that takes its members over)
-    #{backend := Backend} = Opts = chappe_mrf_conf_backend:listed(Name, Opts0),
+    %% (its dial codecs, a room that takes its members over); checked
+    %% again here, as the setting is read here
+    case chappe_mrf_conf_backend:listed(Name, Opts0) of
+        {ok, Opts} -> init_room(Name, Opts, Caller, Lease);
+        {error, _} = Err -> {stop, Err}
+    end.
+
+init_room(Name, #{backend := Backend} = Opts, Caller, Lease) ->
     Mod = chappe_mrf_conf_backend:module(Backend),
     case Mod:init(Name, Opts) of
         {ok, B} ->

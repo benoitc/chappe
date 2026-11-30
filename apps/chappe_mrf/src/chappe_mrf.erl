@@ -724,8 +724,9 @@ conference(Name, Opts) ->
 %% The codecs the default dial string of a conference started with Opts
 %% offers a party a REFER brings in, when Opts gives no dial_codecs: on
 %% native <<"OPUS,G722,PCMU,PCMA">> at 16 kHz and <<"PCMU,PCMA,G722,OPUS">>
-%% at 8 kHz, on fs inherit (the profile's). For a dial fun of your own,
-%% which builds the whole dial string:
+%% at 8 kHz, on fs inherit (the profile's). Opts without a backend take
+%% the one the conference_backend setting gives a room started now. For
+%% a dial fun of your own, which builds the whole dial string:
 %% [^^:absolute_codec_string=<codecs>] before sofia/...
 -spec dial_codecs(map()) -> binary() | inherit.
 dial_codecs(Opts) ->

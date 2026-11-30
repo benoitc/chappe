@@ -72,7 +72,7 @@
 -include("chappe_mrf_conf.hrl").
 
 -export([check_opts/1]).
--export([listed/2, rooms/0]).
+-export([named/1, chosen/1, listed/2, rooms/0]).
 -export([module/1, optional/3, callbacks/1, has/3, supported/4]).
 -export([unsupported/1]).
 -export([bstate/1, bstate/2, name/1, members/1, member_by/3]).
@@ -167,21 +167,62 @@
     terminate/1
 ]).
 
-%% In the room as it starts (chappe_mrf_conf): Opts with its backend,
-%% the one they name or, without one, the chappe_mrf setting
-%% conference_backend (native by default). The setting is read as each
-%% room starts, so changing it routes the rooms started next and leaves
-%% the running ones where they are. The room is listed by rooms/0 until
+%% The backend a room started with Opts runs on, unchecked: the one they
+%% name or, without one, the chappe_mrf setting conference_backend
+%% (native by default).
+-spec named(map()) -> term().
+named(#{backend := B}) ->
+    B;
+named(#{}) ->
+    application:get_env(chappe_mrf, conference_backend, native).
+
+%% named/1, checked: native, fs, or a module that loads and has every
+%% callback a backend must have. Else {error, {bad_option, backend}} for
+%% the option, {error, {bad_setting, conference_backend}} for the
+%% setting, so that start/2 refuses the room before it runs.
+-spec chosen(map()) -> {ok, atom()} | {error, term()}.
+chosen(Opts) ->
+    B = named(Opts),
+    case is_backend(B) of
+        true -> {ok, B};
+        false when is_map_key(backend, Opts) -> {error, {bad_option, backend}};
+        false -> {error, {bad_setting, conference_backend}}
+    end.
+
+is_backend(native) ->
+    true;
+is_backend(fs) ->
+    true;
+is_backend(Mod) when is_atom(Mod) ->
+    code:ensure_loaded(Mod) =:= {module, Mod} andalso
+        lists:all(
+            fun({F, A}) -> erlang:function_exported(Mod, F, A) end,
+            ?MODULE:behaviour_info(callbacks) --
+                ?MODULE:behaviour_info(optional_callbacks)
+        );
+is_backend(_B) ->
+    false.
+
+%% In the room as it starts (chappe_mrf_conf): Opts with its backend
+%% (chosen/1). The setting is read as each room starts, so changing it
+%% routes the rooms started next and leaves the running ones where they
+%% are. A room on another backend than native keeps no rate (the
+%% setting's choice leaves the native options alone; a backend named
+%% with one is refused by start/2), so its options open it again
+%% elsewhere (a rehome, a handoff). The room is listed by rooms/0 until
 %% it ends.
--spec listed(binary(), map()) -> map().
+-spec listed(binary(), map()) -> {ok, map()} | {error, term()}.
 listed(Name, Opts) ->
-    Backend = maps:get(
-        backend,
-        Opts,
-        application:get_env(chappe_mrf, conference_backend, native)
-    ),
-    ok = chappe_mrf_registry:put({room, self(), Backend, Name}, self()),
-    Opts#{backend => Backend}.
+    case chosen(Opts) of
+        {ok, Backend} ->
+            ok = chappe_mrf_registry:put({room, self(), Backend, Name}, self()),
+            {ok, rate_of(Backend, Opts#{backend => Backend})};
+        {error, _} = Err ->
+            Err
+    end.
+
+rate_of(native, Opts) -> Opts;
+rate_of(_Backend, Opts) -> maps:remove(rate, Opts).
 
 %% The rooms running on this node by backend: #{native => [Name], fs =>
 %% [Name]}, each list sorted, a backend module under its own name.

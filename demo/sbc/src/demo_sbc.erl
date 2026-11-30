@@ -933,7 +933,9 @@ join_opts(CallId, Join) ->
 %% Every HD room is a focus room (RFC 4575 roster, REFERs to the room's
 %% URI), its events to the keeper, who may REFER and where to, who may
 %% take a member's place (Replaces), and how a party is dialed, with the
-%% codecs chappe_mrf would offer it.
+%% codecs chappe_mrf would offer it on the backend the room gets (the
+%% conference_backend setting's, without a backend option: inherit on
+%% fs).
 hd_conf(Room, Backend) ->
     Opts = hd_backend(Backend),
     Codecs = chappe_mrf:dial_codecs(Opts),
