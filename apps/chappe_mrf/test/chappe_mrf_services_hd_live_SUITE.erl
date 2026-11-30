@@ -102,6 +102,7 @@
 %% at least a window before it: one 50 ms window may hold both
 -define(BACK_MS, 500).
 -define(WINDOW_MS, 50).
+-define(MUSIC_MIN_MS, 200).
 
 all() ->
     [
@@ -811,9 +812,14 @@ gaps(S, Rate) ->
 %% clipped at full scale) puts energy in every bin, Music's too; it still
 %% carries its own marker, and the music never does: on a B2B call the
 %% holder, in Not, is blocked while the music plays. On FreeSWITCH only
-%% the music plays while the caller is held, and Not is empty.
+%% the music plays while the caller is held, and Not is empty. Runs shorter
+%% than ?MUSIC_MIN_MS are left out: the music is a continuous tone that
+%% lasts seconds, while Opus turns A's probe (1000 and 2500 Hz) into a
+%% 1500 Hz difference tone that fills a single window now and then, with
+%% A's marker gone from that window too. Music that went on after the
+%% resume would still show as a run of its own.
 music_in(Rec, Rate, Music, Not) ->
-    ?PIN:segments_where(
+    Segs = ?PIN:segments_where(
         Rec,
         Rate,
         fun(W) ->
@@ -822,7 +828,8 @@ music_in(Rec, Rate, Music, Not) ->
         end,
         ?WINDOW_MS,
         300
-    ).
+    ),
+    [S || {From, To} = S <- Segs, To - From >= ?MUSIC_MIN_MS].
 
 %% Where Freq is heard in Rec (at Rate): [{FromMs, ToMs}] of the 50 ms
 %% windows above -35 dBFS, runs under 300 ms apart merged. Every tone of
