@@ -43,7 +43,7 @@
 -export([ivr/1, ivr/2, in_ivr/4, in_ivr/5, joined/0, left/1, check/1]).
 -export([media_ip/0]).
 -export([early/2, tail/2, both_ways/2, same_codec/3, stamp/2, since/2]).
--export([nothing/1]).
+-export([nothing/1, transcode/1, hears/4, once_up/2]).
 
 -define(HD, chappe_mrf_hd_live_SUITE).
 -define(PIN, chappe_mrf_pin_live_SUITE).
@@ -716,7 +716,7 @@ run(Config, Phones, Handler, During) ->
             rec => ?HD:wav_samples(
                 filename:join(Dir, atom_to_list(N) ++ ".wav")
             ),
-            log => ?PIN:log(Dir, N)
+            log => phone_log(Dir, N, Opts)
         }}
      || {N, Opts, _} <- Phones
     ],
@@ -753,7 +753,10 @@ sdp_lines(Log) ->
 %% 127.0.0.1 in its Contact: this node's SIP socket is bound to loopback,
 %% and reaches a phone of the host network there only (on a Mac its own
 %% address is a VM's). The next one starts once it runs, in another
-%% second (pjsua seeds its Call-ID and tags from the time).
+%% second (pjsua seeds its Call-ID and tags from the time). A phone is a
+%% pjsua (?HD:pjsua/4) unless its Opts name another kind: start, a fun of
+%% the same arguments and result, and container, the name of its
+%% container and of its log (chappe_mrf_browser_live_SUITE's browser).
 start(_Config, []) ->
     [];
 start(Config, [{Name, Opts, User} | Rest]) ->
@@ -768,14 +771,25 @@ start(Config, [{Name, Opts, User} | Rest]) ->
             #{play := File} -> File;
             #{} -> ?PIN:looped(Dir, Name, Opts)
         end,
-    P = ?HD:pjsua(
+    Start = maps:get(start, Opts, fun ?HD:pjsua/4),
+    P = Start(
         Config, Name, Opts#{play => Play, contact => "127.0.0.1"}, Target
     ),
     case Rest of
         [] -> ok;
-        _ -> ok = ?HD:running(?HD:container(Name), 20)
+        _ -> ok = ?HD:running(container(Name, Opts), 20)
     end,
     [P | start(Config, Rest)].
+
+container(Name, Opts) ->
+    maps:get(container, Opts, ?HD:container(Name)).
+
+%% the log a phone writes next to its recording, named after its container
+phone_log(Dir, Name, Opts) ->
+    {ok, Log} = file:read_file(
+        filename:join(Dir, container(Name, Opts) ++ ".log")
+    ),
+    Log.
 
 nothing(_B2b) -> ok.
 

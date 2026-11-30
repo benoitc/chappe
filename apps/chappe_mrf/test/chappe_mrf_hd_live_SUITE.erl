@@ -36,7 +36,7 @@
 %% chappe_mrf_pin_live_SUITE, chappe_mrf_call_hd_live_SUITE and
 %% chappe_mrf_record_hd_live_SUITE share
 -export([pjsua/4, wait_pjsua/2, target/2, to_fs/0, narrow_tones/1]).
--export([container/1, ports/1, running/2]).
+-export([container/1, ports/1, running/2, env_port/2, root/0]).
 -export([wav/4, wav_samples/1, window/4, heard/3, heard_at/2, has/2]).
 
 -define(LIVE, chappe_mrf_live_SUITE).
