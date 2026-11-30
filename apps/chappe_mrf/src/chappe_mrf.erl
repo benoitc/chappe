@@ -225,6 +225,7 @@ connect(Req, Res, Opts) ->
                         )
                     ),
                     ok = chappe_mrf_conf_refer_member:keep_dialog(B2b, Legs),
+                    _ = chappe_mrf_endpoint:set_b2b(Ep, B2b),
                     Timeout = maps:get(attach_timeout, Opts, 10000),
                     case chappe_mrf_endpoint:await(Ep, Timeout) of
                         {ok, _Uuid} ->
@@ -346,6 +347,7 @@ bridge(B2b, Ep, Opts) when is_pid(Ep) ->
         {ok, D} ->
             case chappe_sip_b2b:replace_b(B2b, {dialog, D}, Opts) of
                 ok ->
+                    _ = chappe_mrf_endpoint:set_b2b(Ep, B2b),
                     ok;
                 {error, _} = Err ->
                     %% the endpoint keeps its dialog

@@ -698,8 +698,16 @@ touched.
 
 A call made with `hold_music` plays it to the other party when its caller
 holds. In a room that party is the room, and every member would hear it.
-A call that joins a room, native or fs, is marked for that: its leg B is a
-conference (`chappe_sip_b2b:replace_b/3` with `conference => true`).
+Every join marks the leg that faces the room as a conference
+(`chappe_sip_b2b`'s `conference`), on both backends:
+
+- a call (`B2b`): its leg B, once it is moved into the room;
+- an incoming call the room answers (`{call, Req, Res}`): its leg B, from
+  the start;
+- an endpoint a call is bridged to (`connect_caller/3`, `bridge/3`):
+  that call's leg B, the endpoint, when the endpoint joins an fs room;
+- a transfer into a focus room, by REFER to its URI or attended: the
+  transferred leg, as the room answers with `isfocus`.
 
 ```erlang
 {ok, Member} = chappe_mrf_conf:join(Conf, B2b, #{}),
@@ -710,9 +718,8 @@ conference (`chappe_sip_b2b:replace_b/3` with `conference => true`).
 - Music that played to the call's old leg B (its IVR) stops with the move.
 - If the call leaves the room for a plain party while its caller still
   holds, the music comes back toward that party.
-- An endpoint you join yourself (`join/3` with `Ep`) is not marked: join
-  the call (`B2b`) instead, or bridge the endpoint with
-  `chappe_mrf:bridge(B2b, Ep, #{conference => true})` before the join.
+- An endpoint you made with `create_endpoint/1` and bridged to nothing
+  has no call to mark.
 
 ## Notes
 

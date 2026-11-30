@@ -96,6 +96,8 @@
     fs_mover_dies/1,
     native_conference_transfer/1,
     room_leg_is_conference/1,
+    room_caller_leg_is_conference/1,
+    fs_endpoint_join_marks_its_call/1,
     conference_focus/1,
     attach_timeout/1,
     failover/1,
@@ -230,6 +232,8 @@ all() ->
         fs_mover_dies,
         native_conference_transfer,
         room_leg_is_conference,
+        room_caller_leg_is_conference,
+        fs_endpoint_join_marks_its_call,
         conference_focus,
         attach_timeout,
         failover,
@@ -3619,6 +3623,67 @@ room_leg_is_conference(Config) ->
         chappe_sip_b2b:music(B2b2, b, <<"/media/moh.wav">>)
     ),
     ?F:ua_bye(Ua2).
+
+%% A caller a room answers itself (join/3 with {call, Req, Res}), native
+%% or fs, has its call's leg B marked a conference from the start: no
+%% music/3 goes into the room.
+room_caller_leg_is_conference(Config) ->
+    meck_targets(Config),
+    {ok, Nat} = chappe_mrf:conference(<<"nomohin">>, #{}),
+    {Ua, B2b} = room_call(Config, Nat),
+    ?assertEqual(
+        {error, conference}, chappe_sip_b2b:music(B2b, b, <<"/media/moh.wav">>)
+    ),
+    ?F:ua_bye(Ua),
+    {ok, Fs} = chappe_mrf:conference(<<"fsnomohin">>, #{
+        backend => fs, node => fs1
+    }),
+    {Ua2, B2b2} = room_call(Config, Fs),
+    ?assertEqual(
+        {error, conference},
+        chappe_sip_b2b:music(B2b2, b, <<"/media/moh.wav">>)
+    ),
+    ?F:ua_bye(Ua2).
+
+%% A caller of the IVR (connect_caller/3) whose endpoint joins an fs
+%% room itself (join/3 with the endpoint): the call's leg B, that
+%% endpoint, is marked a conference, so no music reaches mod_conference.
+fs_endpoint_join_marks_its_call(Config) ->
+    ivr(Config),
+    {ok, Fs} = chappe_mrf:conference(<<"fsepmoh">>, #{
+        backend => fs, node => fs1
+    }),
+    {Ua, Ep, B2b, Owner} = call_in(Config),
+    ok = chappe_sip_b2b:music(B2b, b, <<"/media/queue.wav">>),
+    {ok, _} = chappe_mrf_conf:join(Fs, Ep, #{}),
+    ?assertEqual(
+        {error, conference},
+        chappe_sip_b2b:music(B2b, b, <<"/media/moh.wav">>)
+    ),
+    ?F:ua_bye(Ua),
+    Owner ! stop.
+
+%% A caller the room answers itself ({call, Req, Res}), once it is in:
+%% its UA and its call's handle, found by the request's call_ref
+room_call(Config, Conf) ->
+    Test = self(),
+    ok = chappe_sip:invite(fun(Req, Res) ->
+        Test ! {call_ref, chappe_sip_req:call_ref(Req)},
+        Test ! {join, chappe_mrf_conf:join(Conf, {call, Req, Res}, #{})}
+    end),
+    Ua = ?F:ua_call(?config(ep, Config), #{}),
+    Ref =
+        receive
+            {call_ref, R} -> R
+        after 10000 -> ct:fail(no_call_ref)
+        end,
+    receive
+        {join, {ok, _}} -> ok;
+        {join, Err} -> ct:fail({join, Err})
+    after 10000 -> ct:fail(no_join)
+    end,
+    {ok, #{b2b := [B2b]}} = chappe_sip:calls(#{call_ref => Ref}),
+    {Ua, B2b}.
 
 conf_event(Conf, Event) ->
     receive

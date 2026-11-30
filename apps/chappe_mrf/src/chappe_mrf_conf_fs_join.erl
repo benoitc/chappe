@@ -36,8 +36,9 @@ join_call(Conf, #{node := Node, bridge := Bridge} = Info, Req, Res, Opts0) ->
     Member = chappe_mrf_conf_refer_member:member_opts(
         Conf, maps:get(entity, Info, undefined)
     ),
+    %% leg B, the endpoint that joins, is a conference from the start
     CallOpts = maps:merge(maps:with([anchor_params], Bridge), Member#{
-        node => Node, owner => Conf
+        node => Node, owner => Conf, conference => true
     }),
     case chappe_mrf:connect_caller(Req, Res, CallOpts) of
         {ok, Ep, B2b} -> enter(Conf, Info, Ep, true, Opts#{b2b => B2b});
@@ -78,6 +79,20 @@ enter(Conf, Info, Ep, Owned, Opts) ->
 %% A call is bridged to an endpoint made for the join, its leg B marked
 %% a conference (replace_b/3), so the call's hold music never plays into
 %% the room the endpoint joins.
+%% An endpoint joined as it is: the call bridged to it (connect_caller/3,
+%% bridge/3) has its leg B, this endpoint, marked a conference
+%% (chappe_sip_b2b:set_conference/3), so the call's hold music never
+%% reaches mod_conference. An endpoint no call is bridged to has none.
+conference_call(Ep) ->
+    _ =
+        case chappe_mrf_endpoint:info(Ep) of
+            #{b2b := {_, _} = B2b} ->
+                chappe_sip_b2b:set_conference(B2b, b, true);
+            _ ->
+                ok
+        end,
+    Ep.
+
 endpoint(Conf, Node, Bridge, B2b) when is_tuple(B2b) ->
     case chappe_mrf:create_endpoint(#{node => Node, owner => Conf}) of
         {ok, Ep} ->
@@ -93,7 +108,7 @@ endpoint(Conf, Node, Bridge, B2b) when is_tuple(B2b) ->
     end;
 endpoint(_Conf, Node, _Bridge, Ep) when is_pid(Ep) ->
     case chappe_mrf:node(Ep) of
-        {ok, Node} -> {ok, Ep, false};
+        {ok, Node} -> {ok, conference_call(Ep), false};
         {ok, Other} -> {error, {wrong_node, Other}};
         Err -> Err
     end.

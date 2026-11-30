@@ -51,6 +51,7 @@
 
 -export([start/1, start_link/1]).
 -export([attach/3, await/2, call/1, info/1, watch/2, set_dialog/2]).
+-export([set_b2b/2]).
 -export([handed/1, destroy/1, check_events/1, set_owner/2]).
 -export([track_recording/4]).
 -export([callback_mode/0, init/1, waiting/3, ready/3, gone/3, terminate/3]).
@@ -81,6 +82,8 @@
     uuid :: binary() | undefined,
     dialog :: chappe_sip_dialog:dialog() | undefined,
     handed = false :: boolean(),
+    %% the call whose leg B is this channel (connect_caller/3, bridge/3)
+    b2b :: chappe_sip_b2b:b2b() | undefined,
     watchers = #{} :: #{pid() => reference()},
     subscribed = [] :: [term()],
     %% the events the owner asked for, beyond dtmf and hangup
@@ -159,6 +162,12 @@ set_owner(Ep, Owner) when is_pid(Owner) ->
     ok | {error, term()}.
 set_dialog(Ep, Dialog) ->
     safe(Ep, {set_dialog, Dialog}, 5000).
+
+%% The call whose leg B is the endpoint's channel: connect_caller/3's,
+%% or the one bridge/3 moved onto it. info/1 names it (b2b).
+-spec set_b2b(endpoint(), chappe_sip_b2b:b2b()) -> ok | {error, term()}.
+set_b2b(Ep, B2b) ->
+    safe(Ep, {set_b2b, B2b}, 5000).
 
 %% The dialog was handed to a call (bridge/2): it is not the endpoint's
 %% to tear down any more.
@@ -283,6 +292,8 @@ common({call, From}, {set_owner, Owner}, _State, Data) ->
     demonitor(Data#state.owner_mon, [flush]),
     Data1 = Data#state{owner = Owner, owner_mon = monitor(process, Owner)},
     {keep_state, Data1, [{reply, From, ok}]};
+common({call, From}, {set_b2b, B2b}, _State, Data) ->
+    {keep_state, Data#state{b2b = B2b}, [{reply, From, ok}]};
 common({call, From}, {set_dialog, D}, _State, Data) ->
     {keep_state, Data#state{dialog = D, handed = false}, [{reply, From, ok}]};
 common({call, From}, handed, _State, #state{dialog = D, handed = H} = Data) ->
@@ -578,7 +589,8 @@ info_map(State, Data) ->
         conn => Data#state.conn,
         owner => Data#state.owner,
         dialog => Data#state.dialog,
-        bridged => Data#state.handed
+        bridged => Data#state.handed,
+        b2b => Data#state.b2b
     }.
 
 cause(hangup) -> <<"NORMAL_CLEARING">>;
