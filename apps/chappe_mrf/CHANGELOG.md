@@ -8,6 +8,10 @@ says how apps are released.
 
 ### Breaking
 
+- A 16 kHz native room now answers a caller that lists PCMU first but
+  also offers G.722 or Opus in wideband, whether it dials in directly or
+  enters a PIN first; before, it got PCMU. 8 kHz rooms keep the caller's
+  order.
 - A conference backend of your own must update its dial callback: it now
   receives the REFER operation it dials for, so the room can report the
   outcome to every referrer and refuse a second dial of the same party,
@@ -138,6 +142,9 @@ says how apps are released.
 
 ### New
 
+- The IVR's connect_caller takes the new wideband option: a phone that
+  lists PCMU before G.722 or Opus is then answered in wideband, and keeps
+  that codec when it is moved into a 16 kHz room. It is off by default.
 - A real browser is now tested as a WebRTC caller: headless Chromium,
   on Opus with DTLS-SRTP over chappe's WebSocket transport, calls a
   G.722 phone through rtpengine and joins a 16 kHz room. In the room

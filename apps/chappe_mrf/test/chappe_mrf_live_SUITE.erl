@@ -202,9 +202,43 @@ init_per_testcase(_Case, Config) ->
     flush(),
     Config.
 
+%% The conferences and the endpoints a case left go: an endpoint whose
+%% caller hung up lingers 30 s with its FreeSWITCH channel, which the next
+%% case's lab then still held (a native_conference_transfer flake).
 end_per_testcase(_Case, _Config) ->
     _ = [chappe_mrf_conf:stop(C) || {_, C} <- chappe_mrf:conferences()],
+    _ = [chappe_mrf:destroy(Ep) || Ep <- endpoints()],
     ok.
+
+endpoints() ->
+    [
+        P
+     || {_, P, _, _} <- supervisor:which_children(chappe_mrf_ep_sup),
+        is_pid(P)
+    ].
+
+%% What the lab holds: rtpengine's calls, fs1's and fs2's channels and
+%% chappe_mrf's endpoints.
+lab() ->
+    {ok, Calls} = chappe_rtpengine:list(?RTPE),
+    #{
+        rtpe => length(Calls),
+        fs1 => chappe_mrf_pin_live_SUITE:channels(fs1),
+        fs2 => chappe_mrf_pin_live_SUITE:channels(fs2),
+        endpoints => length(endpoints())
+    }.
+
+%% The lab once it is Want, or what it holds after 20 s.
+lab_is(Want) ->
+    lab_is(Want, lab(), 40).
+
+lab_is(Want, Want, _N) ->
+    Want;
+lab_is(_Want, Now, 0) ->
+    Now;
+lab_is(Want, _Now, N) ->
+    timer:sleep(500),
+    lab_is(Want, lab(), N - 1).
 
 write_prompts(Dir) ->
     ok = filelib:ensure_path(Dir),
@@ -247,7 +281,8 @@ ivr(Script, Extra) ->
         Opts = maps:merge(#{anchor_params => to_fs(), notify => Test}, Extra),
         case chappe_mrf:connect_caller(Req, Res, Opts) of
             {ok, Ep, B2b} ->
-                Test ! {connected, Ep, B2b, self()},
+                Test !
+                    {connected, chappe_sip_req:call_id(Req), Ep, B2b, self()},
                 Script(Ep, B2b);
             Err ->
                 Test ! {connect_failed, Err}
@@ -277,10 +312,13 @@ in_owner(Owner, Fun) ->
     after 30000 -> ct:fail(owner_run)
     end.
 
+%% The cause of a native_conference_transfer flake: any {connected, ...}
+%% was taken, so one a case before left late could stand for this call.
 call_in(Config, Freq) ->
     Ua = ?UA:call(?config(sip_port, Config), #{freq => Freq}),
+    CallId = ?UA:call_id(Ua),
     receive
-        {connected, Ep, B2b, Owner} ->
+        {connected, CallId, Ep, B2b, Owner} ->
             receive
                 {ua, Ua, {final, 200}} -> {Ua, Ep, B2b, Owner}
             after 10000 -> ct:fail(no_200)
@@ -587,7 +625,7 @@ bridge_shows_caller(Config) ->
         {ok, Ep, B2b} = chappe_mrf:connect_caller(
             Req, Res, #{anchor_params => to_fs(), notify => Test}
         ),
-        Test ! {connected, Ep, B2b, self()},
+        Test ! {connected, chappe_sip_req:call_id(Req), Ep, B2b, self()},
         park_loop()
     end),
     {Ua, _Ep, B2b, Owner} = call_in(Config, 600),
@@ -1519,6 +1557,10 @@ fs_conference_record_transfer(Config) ->
 %% Two native rooms: a member moved from one to the other is heard there,
 %% without a re-INVITE.
 native_conference_transfer(Config) ->
+    %% what a case before left is gone first: in a full run its calls and
+    %% channels were still going when this one started
+    Idle = #{rtpe => 0, fs1 => 0, fs2 => 0, endpoints => 0},
+    ct:log("the lab before the case ~p", [lab_is(Idle)]),
     ivr(fun park/2),
     {ok, A} = chappe_mrf:conference(<<"live-nat-a">>, #{
         anchor_params => to_host()

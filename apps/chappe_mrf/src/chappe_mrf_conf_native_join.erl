@@ -109,13 +109,17 @@ relay(Legs, Conf) ->
 %% room, its channel got the BYE of the move; out of it, the call ends
 %% with it, after pin_fail_prompt on a wrong PIN and join_fail_prompt on
 %% any other failure (a refusal, a failed move, the deadline). A worker
-%% that dies takes the endpoint, and the call, with it.
+%% that dies takes the endpoint, and the call, with it. The caller of a
+%% 16 kHz room is answered on the endpoint with its wideband codec when
+%% it offers one (prefer_wideband), and keeps it in the room.
 pin_call(Conf, Info, Req, Res, Opts0) ->
     Opts = caller_opts(Req, Opts0),
     Member = chappe_mrf_conf_refer_member:member_opts(
         Conf, maps:get(entity, Info, undefined)
     ),
-    CallOpts = maps:merge(chappe_mrf_conf_pin:endpoint_opts(Opts), Member),
+    CallOpts = maps:merge(chappe_mrf_conf_pin:endpoint_opts(Opts), Member#{
+        prefer_wideband => maps:get(rate, Info, 8000) =:= 16000
+    }),
     maybe
         ok ?= chappe_mrf_conf:call(Conf, {join, check}, 5000),
         {ok, Ep, B2b} ?= chappe_mrf:connect_caller(Req, Res, CallOpts),

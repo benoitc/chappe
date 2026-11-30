@@ -427,3 +427,123 @@ split_codec_test() ->
         {<<"opus">>, 48000, 2}, chappe_sip_sdp:split_codec(<<"opus/48000/2">>)
     ),
     ?assertEqual({<<"x">>, 0, 1}, chappe_sip_sdp:split_codec(<<"x/y">>)).
+
+%% A caller that lists PCMU first: Opus and G.722 come first, in its own
+%% order, then the others as listed, telephone-event and comfort noise
+%% kept; every other line stays as it was.
+prefer_wideband_order_test() ->
+    Sdp = media_sdp([
+        [
+            <<"m=audio 4000 RTP/AVP 0 8 9 111 101 13">>,
+            <<"a=rtpmap:111 opus/48000/2">>,
+            <<"a=fmtp:111 useinbandfec=1">>,
+            <<"a=rtpmap:101 telephone-event/8000">>,
+            <<"a=fmtp:101 0-16">>,
+            <<"a=sendrecv">>
+        ]
+    ]),
+    Want = media_sdp([
+        [
+            <<"m=audio 4000 RTP/AVP 9 111 0 8 101 13">>,
+            <<"a=rtpmap:111 opus/48000/2">>,
+            <<"a=fmtp:111 useinbandfec=1">>,
+            <<"a=rtpmap:101 telephone-event/8000">>,
+            <<"a=fmtp:101 0-16">>,
+            <<"a=sendrecv">>
+        ]
+    ]),
+    ?assertEqual(Want, chappe_sip_sdp:prefer_wideband(Sdp)).
+
+%% L16 is wideband at 16 kHz or more only; a dynamic type without an
+%% a=rtpmap stays with the others.
+prefer_wideband_l16_test() ->
+    Sdp = media_sdp([
+        [
+            <<"m=audio 4000 RTP/AVP 0 96 97 98 99">>,
+            <<"a=rtpmap:96 L16/8000">>,
+            <<"a=rtpmap:97 L16/16000">>,
+            <<"a=rtpmap:99 L16/48000/2">>
+        ]
+    ]),
+    ?assertEqual(
+        [<<"m=audio 4000 RTP/AVP 97 99 0 96 98">>],
+        mlines(chappe_sip_sdp:prefer_wideband(Sdp))
+    ).
+
+%% Without a wideband codec, or with them first already, the SDP comes
+%% back as it is, its line ends too.
+prefer_wideband_unchanged_test() ->
+    Narrow = media_sdp([
+        [
+            <<"m=audio 4000 RTP/AVP 0 8 101">>,
+            <<"a=rtpmap:101 telephone-event/8000">>
+        ]
+    ]),
+    ?assertEqual(Narrow, chappe_sip_sdp:prefer_wideband(Narrow)),
+    First = media_sdp([[<<"m=audio 4000 RTP/AVP 9 0">>]]),
+    ?assertEqual(First, chappe_sip_sdp:prefer_wideband(First)),
+    Head = <<"v=0\no=- 1 2 IN IP4 192.0.2.1\ns=-\nt=0 0\n">>,
+    Lf = <<Head/binary, "m=audio 4000 RTP/AVP 0 9\n">>,
+    ?assertEqual(
+        <<Head/binary, "m=audio 4000 RTP/AVP 9 0\n">>,
+        chappe_sip_sdp:prefer_wideband(Lf)
+    ),
+    ?assertEqual(<<>>, chappe_sip_sdp:prefer_wideband(<<>>)).
+
+%% Each live RTP audio section is reordered on its own; video, a refused
+%% section and a non-RTP one stay as they are.
+prefer_wideband_sections_test() ->
+    Sdp = media_sdp([
+        [<<"m=audio 4000 RTP/AVP 0 9">>],
+        [<<"m=video 4002 RTP/AVP 96">>, <<"a=rtpmap:96 VP8/90000">>],
+        [<<"m=audio 0 RTP/AVP 0 9">>],
+        [<<"m=audio 4004 udptl t38">>],
+        [
+            <<"m=audio 4006 RTP/SAVP 8 111">>,
+            <<"a=rtpmap:111 opus/48000/2">>
+        ]
+    ]),
+    ?assertEqual(
+        [
+            <<"m=audio 4000 RTP/AVP 9 0">>,
+            <<"m=video 4002 RTP/AVP 96">>,
+            <<"m=audio 0 RTP/AVP 0 9">>,
+            <<"m=audio 4004 udptl t38">>,
+            <<"m=audio 4006 RTP/SAVP 111 8">>
+        ],
+        mlines(chappe_sip_sdp:prefer_wideband(Sdp))
+    ).
+
+mlines(Sdp) ->
+    {_, Media} = chappe_sip_sdp:sections(Sdp),
+    [M || [M | _] <- Media].
+
+%% RFC 3551 6: the static types 10 and 11 are L16 at 44100, stereo and
+%% mono: wideband, the same codec as their a=rtpmap, and named as
+%% rtpengine names them.
+static_l16_test() ->
+    Section = [<<"m=audio 4000 RTP/AVP 0 10 11">>],
+    ?assertEqual(
+        [
+            {<<"0">>, {<<"pcmu">>, 8000, 1}},
+            {<<"10">>, {<<"l16">>, 44100, 2}},
+            {<<"11">>, {<<"l16">>, 44100, 1}}
+        ],
+        chappe_sip_sdp:formats(Section)
+    ),
+    Sdp = media_sdp([Section]),
+    ?assertEqual(
+        [<<"m=audio 4000 RTP/AVP 10 11 0">>],
+        mlines(chappe_sip_sdp:prefer_wideband(Sdp))
+    ),
+    ?assertEqual(
+        [<<"PCMU">>, <<"L16/44100/2">>, <<"L16/44100">>],
+        chappe_sip_sdp:codecs(Sdp, <<"audio">>)
+    ),
+    Answer = media_sdp([
+        [<<"m=audio 5000 RTP/AVP 97">>, <<"a=rtpmap:97 L16/44100/1">>]
+    ]),
+    ?assertEqual(
+        [<<"m=audio 4000 RTP/AVP 11">>],
+        mlines(chappe_sip_sdp:answered(Sdp, Answer))
+    ).

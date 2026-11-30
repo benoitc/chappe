@@ -973,7 +973,9 @@ marked(Sdp, What, Tag) ->
 
 %% INVITE the engine at EnginePort from a new UDP peer; reports to the
 %% caller of ua_call/2 {ua, Ua, Event}: {final, Status, Bin}, {bye, Bin},
-%% {reinvite, Bin}, rtp (the first RTP packet heard).
+%% {reinvite, Bin}, rtp (the first RTP packet heard). Opts: ruri, from,
+%% headers, fmts (its m= line's formats, default <<"0 101">>: PCMU and
+%% telephone-event; a static type needs no a=rtpmap).
 ua_call(EnginePort, Opts) ->
     Parent = self(),
     spawn_link(fun() ->
@@ -1004,7 +1006,7 @@ ua_call(EnginePort, Opts) ->
                 {<<"CSeq">>, <<"1 INVITE">>},
                 {<<"Content-Type">>, <<"application/sdp">>}
             ] ++ maps:get(headers, Opts, []),
-            sdp(<<"caller">>, RtpPort)
+            sdp(<<"caller">>, RtpPort, maps:get(fmts, Opts, <<"0 101">>))
         ),
         ok = gen_udp:send(Sock, {127, 0, 0, 1}, EnginePort, Inv),
         ua_wait(#{
@@ -1267,11 +1269,14 @@ callee_answer(I, Tag, Sock) ->
 %% ---- SIP text ----
 
 sdp(Marker, Port) ->
+    sdp(Marker, Port, <<"0 101">>).
+
+sdp(Marker, Port, Fmts) ->
     P = integer_to_binary(Port),
     <<"v=0\r\no=", Marker/binary,
         " 1 1 IN IP4 127.0.0.1\r\ns=-\r\nc=IN IP4 127.0.0.1\r\n"
-        "t=0 0\r\nm=audio ", P/binary,
-        " RTP/AVP 0 101\r\na=rtpmap:0 PCMU/8000\r\n"
+        "t=0 0\r\nm=audio ", P/binary, " RTP/AVP ", Fmts/binary,
+        "\r\na=rtpmap:0 PCMU/8000\r\n"
         "a=rtpmap:101 telephone-event/8000\r\na=ptime:20\r\na=sendrecv\r\n">>.
 
 send_sip(#{sock := Sock}, {Ip, Port}, Bin) ->

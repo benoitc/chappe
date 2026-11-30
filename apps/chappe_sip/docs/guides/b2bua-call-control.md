@@ -15,6 +15,8 @@ do more than relay it until a BYE.
   without the caller seeing a re-INVITE.
 - The process that set the call up must stay free, for example to drive a
   FreeSWITCH channel while the call runs.
+- A phone lists PCMU before G.722 or Opus and you want it answered in
+  wideband.
 
 ## Get the call handle
 
@@ -96,6 +98,43 @@ receive {chappe_sip_b2b, Ref, {done, Result}} -> Result end.
 The call has no owner unless you name one: `owner => Pid` hangs it up when
 `Pid` dies. The notify process is never the owner by default, since it is
 often the handler that made the call and returns at once.
+
+## Answer a caller in wideband
+
+rtpengine answers an offer with the first codec it can use, so a phone that
+lists PCMU before G.722 or Opus gets PCMU even when the other side takes
+G.722. Pass `prefer_wideband => true` to put the caller's wideband codecs
+first in the offer rtpengine gets.
+
+```erlang
+{ok, Legs} = chappe_sip:create_b2bua(Req, Res, Callee, #{
+    media => anchor,
+    prefer_wideband => true
+}).
+```
+
+- Wideband means Opus, G.722 and L16 at 16 kHz or more. They keep the
+  caller's own order, then the other codecs follow as listed,
+  telephone-event and comfort noise included.
+- Only the call's first offer is reordered. Re-offers and moves keep the
+  codec their party uses (see
+  [The caller keeps its codec](#the-caller-keeps-its-codec)).
+- The caller's own SDP is not changed: it gets rtpengine's answer, as
+  before.
+- An offer with no wideband codec goes as it is.
+- The option is off by default: a plain call keeps the caller's order.
+
+To ask for it toward one leg only, put `prefer_wideband => true` in that
+leg's `anchor_params`. `chappe_sip_media:mixer_params(16000, mixer)` has it,
+so a call into a 16 kHz room prefers wideband with no option of yours.
+
+```erlang
+Mixer = chappe_sip_media:mixer_params(16000, mixer),
+{ok, Legs} = chappe_sip:create_b2bua(Req, Res, MixerUri, #{
+    media => anchor,
+    anchor_params => #{b => Mixer}
+}).
+```
 
 ## Replace leg B
 
@@ -328,5 +367,9 @@ ok = chappe_sip_dialog:set_owner(D, Pid).
   `chappe_sip_media:stop_play/2`.
 - The kept codec: `chappe_sip_b2b_media:offer/4` (`{move, Answered}`),
   with `chappe_sip_sdp:answered/2` and `chappe_sip_sdp:codecs/2`.
+- Wideband first: `chappe_sip_sdp:prefer_wideband/1`, applied by
+  `chappe_sip_media_rtpengine:offer/4`; tests `prefer_wideband_*` in
+  `chappe_sip_b2b_relay_SUITE` and `chappe_sip_sdp_tests`,
+  `offer_prefer_wideband` in `chappe_sip_media_SUITE`.
 - Design: [B2BUA design](../design/b2bua.md).
 - Lab: `make interop-sbc` (`apps/chappe_sip/interop/sbc`).

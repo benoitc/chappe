@@ -229,7 +229,20 @@
 %%                            go through rtpengine.
 %%   anchor_params         => #{a | b => map()} rtpengine flags for the SDP
 %%                            sent to that leg, over the defaults (ICE and
-%%                            DTLS-SRTP for a WebRTC leg, plain RTP else)
+%%                            DTLS-SRTP for a WebRTC leg, plain RTP else);
+%%                            prefer_wideband => true there is the option
+%%                            below for offers toward that leg (a 16 kHz
+%%                            room's, chappe_sip_media:mixer_params/2)
+%%   prefer_wideband       => boolean() (default false): anchored, the
+%%                            call's first offer reaches rtpengine with
+%%                            each audio section's Opus, G.722 and L16 at
+%%                            16 kHz or more first, in the caller's order,
+%%                            so a phone that lists PCMU before G.722 is
+%%                            answered in wideband. The caller's own SDP
+%%                            is not changed; an offer with no wideband
+%%                            codec goes as it is; re-offers and moves
+%%                            keep the codec their party uses. Not a
+%%                            boolean: as a bad from
 %%   rewrite_sdp           => fun(Leg, offer | answer, Sdp) -> Sdp | {reject, Code}
 %%                            (or the older fun(Leg, Sdp) -> Sdp): every
 %%                            SDP from Leg before it goes on, as the leg
@@ -309,7 +322,8 @@ create_b2bua(Req, Res, Uri, Opts) ->
         chappe_sip_b2b_hdr:valid_from(Opts) andalso
             chappe_sip_call:valid_opts(Opts) andalso
             chappe_sip_b2b_transfer:valid(Opts) andalso
-            is_boolean(maps:get(conference, Opts, false))
+            is_boolean(maps:get(conference, Opts, false)) andalso
+            is_boolean(maps:get(prefer_wideband, Opts, false))
     of
         true -> check_music(Req, Res, Uri, Opts);
         false -> chappe_sip_b2b_fork:refuse(Res, badarg, Opts)

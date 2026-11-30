@@ -30,6 +30,7 @@
 ]).
 -export([
     offer_answer/1,
+    offer_prefer_wideband/1,
     play_and_dtmf/1,
     stop_play_party/1,
     capability_routing/1,
@@ -70,6 +71,7 @@
 all() ->
     [
         offer_answer,
+        offer_prefer_wideband,
         publish_anchor,
         play_and_dtmf,
         stop_play_party,
@@ -201,6 +203,26 @@ offer_answer(_Config) ->
     ?assertEqual(<<"ft-1">>, tag_of(<<"offer">>, <<"from-tag">>, Cmds)),
     ?assertEqual(<<"tt-1">>, tag_of(<<"answer">>, <<"to-tag">>, Cmds)),
     ?assertEqual(<<"call-1">>, tag_of(<<"offer">>, <<"call-id">>, Cmds)).
+
+%% prefer_wideband => true in an offer's params: rtpengine gets the
+%% offer with G.722 before PCMU, and never the key, nor in an answer.
+%% req: B2B-06
+offer_prefer_wideband(_Config) ->
+    {ok, S} = chappe_sip_media:session(identity(), #{capability => anchor}),
+    Sdp = <<
+        "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nc=IN IP4 127.0.0.1\r\n"
+        "t=0 0\r\nm=audio 4000 RTP/AVP 0 9 101\r\n"
+        "a=rtpmap:101 telephone-event/8000\r\n"
+    >>,
+    Wide = #{params => #{prefer_wideband => true}},
+    {ok, _} = chappe_sip_media:offer(S, Sdp, Wide),
+    {ok, _} = chappe_sip_media:answer(S, <<"v=0 callee-answer">>, Wide),
+    ok = chappe_sip_media:stop(S),
+    Cmds = drain_cmds(),
+    Sent = tag_of(<<"offer">>, <<"sdp">>, Cmds),
+    ?assertNotEqual(nomatch, binary:match(Sent, <<"RTP/AVP 9 0 101\r\n">>)),
+    ?assertEqual(undefined, tag_of(<<"offer">>, <<"prefer-wideband">>, Cmds)),
+    ?assertEqual(undefined, tag_of(<<"answer">>, <<"prefer-wideband">>, Cmds)).
 
 %% A call with no second leg: publish anchors the offer and the engine
 %% answers it, so there is no answer/2 to follow and the tap works straight
@@ -747,13 +769,15 @@ l16_got(Sock, N, Acc) ->
 
 %% The rtpengine flags for each side of a mixer room: none at 8 kHz; at
 %% 16 kHz the caller's offer goes to the mixer as L16 and
-%% telephone-event/16000 only, and the mixer's offer goes to an endpoint
-%% as G.722, PCMU, PCMA and telephone-event/8000.
+%% telephone-event/16000 only, its wideband codecs first, and the
+%% mixer's offer goes to an endpoint as G.722, PCMU, PCMA and
+%% telephone-event/8000.
 mixer_params(_Config) ->
     ?assertEqual(#{}, chappe_sip_media:mixer_params(8000, mixer)),
     ?assertEqual(#{}, chappe_sip_media:mixer_params(8000, endpoint)),
     ?assertEqual(
         #{
+            prefer_wideband => true,
             codec => #{
                 mask => [<<"all">>],
                 transcode => [<<"L16/16000/1">>, <<"telephone-event/16000">>]
