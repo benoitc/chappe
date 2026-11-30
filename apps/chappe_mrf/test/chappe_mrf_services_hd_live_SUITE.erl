@@ -293,7 +293,13 @@ barge_checks([{P0, _} | _] = Prompt, {ok, Five}, {ok, Hash}, Rec, Rate) when
     {_, P1} = lists:last(Prompt),
     [
         {five_in_prompt, ?REC:yes(P0 < Five andalso Five + 1000 < P1)},
-        {prompt_until_key, gaps(?PIN:from(Rec, Rate, P0, Hash - P0), Rate)},
+        %% from the window after its first: the prompt starts anywhere in
+        %% the 50 ms window it is first heard in
+        {prompt_until_key,
+            gaps(
+                ?PIN:from(Rec, Rate, P0 + ?WINDOW_MS, Hash - P0 - ?WINDOW_MS),
+                Rate
+            )},
         {stop_after_key_ms, within(P1 - Hash, 0, ?DIGIT_END_MS + ?STOP_MS)}
     ];
 barge_checks(Prompt, Five, Hash, _Rec, _Rate) ->

@@ -29,8 +29,8 @@
 %% The endpoint's owner gets {chappe_mrf, Ep, Event}: {dtmf, Digit},
 %% {hangup, Cause}, {node_down, Node}, and what it asked for with the
 %% events option of connect_caller/3 and create_endpoint/1:
-%% {playback_start, File}, {playback_stop, File, Status} (Status
-%% <<"done">> or <<"break">>),
+%% {playback_start, File}, {playback_stop, File, Status} (Status the
+%% binary "done" or "break"),
 %% {custom, Subclass, Ev} (a CUSTOM event of the channel) and
 %% {channel, Name, Ev} (any other event of the channel, by name). The
 %% notify process of a call

@@ -28,8 +28,8 @@
 %% subscribes to them on the channel's socket):
 %%
 %%   {playback_start, File}          playback_start
-%%   {playback_stop, File, Status}   playback_stop (Status: <<"done">> or
-%%                                   <<"break">>)
+%%   {playback_stop, File, Status}   playback_stop (Status: the binary
+%%                                   "done" or "break")
 %%   {custom, Subclass, Ev}          {custom, Subclass}
 %%   {channel, Name, Ev}             {channel, Name}: any other event
 %%
