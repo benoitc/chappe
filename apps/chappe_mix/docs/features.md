@@ -33,12 +33,18 @@ What chappe_mix does today, and what is planned.
   8 talkers at -6 dBFS measure -29 dB THD+N against -10 dB clipped.
 - Per-leg jitter buffer keyed by RTP timestamp: packets of any size from
   0 to 200 ms (10, 20, 30 ms...) play out as 20 ms frames, every sample once
-  (RFC 3551 4.2). Reorder repair, loss played as silence for the missing
-  packets' time only, a silence-suppression pause skipped rather than played
+  (RFC 3551 4.2). Reorder repair, loss played for the missing packets'
+  time only, a silence-suppression pause skipped rather than played
   out, late packets dropped, bounded depth, adaptive prefill after an
   underrun (a frame is never played half silent while its rest is on the
   way), restart on a new SSRC or a large jump. The mixer always sends 20 ms;
   the `ptime` leg option records what the far end sends.
+- Packet loss concealment: a tick a leg has no frame for (lost or late)
+  plays its last frame again, faded out over 60 ms, then silence; the
+  audio that comes back is faded in over 2.5 ms. Both rates, both G.711
+  laws and L16. Counted per leg (`concealed`, next to `lost` and `late`);
+  with no frame missing the output is the same bytes.
+  [Conference guide](guides/conference.md#when-a-packet-goes-missing)
 - Symmetric RTP: the far end is learnt from the first packet unless set.
   Once latched, RTP from any other address is dropped and counted, except
   from the far end itself, which moves the latch to it; `set_remote/3`

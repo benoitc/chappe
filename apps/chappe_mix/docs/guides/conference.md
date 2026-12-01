@@ -122,6 +122,35 @@ needs no new SDP. The leg's relations are dropped.
 - Moves between the same two rooms can run at the same time, in either
   direction: the rooms never wait on each other.
 
+## When a packet goes missing
+
+A leg whose packet is lost or late does not drop to silence. The mixer
+plays its last frame again, fading it out over 60 ms, then silence until
+audio comes back, and fades the returning audio in over 2.5 ms so it does
+not click. It works the same in 8 kHz and 16 kHz rooms and needs no
+option. Read the counters when you judge a call's quality.
+
+```erlang
+[#{lost := Lost, late := Late, concealed := Concealed}] =
+    [L || #{id := Id} = L <- chappe_mix:legs(Conf), Id =:= Alice].
+```
+
+- `lost`: frames whose audio never came.
+- `late`: packets that came after their time and were dropped.
+- `concealed`: ticks the leg played as concealment instead of silence.
+- The jitter buffer cannot tell a lost packet from a late one when the
+  tick comes, so it waits a tick or two first: `concealed` is often
+  higher than `lost`.
+- At most 3 ticks in a row are concealed. A gap longer than that is
+  silence past them.
+- A sender that suppresses silence gets the same 60 ms fade when it
+  stops sending.
+- With every packet on time, the room sends the same bytes as without
+  concealment.
+- The cost is in
+  [`test/audit/PERF.md`](https://github.com/benoitc/chappe/blob/main/apps/chappe_mix/test/audit/PERF.md)
+  ("Packet loss concealment").
+
 ## Inspect and stop
 
 ```erlang
