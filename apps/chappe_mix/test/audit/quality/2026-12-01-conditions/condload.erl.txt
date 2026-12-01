@@ -1,0 +1,105 @@
+%% Copyright 2026 Benoit Chesneau
+%% SPDX-License-Identifier: Apache-2.0
+%%
+%% Background 16 kHz rooms of the running demo, for the conditions runner
+%% (run-host.sh load and capacity; lib.sh condload_start/2 runs it): Count
+%% rooms from First on, odd ones on chappe_mix (native), even ones on
+%% FreeSWITCH (mod_conference), each with Members callers that join it
+%% through rtpengine as a caller of 1003 or 1004 does. A caller is
+%% chappe_mix_sip_ua (PCMU) fed by a sender group of chappe_mix_bench_load
+%% (the bench's 500 Hz tone, a packet every 20 ms). The rooms go into the
+%% demo's hd_rooms on the demo node (demo_sbc's persistent term, its
+%% demo.config), so that the demo routes them as its own rooms whatever
+%% the build. Each room's callers and then `ready ROOMS CALLERS' (or
+%% `failed ...') go to DIR/condload-FIRST.log; once DIR/condload.stop
+%% exists, every caller hangs up and the node halts.
+%%
+%% It is compiled at run time, so that rebar3 leaves it out of the build:
+%%
+%%   cp condload.erl.txt EBIN/condload.erl && erlc -o EBIN EBIN/condload.erl
+%%   erl -sname condload1 -hidden -setcookie chappe-demo -noshell \
+%%       -pa EBIN _build/default/lib/*/ebin \
+%%       -run condload main demo@localhost 10.0.0.5 5080 1 4 4 DIR
+-module(condload).
+
+-export([main/1]).
+
+main([Demo, Host, Port, First, Count, Members, Dir]) ->
+    Log = filename:join(Dir, "condload-" ++ First ++ ".log"),
+    Say = fun(Fmt, Args) ->
+        ok = file:write_file(Log, io_lib:format(Fmt ++ "~n", Args), [append])
+    end,
+    Node = list_to_atom(Demo),
+    {ok, Ip} = inet:parse_address(Host),
+    true = net_kernel:connect_node(Node),
+    _ = chappe_mix_bench_load:init(),
+    F = list_to_integer(First),
+    C = list_to_integer(Count),
+    M = list_to_integer(Members),
+    Rooms = [room(I) || I <- lists:seq(F, F + C - 1)],
+    ok = add_rooms(Node, Rooms),
+    Callers = [
+        caller(Ip, list_to_integer(Port), Room, Say)
+     || Room <- Rooms, _ <- lists:seq(1, M)
+    ],
+    Up = [U || {ok, U} <- Callers],
+    case length(Up) of
+        N when N =:= C * M -> Say("ready ~b ~b", [C, N]);
+        N -> Say("failed ~b of ~b callers up", [N, C * M])
+    end,
+    wait(filename:join(Dir, "condload.stop")),
+    [hangup(U) || U <- Up],
+    Say("stopped", []),
+    halt(0).
+
+room(I) when I rem 2 =:= 1 -> {name(<<"load-native-">>, I), native};
+room(I) -> {name(<<"load-fs-">>, I), fs}.
+
+name(Prefix, I) -> <<Prefix/binary, (integer_to_binary(I))/binary>>.
+
+%% demo_sbc:hd_room/1 finds a room by its number or its name: both are
+%% the name here
+add_rooms(Node, Rooms) ->
+    Key = {demo_sbc, cfg},
+    Cfg = rpc:call(Node, persistent_term, get, [Key]),
+    Have = maps:get(hd_rooms, Cfg, []),
+    New = [{N, N, B} || {N, B} <- Rooms, not lists:keymember(N, 1, Have)],
+    rpc:call(Node, persistent_term, put, [Key, Cfg#{hd_rooms => Have ++ New}]).
+
+%% A caller of Room: its sender group, bound on every address and seen at
+%% Ip, starts once the room has answered with where to send
+caller(Ip, Port, {Name, Backend}, Say) ->
+    {Group, Rtp} = chappe_mix_bench_load:open_group(tone, {0, 0, 0, 0}),
+    Opts = #{
+        host => Ip,
+        port => Port,
+        user => Name,
+        advertise => list_to_binary(inet:ntoa(Ip)),
+        rtp_port => Rtp
+    },
+    case chappe_mix_sip_ua:call(Opts) of
+        {ok, Ua, #{ip := RIp, port := RPort}} when
+            is_binary(RIp), is_integer(RPort)
+        ->
+            {ok, To} = inet:parse_address(binary_to_list(RIp)),
+            ok = chappe_mix_bench_load:feed(Group, [{To, RPort}]),
+            Say("~s ~s: up, rtp ~b to ~s:~b", [Name, Backend, Rtp, RIp, RPort]),
+            {ok, {Ua, Group}};
+        Other ->
+            ok = chappe_mix_bench_load:stop_group(Group),
+            Say("~s ~s: not up: ~0p", [Name, Backend, Other]),
+            {error, Other}
+    end.
+
+hangup({Ua, Group}) ->
+    ok = chappe_mix_sip_ua:hangup(Ua),
+    chappe_mix_bench_load:stop_group(Group).
+
+wait(Stop) ->
+    case filelib:is_regular(Stop) of
+        true ->
+            ok;
+        false ->
+            timer:sleep(1000),
+            wait(Stop)
+    end.
