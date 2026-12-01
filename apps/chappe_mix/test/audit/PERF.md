@@ -35,6 +35,7 @@ missed here, never redefined after the numbers arrive.
 | Latency and tick jitter in a 16 kHz room, set 2026-11-24 | the 8 kHz rows: <= 25 / 45 ms p50 / p99 added; tick p99 <= 2 ms idle | n/a | runner (`2b1734a`): p50 / p99 1.4 to 5.4 / 1.6 to 5.5 ms (8 kHz beside it: 4.9 to 5.8 / 5.0 to 5.8); idle tick p99 bucket 1 ms at both rates | met |
 | Limiter distortion at 16 kHz, set 2026-11-24 | the 8 kHz row: 8 talkers at -6 dBFS, THD+N <= -26 dB | n/a | -30.50 dB (hard clip -10.27 dB) | met |
 | rtpengine CPU per transcoded leg into a 16 kHz room, set 2026-11-24 | informational, no threshold | 2.0% of a CPU for the same three callers, relayed to the `wideband` room | 39.9% of a CPU for three callers (G.722, Opus, PCMU), about 13% a call, both its legs transcoded; load 12 to 17 | recorded |
+| Packet loss concealment, CPU, set 2026-12-01 | informational, no threshold (the plan set none) | n/a | void, load 6.5 to 8.5, on the shared gain ramp: a tick with its frame 0.01 us at either rate; a concealed tick 3.83 / 7.81 us at 8 / 16 kHz, the mean of a run of three (the first, which builds the repeat, 5.72 / 11.24 us); the frame after the run 1.09 / 1.74 us; a 4-party room with every leg on its first concealed tick 24.13 / 50.67 us, beside `mix_cost` 4 at 14.84 / 24.58 us | recorded |
 
 The numbers in the table are the quiet-box ones from "2026-10-01: native
 reference" below, minimum of the runs unless that section says otherwise.
@@ -909,3 +910,46 @@ Not timed, so not void:
   on both its legs (the caller's codec to L16 and back): 39.9% of one CPU
   on average, 51.1% at most, about 13% a call. The same callers in the
   FreeSWITCH `wideband` room, where rtpengine only relays: 2.0%.
+
+### 2026-12-01: packet loss concealment, void
+
+Every number here is **void**: other lanes' builds held the 14-CPU macOS
+box's 1-minute load average far above the 3.5 limit, and the arms ran
+with `CHAPPE_MIX_BENCH_FORCE=1`. The arm times the concealment alone, in
+one process, so the load shows as noise more than as a shift; rerun it
+on a quiet box before quoting it against a threshold. The plan set none
+for this cost: the row is informational.
+
+`plc_cost` (new in this change) and `mix_cost 4` at both rates, three
+interleaved launches, `+S 1`, each value the minimum of 5 rounds of
+20000 calls, the minimum of the three launches. Attempt 1 (integer loops
+of its own, load 10.1 to 10.8) beside attempt 2, the one kept (the fade
+on `chappe_mix_dsp:fade/4`, the gain control's ramp, and the samples from
+`chappe_mix_fmt:pcm/3`; load 6.5 to 8.5):
+
+| what | 8 kHz, attempt 1 | 8 kHz, kept | 16 kHz, attempt 1 | 16 kHz, kept |
+| --- | ---: | ---: | ---: | ---: |
+| a tick with its frame (`frame_us`) | 0.01 us | 0.01 us | 0.01 us | 0.01 us |
+| first concealed tick, which builds the repeat | 3.72 us | 5.72 us | 6.66 us | 11.24 us |
+| second concealed tick | 1.11 us | 2.76 us | 1.93 us | 5.57 us |
+| a concealed tick, mean of a run of three | 1.97 us | 3.83 us | 3.39 us | 7.81 us |
+| the frame that comes back after the run | 0.84 us | 1.09 us | 0.97 us | 1.74 us |
+| 4-party room, every leg with its frame | 0.06 us | 0.07 us | 0.05 us | 0.07 us |
+| 4-party room, every leg on its first concealed tick | 15.29 us | 24.13 us | 26.67 us | 50.67 us |
+| `mix_cost` 4 legs, the same launches | 15.84 us | 14.84 us | 25.33 us | 24.58 us |
+
+- With every frame on time, and on every tick of a pause, concealment
+  costs a record update per leg and per tick, and the bytes are the same
+  (`chappe_mix_golden_tests`: `tick_clean_golden_test_`,
+  `tick_pauses_golden_test_`).
+- The shared ramp costs about twice the loops it replaced: it scales in
+  floating point and clips every sample, and the samples go through
+  little-endian PCM. Kept, so the fade is the gain control's own code.
+- A tick on which every leg of a 4-party room conceals at once costs one
+  to two times the mix of that tick. Spread over a call, every leg
+  missing 3% of its ticks (the quality runs' burst profile) adds at most
+  4 x 0.03 x 3.9 us, 0.47 us a tick at 8 kHz, and 0.94 us at 16 kHz, 3 to
+  4% of `mix_cost` 4 (computed from the rows above, not timed); less in
+  practice, since a burst that runs the buffer dry is not concealed.
+- Whether the concealment holds the quality margins under burst loss is
+  for the Mac mini runs of this phase (`hd.sh -I`), not this box.

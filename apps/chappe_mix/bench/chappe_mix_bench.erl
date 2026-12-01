@@ -5,8 +5,8 @@
 %%
 %%   erl -noshell +S 1 -pa <ebins> -run chappe_mix_bench main <arm> [args]
 %%
-%% Arms: null, latency, loss, jitter, capacity, mix_cost, framing, dtmf,
-%% talk, ref_latency, ref_capacity. See
+%% Arms: null, latency, loss, jitter, capacity, mix_cost, plc_cost,
+%% framing, dtmf, talk, ref_latency, ref_capacity. See
 %% README.md next to this file for what each measures and how to compare
 %% two commits. Every result line starts with the arm name and ends with
 %% the load average; a line ending in VOID was taken above the load limit
@@ -33,7 +33,8 @@ main([Arm | Args]) ->
 main([]) ->
     io:format(
         "usage: -run chappe_mix_bench main "
-        "null|latency|loss|jitter|capacity|mix_cost|framing|dtmf|talk|"
+        "null|latency|loss|jitter|capacity|mix_cost|plc_cost|framing|dtmf|"
+        "talk|"
         "ref_latency|ref_capacity [args]~n"
     ),
     halt(2).
@@ -126,6 +127,17 @@ arm("mix_cost", Args, Load) ->
             _ -> [list_to_integer(A) || A <- Args]
         end,
     [mix_cost(N, Load) || N <- Ns],
+    ok;
+%% Packet loss concealment (chappe_mix_plc), at 8 kHz (PCMU) and 16 kHz
+%% (L16): a tick with its frame, what every tick of every leg pays; the
+%% first concealed tick (it builds the repeat), the second, and the mean
+%% of a run of three; the frame that comes back after the run; and a
+%% 4-party room, every leg with its frame or every leg on its first
+%% concealed tick. Args: [Iterations].
+arm("plc_cost", Args, Load) ->
+    chappe_mix_g711:init(),
+    Iter = int_arg(Args, 1, 20000),
+    [plc_cost(Rate, Iter, Load) || Rate <- [8000, 16000]],
     ok;
 %% chappe_mix against FreeSWITCH mod_conference: tones, then interleaved
 %% latency rounds. Args: [Rounds] [BurstsPerRound].
@@ -496,6 +508,50 @@ mix_cost(N, K, Load) ->
         {tick_us_max, round2(lists:max(Rounds))},
         {per_leg_us, round2(Min / N)},
         {budget_pct_one_sched, round2(Min / 200)}
+    ]).
+
+plc_cost(Rate, Iter, Load) ->
+    Codec =
+        case Rate of
+            8000 -> ulaw;
+            16000 -> l16
+        end,
+    N = Rate div 50,
+    Frame = bench_encode(Rate, [
+        round(6000 * math:sin(2 * math:pi() * 437 * I / Rate))
+     || I <- lists:seq(0, N - 1)
+    ]),
+    {_, P0} = chappe_mix_plc:next(Frame, chappe_mix_plc:new(Codec, N)),
+    Next = fun(In, P) -> element(2, chappe_mix_plc:next(In, P)) end,
+    Run = fun(P) -> Next(lost, Next(lost, Next(lost, P))) end,
+    Time = fun(F) ->
+        lists:min([
+            begin
+                {Us, ok} = timer:tc(fun() -> spin(F, Iter) end),
+                Us / Iter
+            end
+         || _ <- lists:seq(1, 5)
+        ])
+    end,
+    P1 = Next(lost, P0),
+    P3 = Run(P0),
+    Clean = Time(fun() -> _ = Next(Frame, P0) end),
+    First = Time(fun() -> _ = Next(lost, P0) end),
+    Second = Time(fun() -> _ = Next(lost, P1) end),
+    Three = Time(fun() -> _ = Run(P0) end),
+    Back = Time(fun() -> _ = Next(Frame, P3) end),
+    Legs = [P0, P0, P0, P0],
+    RoomClean = Time(fun() -> _ = [Next(Frame, P) || P <- Legs] end),
+    RoomLost = Time(fun() -> _ = [Next(lost, P) || P <- Legs] end),
+    report(plc_cost, Load, [
+        {rate, Rate},
+        {frame_us, round2(Clean)},
+        {first_concealed_us, round2(First)},
+        {next_concealed_us, round2(Second)},
+        {concealed_us, round2(Three / 3)},
+        {back_us, round2(Back)},
+        {room4_clean_us, round2(RoomClean)},
+        {room4_concealing_us, round2(RoomLost)}
     ]).
 
 mix_loop(_Tick, _Frames, 0) ->

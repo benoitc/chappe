@@ -46,6 +46,8 @@
     events_sent = 0 :: non_neg_integer(),
     name :: binary() | undefined,
     jbuf :: chappe_mix_jbuf:jbuf(),
+    %% what the leg plays on a tick its jitter buffer has no frame for
+    plc :: chappe_mix_plc:plc(),
     sess :: chappe_mix_session:session(),
     tx = 0 :: non_neg_integer(),
     bad = 0 :: non_neg_integer(),

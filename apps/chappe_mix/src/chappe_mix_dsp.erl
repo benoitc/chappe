@@ -26,7 +26,7 @@
 -module(chappe_mix_dsp).
 
 -export([new/0, new/1, add/3, add_level/3, mixed/1, silence/0]).
--export([encode/4, pcm/1, pcm/2]).
+-export([encode/4, pcm/1, pcm/2, fade/4]).
 
 -export_type([sum/0, mixed/0, frame/0]).
 
@@ -134,6 +134,25 @@ encode(Sum, OutLaw, Less, Gain) ->
         chappe_mix_g711:encoder(OutLaw),
         tuple_size(Sum),
         Gain
+    ).
+
+%% Samples scaled by a gain that moves from From to To across them, and
+%% encoded in Codec: sample I of N (from 1) takes From + (To - From) * I /
+%% N, through the gain control's own ramp, so nothing is called per
+%% sample and what would not fit is clipped. At a gain of 1.0 to 1.0 it
+%% encodes the samples as they are. chappe_mix_plc fades with it.
+-spec fade(chappe_mix_fmt:codec(), [integer()], float(), float()) -> binary().
+fade(l16, Xs, From, To) ->
+    ramp_l16(Xs, From, To - From, float(length(Xs)), 1, <<>>);
+fade(Law, Xs, From, To) ->
+    ramp(
+        Xs,
+        chappe_mix_g711:encoder(Law),
+        From,
+        To - From,
+        float(length(Xs)),
+        1,
+        <<>>
     ).
 
 %% The whole sum of an 8 kHz room as PCM: see pcm/2.
