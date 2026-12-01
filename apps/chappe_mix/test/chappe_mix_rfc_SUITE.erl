@@ -96,8 +96,10 @@ end_per_suite(_Config) ->
 %% Leg A sends one fixed frame of 160 G.711 octets covering both signs,
 %% behind two CSRCs and a header extension; leg B, the only listener,
 %% hears A alone, so every mixed packet it gets is that frame (the one
-%% mu-law negative zero, 0x7F, comes back as 0xFF), silence, or, on a
-%% tick a late packet of A's missed, what the concealment makes of it. A wrong
+%% mu-law negative zero, 0x7F, comes back as 0xFF) or silence, except
+%% around the one packet A never sends (30, while 31 is already there):
+%% that tick carries the frame's concealment and the next one its
+%% cross-faded return, nothing else is concealed. A wrong
 %% payload offset past the extension, a codec table with a wrong sign or
 %% a sample that is not one octet all change the bytes. Every packet is
 %% 160 octets of payload for 20 ms. The extension A sent is not carried
@@ -130,7 +132,9 @@ octets_through(Law) ->
     {ok, Conf} = chappe_mix:start(#{law => Law}),
     {SA, PA} = open(),
     {SB, PB} = open(),
-    {ok, _, #{port := MA}} = chappe_mix:add_leg(Conf, #{remote => {?LO, PA}}),
+    {ok, LA, #{port := MA}} = chappe_mix:add_leg(
+        Conf, #{remote => {?LO, PA}}
+    ),
     {ok, _, _} = chappe_mix:add_leg(Conf, #{remote => {?LO, PB}}),
     Frame = frame(Law),
     Pkts = [
@@ -145,8 +149,12 @@ octets_through(Law) ->
         })
      || N <- lists:seq(1, 50)
     ],
-    stream(SA, {?LO, MA}, Pkts),
+    stream_slots(SA, {?LO, MA}, one_lost(Pkts)),
     timer:sleep(100),
+    [#{lost := Lost, concealed := Concealed}] = [
+        L
+     || #{id := Id} = L <- chappe_mix:legs(Conf), Id =:= LA
+    ],
     ok = chappe_mix:stop(Conf),
     Raw = drain(SB),
     Heard = [P || {_, #{payload := P}} <- rtp_in(Raw)],
@@ -159,19 +167,21 @@ octets_through(Law) ->
     ],
     Expect = expected(Law, Frame),
     Silence = binary:copy(silence(Law), 160),
-    Concealed = [expected(Law, C) || C <- concealed(Law, Frame, 160)],
-    ct:log("~p: ~p packets, ~p the frame, ~p concealed", [
+    [C30, R31] = [expected(Law, X) || X <- concealed(Law, Frame, 160)],
+    ct:log("~p: ~p packets, ~p the frame, lost ~p, concealed ~p", [
         Law,
         length(Heard),
         length([P || P <- Heard, P =:= Expect]),
-        length([P || P <- Heard, lists:member(P, Concealed)])
+        Lost,
+        Concealed
     ]),
     ?assertEqual([160], lists:usort([byte_size(P) || P <- Heard])),
     ?assertEqual(
-        [],
-        [P || P <- Heard, not lists:member(P, [Expect, Silence | Concealed])]
+        lists:duplicate(29, Expect) ++ [C30, R31] ++
+            lists:duplicate(19, Expect),
+        [P || P <- Heard, P =/= Silence]
     ),
-    ?assert(length([P || P <- Heard, P =:= Expect]) >= 10),
+    ?assertMatch({1, 1}, {Lost, Concealed}),
     [gen_udp:close(S) || S <- [SA, SB]].
 
 %% 160 codes over both signs: mu-law 0x00..0x9F, A-law 0x60..0xFF.
@@ -185,24 +195,23 @@ norm(16#7F) -> 16#FF;
 norm(C) -> C.
 
 %% What the concealment (chappe_mix_plc) makes of a sender's steady frame
-%% of Samples samples when its packets are late or lost: the 1 to 3
-%% frames standing in for them, and the frame it comes back with after 1
-%% to 4 ticks without one.
+%% of Samples samples when one of its packets is lost: the frame that
+%% stands in for it, and the cross-faded frame after it.
 concealed(Codec, Frame, Samples) ->
-    lists:usort(
-        lists:append([
-            begin
-                Ins = [Frame] ++ lists:duplicate(K, silence) ++ [Frame],
-                {Outs, _} = lists:mapfoldl(
-                    fun chappe_mix_plc:next/2,
-                    chappe_mix_plc:new(Codec, Samples),
-                    Ins
-                ),
-                [O || O <- tl(Outs), O =/= silence]
-            end
-         || K <- lists:seq(1, 4)
-        ])
-    ).
+    {[_, C, R], _} = lists:mapfoldl(
+        fun chappe_mix_plc:next/2,
+        chappe_mix_plc:new(Codec, Samples),
+        [Frame, lost, Frame]
+    ),
+    [C, R].
+
+%% Packets one a slot (20 ms), but for packet 30, never sent: packet 31
+%% goes with 29, so whatever the timing of the slots the mixer's buffer
+%% holds 31 when 30 is due and knows 30 lost, and slots 30 and 31 are
+%% empty.
+one_lost(Pkts) ->
+    {Before, [P29, _P30, P31 | After]} = lists:split(28, Pkts),
+    [[P] || P <- Before] ++ [[P29, P31], [], []] ++ [[P] || P <- After].
 
 silence(ulaw) -> <<16#FF>>;
 silence(alaw) -> <<16#D5>>.
@@ -429,8 +438,8 @@ framing_run(Ptime, ListenMs) ->
 %% a second in between, as after a pause), under the mixer's SSRC with A's as the CSRC,
 %% within a tick of A sending it. Its sequence numbers step by one across
 %% audio and events. C gets no event, D gets '1' and not '#'. The events
-%% are not mixed: every audio packet B and C get is A's frame, silence,
-%% or the concealment of A's frame.
+%% are not mixed: every audio packet B and C get is A's frame or silence;
+%% the audio the events took the place of is not concealed.
 %% A payload type nobody negotiated (97) is still dropped.
 %% req: R4733-001 R4733-002 R4733-003 R4733-004 R4733-005 R4733-006
 %% req: R4733-007 R4733-008 R4733-009 R3550-006
@@ -506,8 +515,12 @@ dtmf_forwarded(_Config) ->
     Sent = stream_timed(SA, {?LO, MA}, Plan),
     timer:sleep(100),
     #{ssrc := Mine} = leg(Conf, LB),
-    #{events := EventsIn, other_pt := OtherIn} = leg(Conf, LA),
+    #{events := EventsIn, other_pt := OtherIn, concealed := Concealed} = leg(
+        Conf, LA
+    ),
     ok = chappe_mix:stop(Conf),
+    %% the audio the events stood in for is a pause, never concealed
+    ?assertEqual(0, Concealed),
     B = rtp_recorded(RB),
     C = rtp_recorded(RC),
     D = rtp_recorded(RD),
@@ -561,15 +574,11 @@ dtmf_forwarded(_Config) ->
         lists:usort([E || {_, #{pt := 101, payload := <<E, _/binary>>}} <- D])
     ),
     ?assertEqual(6, length([x || {_, #{pt := 101}} <- D])),
-    %% never mixed: the audio is A's frame, silence, or the concealment
-    %% of A's frame on the ticks its events took the place of
+    %% never mixed: the audio is A's frame or silence, never a
+    %% concealment of the audio the events took the place of
     Expect = expected(ulaw, Frame),
     Silent = binary:copy(<<16#FF>>, 160),
-    Allowed = [
-        Expect,
-        Silent
-        | [expected(ulaw, Cf) || Cf <- concealed(ulaw, Frame, 160)]
-    ],
+    Allowed = [Expect, Silent],
     [
         ?assertEqual(
             [], [
@@ -1265,7 +1274,8 @@ signed32(X) ->
 %% two octets always differ (and negative ones, so the sign is in the top
 %% octet); leg B, the only listener, hears A alone, so every mixed packet
 %% it gets is that frame octet for octet, most significant octet first,
-%% silence, or its concealment on a tick a late packet missed. Read or written little-endian, a sample would come back
+%% or silence, but for the concealment and return around the one packet
+%% A never sends, as in the G.711 case. Read or written little-endian, a sample would come back
 %% with its octets swapped. Every packet is 640 octets on the leg's
 %% payload type, 20 ms at 16 kHz, its timestamp 320 on from the last.
 %% req: R3551-063 R3551-035 R3551-030
@@ -1273,7 +1283,7 @@ l16_octets_through_the_mix(_Config) ->
     {ok, Conf} = chappe_mix:start(#{rate => 16000}),
     {SA, PA} = open(),
     {SB, PB} = open(),
-    {ok, _, #{port := MA}} = chappe_mix:add_leg(
+    {ok, LA, #{port := MA}} = chappe_mix:add_leg(
         Conf, #{remote => {?LO, PA}, pt => 97}
     ),
     {ok, _, _} = chappe_mix:add_leg(Conf, #{remote => {?LO, PB}, pt => 98}),
@@ -1291,26 +1301,31 @@ l16_octets_through_the_mix(_Config) ->
         rtp(#{pt => 97, seq => N, ts => N * 320, ssrc => 16#A, payload => Frame})
      || N <- lists:seq(1, 50)
     ],
-    stream(SA, {?LO, MA}, Pkts),
+    stream_slots(SA, {?LO, MA}, one_lost(Pkts)),
     timer:sleep(100),
+    [#{lost := Lost, concealed := Concealed}] = [
+        L
+     || #{id := Id} = L <- chappe_mix:legs(Conf), Id =:= LA
+    ],
     ok = chappe_mix:stop(Conf),
     Heard = rtp_in(drain(SB)),
     [gen_udp:close(S) || S <- [SA, SB]],
     Payloads = [P || {_, #{payload := P}} <- Heard],
     Silence = <<0:(640 * 8)>>,
-    Concealed = concealed(l16, Frame, 320),
-    ct:log("~p packets, ~p the frame, ~p concealed", [
+    [C30, R31] = concealed(l16, Frame, 320),
+    ct:log("~p packets, ~p the frame, lost ~p, concealed ~p", [
         length(Payloads),
         length([P || P <- Payloads, P =:= Frame]),
-        length([P || P <- Payloads, lists:member(P, Concealed)])
+        Lost,
+        Concealed
     ]),
     ?assertEqual([98], lists:usort([PT || {_, #{pt := PT}} <- Heard])),
     ?assertEqual([640], lists:usort([byte_size(P) || P <- Payloads])),
     ?assertEqual(
-        [],
-        [P || P <- Payloads, not lists:member(P, [Frame, Silence | Concealed])]
+        lists:duplicate(29, Frame) ++ [C30, R31] ++ lists:duplicate(19, Frame),
+        [P || P <- Payloads, P =/= Silence]
     ),
-    ?assert(length([P || P <- Payloads, P =:= Frame]) >= 10),
+    ?assertMatch({1, 1}, {Lost, Concealed}),
     Steps = [
         (T1 - T0) band 16#FFFFFFFF
      || {{_, #{ts := T0}}, {_, #{ts := T1}}} <- lists:zip(
@@ -1472,6 +1487,21 @@ open() ->
     {ok, S} = gen_udp:open(0, [binary, {ip, ?LO}, {active, true}]),
     {ok, P} = inet:port(S),
     {S, P}.
+
+%% A slot every 20 ms from Sock, each sending its packets back to back;
+%% returns when the last is sent.
+stream_slots(Sock, {Ip, Port}, Slots) ->
+    T0 = erlang:monotonic_time(millisecond),
+    lists:foldl(
+        fun(Pkts, K) ->
+            wait_until(T0 + 20 * K),
+            [ok = gen_udp:send(Sock, Ip, Port, Pkt) || Pkt <- Pkts],
+            K + 1
+        end,
+        0,
+        Slots
+    ),
+    ok.
 
 %% One packet every 20 ms from Sock; returns when the last is sent.
 stream(Sock, {Ip, Port}, Pkts) ->

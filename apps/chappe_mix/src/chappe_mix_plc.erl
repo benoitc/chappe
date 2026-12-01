@@ -2,8 +2,8 @@
 %% SPDX-License-Identifier: Apache-2.0
 %%
 %% @doc Packet loss concealment for one leg, as plain data: what the leg
-%% plays on a tick its jitter buffer (chappe_mix_jbuf) has no frame for,
-%% whether the packet was lost or is only late.
+%% plays on a tick whose frame its jitter buffer (chappe_mix_jbuf) knows
+%% is lost, or will come too late to play.
 %%
 %%   - The last frame that played is repeated, faded down from full level
 %%     to nothing over three frames (60 ms at either rate). Past them, the
@@ -16,16 +16,28 @@
 %%     its first 2.5 ms from where the concealment would have gone on (from
 %%     nothing once it ran out), so the return does not click either.
 %%
-%% Nothing else is touched: a frame that comes on its tick, after one that
-%% did, plays as it came, byte for byte, and a tick before the leg's first
-%% frame is silence, as before. The work is on linear samples: a G.711
-%% frame is decoded through its law's table and the result encoded back
-%% (an 8 kHz room), an L16 frame read and written big-endian (16 kHz). A
-%% frame shorter than the room's is silence past its end, as in the mix.
-%% test/audit/PERF.md ("Concealment") has the cost.
+%% Only a loss starts it. A tick the buffer has no frame for because it
+%% ran dry is a late packet, a pause in the sender's talk (silence
+%% suppression, RFC 3551 4.1) or the start of the stream, and the next
+%% packet alone tells them apart: right after a frame that tick is
+%% silence, as it was before concealment, and it ends concealment, so the
+%% frame after it plays as it comes. Inside a concealment that a loss
+%% started, it is concealed like the loss. A pause ends concealment at
+%% once: the time of audio the sender replaced with comfort noise or an
+%% RFC 4733 event (the buffer says pause), or the leg seeing such a packet
+%% or one with the marker bit (pause/1). The first frame of a talk spurt
+%% plays as it came.
+%%
+%% So with nothing lost, every frame plays as it came, byte for byte, and
+%% every tick without one is silence, as before. The work is on linear
+%% samples: a G.711 frame is decoded through its law's table and the
+%% result encoded back (an 8 kHz room), an L16 frame read and written
+%% big-endian (16 kHz). A frame shorter than the room's is silence past
+%% its end, as in the mix. test/audit/PERF.md ("Packet loss concealment")
+%% has the cost.
 -module(chappe_mix_plc).
 
--export([new/2, next/2, stats/1]).
+-export([new/2, next/2, pause/1, stats/1]).
 
 -export_type([plc/0]).
 
@@ -39,10 +51,11 @@
     blend :: pos_integer(),
     %% the last frame that played, as it came; undefined before the first
     last :: binary() | undefined,
-    %% ticks in a row without a frame since it, counted up to RUN + 1
-    run = 0 :: non_neg_integer(),
+    %% ticks without a frame since it, counted up to RUN; idle when there
+    %% is nothing to conceal: before the first frame, after a pause
+    run = idle :: idle | non_neg_integer(),
     %% what the repeats are made of: last's samples, their start blended
-    %% from their end; made on the first tick without a frame
+    %% from their end; made on the first lost tick
     unit = [] :: [integer()],
     concealed = 0 :: non_neg_integer()
 }).
@@ -55,20 +68,29 @@
 new(Codec, Frame) ->
     #plc{codec = Codec, frame = Frame, blend = max(1, Frame div 8)}.
 
-%% What the leg plays this tick, given what its jitter buffer popped.
--spec next(binary() | silence, plc()) -> {binary() | silence, plc()}.
-next(silence, #plc{last = undefined} = P) ->
-    {silence, P};
-next(silence, #plc{run = Run} = P) when Run >= ?RUN ->
-    {silence, P#plc{run = ?RUN + 1}};
-next(silence, #plc{run = 0} = P) ->
-    conceal(P#plc{unit = unit(P)});
-next(silence, P) ->
-    conceal(P);
-next(Payload, #plc{run = 0} = P) ->
-    {Payload, P#plc{last = Payload}};
+%% What the leg plays this tick, given what its jitter buffer popped
+%% (chappe_mix_jbuf:pop_why/1).
+-spec next(binary() | {start, binary()} | lost | pause | wait, plc()) ->
+    {binary() | silence, plc()}.
+next(lost, P) ->
+    lost(P);
+next(wait, P) ->
+    wait(P);
+next(pause, P) ->
+    {silence, pause(P)};
+next({start, Payload}, P) ->
+    %% the first frame of a talk spurt: after a pause, not a loss
+    {Payload, P#plc{last = Payload, run = 0, unit = []}};
+next(Payload, #plc{run = Run} = P) when Run =:= idle; Run =:= 0 ->
+    {Payload, P#plc{last = Payload, run = 0}};
 next(Payload, P) ->
     {resume(Payload, P), P#plc{last = Payload, run = 0, unit = []}}.
+
+%% The sender stopped talking: nothing is concealed until a frame plays,
+%% and that frame plays as it comes.
+-spec pause(plc()) -> plc().
+pause(P) ->
+    P#plc{run = idle, unit = []}.
 
 %% concealed: the ticks played as concealment.
 -spec stats(plc()) -> #{concealed := non_neg_integer()}.
@@ -77,36 +99,34 @@ stats(#plc{concealed = N}) ->
 
 %% ---- concealing ----
 
-%% Tick Run + 1 of the run: the repeat at the fade's point. Sample I
-%% (from 1) of frame K (from 1) takes the gain 1 - ((K - 1) * Frame + I) /
-%% (3 * Frame), so the gain falls by the same step at every sample and is
-%% 0 on the last sample of the third frame.
-conceal(#plc{run = Run, frame = F, unit = Unit} = P) ->
-    Out = fade(P#plc.codec, Unit, 3 * F - Run * F - 1, 3 * F),
-    {Out, P#plc{run = Run + 1, concealed = P#plc.concealed + 1}}.
+lost(#plc{run = idle} = P) ->
+    {silence, P};
+lost(#plc{run = Run} = P) when Run >= ?RUN ->
+    {silence, P};
+lost(#plc{run = 0} = P) ->
+    conceal(P#plc{unit = unit(P)});
+lost(P) ->
+    conceal(P).
 
-fade(l16, Unit, W, D) ->
-    fade_l16(Unit, W, D, <<>>);
-fade(Law, Unit, W, D) ->
-    fade_law(Unit, chappe_mix_g711:encoder(Law), W, D, <<>>).
+wait(#plc{run = Run} = P) when Run =:= idle; Run =:= 0; Run >= ?RUN ->
+    {silence, pause(P)};
+wait(P) ->
+    conceal(P).
 
-fade_l16([], _W, _D, Acc) ->
-    Acc;
-fade_l16([X | Xs], W, D, Acc) ->
-    S = X * W div D,
-    fade_l16(Xs, W - 1, D, <<Acc/binary, S:16/signed-big>>).
+%% Tick Run + 1 without a frame: the repeat at its point of the fade, the
+%% gain falling by the same step at every sample, from 1 to 0 over the
+%% three frames.
+conceal(#plc{run = Run} = P) ->
+    {repeat(Run, P), P#plc{run = Run + 1, concealed = P#plc.concealed + 1}}.
 
-fade_law([], _Enc, _W, _D, Acc) ->
-    Acc;
-fade_law([X | Xs], Enc, W, D, Acc) ->
-    S = X * W div D,
-    fade_law(Xs, Enc, W - 1, D, <<Acc/binary, (element(S + 32769, Enc))>>).
+repeat(Run, #plc{codec = Codec, unit = Unit}) ->
+    chappe_mix_dsp:fade(Codec, Unit, 1 - Run / ?RUN, 1 - (Run + 1) / ?RUN).
 
 %% The last frame's samples, the first Blend of them going from the end
 %% of the frame played backwards (its last sample first) to the frame's
 %% own start.
 unit(#plc{last = Last, frame = F, blend = B} = P) ->
-    Xs = samples(P#plc.codec, Last, F),
+    Xs = samples(P#plc.codec, F, Last),
     T = list_to_tuple(Xs),
     {Head, Rest} = lists:split(B, Xs),
     mix(
@@ -122,36 +142,23 @@ mix(_As, _Bs, _I, _D, Tail) ->
 
 %% ---- resuming ----
 
-%% The frame after a run: its first Blend samples cross-faded from where
-%% the concealment would have gone on, the rest as it came.
+%% The frame after a concealment: its first Blend samples cross-faded
+%% from where the concealment would have gone on, the rest as it came.
 resume(Payload, #plc{codec = Codec, blend = B} = P) ->
     W = chappe_mix_fmt:width(Codec),
     N = min(B, byte_size(Payload) div W),
     <<Head:(N * W)/binary, Rest/binary>> = Payload,
-    Xs = mix(going_on(P, N), samples(Codec, Head, N), 1, B + 1, []),
-    <<(encode(Codec, Xs))/binary, Rest/binary>>.
+    Xs = mix(going_on(P, N), samples(Codec, N, Head), 1, B + 1, []),
+    <<(chappe_mix_dsp:fade(Codec, Xs, 1.0, 1.0))/binary, Rest/binary>>.
 
-%% The next N samples of the concealment after the run: the repeat at
-%% the fade's point, nothing once the fade is done.
+%% The next N samples of the concealment: the start of the repeat it
+%% would have played next, nothing once the fade is done.
 going_on(#plc{run = Run}, N) when Run >= ?RUN ->
     lists:duplicate(N, 0);
-going_on(#plc{run = Run, frame = F, unit = Unit}, N) ->
-    D = 3 * F,
-    W0 = D - Run * F - 1,
-    [
-        X * (W0 - I) div D
-     || {I, X} <- lists:enumerate(0, lists:sublist(Unit, N))
-    ].
+going_on(#plc{run = Run, frame = F, codec = Codec} = P, N) ->
+    lists:sublist(samples(Codec, F, repeat(Run, P)), N).
 
-%% ---- the format ----
-
-%% N linear samples of a payload, silence past its end.
-samples(Codec, Payload, N) ->
-    Xs = decode(Codec, Payload),
-    Xs ++ lists:duplicate(max(0, N - length(Xs)), 0).
-
-decode(l16, Pcm) -> [X || <<X:16/signed-big>> <= Pcm];
-decode(Law, Codes) -> chappe_mix_g711:decode_frame(Law, Codes).
-
-encode(l16, Xs) -> <<<<X:16/signed-big>> || X <- Xs>>;
-encode(Law, Xs) -> chappe_mix_g711:encode_frame(Law, Xs).
+%% The first Frame linear samples of a payload, silence past its end.
+samples(Codec, Frame, Payload) ->
+    Pcm = chappe_mix_fmt:pcm(Codec, Frame, Payload),
+    [X || <<X:16/little-signed>> <= binary:part(Pcm, 0, 2 * Frame)].

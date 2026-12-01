@@ -45,7 +45,8 @@
 %% stream.
 -module(chappe_mix_jbuf).
 
--export([new/1, new/2, new/3, new/4, push/4, push/5, pop/1, stats/1]).
+-export([new/1, new/2, new/3, new/4, push/4, push/5, stand_in/3, spurt/3]).
+-export([pop/1, pop_why/1, stats/1]).
 
 -export_type([jbuf/0]).
 
@@ -55,6 +56,8 @@
 -define(RESYNC, 3000).
 %% frames played without an underrun before a grown prefill shrinks: 10 s
 -define(SHRINK, 500).
+%% stand-ins kept at most: 5 s of events
+-define(STOOD, 256).
 
 -record(jbuf, {
     depth :: pos_integer(),
@@ -89,7 +92,12 @@
     steady = 0 :: non_neg_integer(),
     shrunk = 0 :: non_neg_integer(),
     %% whether a grown prefill shrinks (opt-in until measured)
-    shrink = false :: boolean()
+    shrink = false :: boolean(),
+    %% extended sequence numbers of the stream's packets that were not
+    %% audio (stand_in/3), and of those that start a talk spurt
+    %% (spurt/3), past the last one played
+    stood = [] :: [integer()],
+    starts = [] :: [integer()]
 }).
 
 -opaque jbuf() :: #jbuf{}.
@@ -140,6 +148,39 @@ push(Ssrc, Seq, Payload, #jbuf{frame = F} = J) ->
     {Whole, _} = whole(Payload, J),
     restart(Ssrc, Seq, Seq * F, Whole, F, J).
 
+%% A packet of the stream that is not audio, on sequence number Seq:
+%% comfort noise, an RFC 4733 event, any other payload type. The audio
+%% missing for it is a pause in the sender's talk, not a loss: what the
+%% buffer plays does not change, pop_why/1 says pause instead of lost for
+%% that time.
+-spec stand_in(non_neg_integer(), 0..65535, jbuf()) -> jbuf().
+stand_in(Ssrc, Seq, #jbuf{ssrc = Ssrc, next = Next} = J) when
+    Next =/= undefined
+->
+    J#jbuf{stood = note(Seq, J#jbuf.stood, J)};
+stand_in(_Ssrc, _Seq, J) ->
+    J.
+
+%% The audio packet Seq, already pushed, has the marker bit: the first of
+%% a talk spurt (RFC 3551 4.1). pop_why/1 says {start, Frame} for the
+%% frame that plays it.
+-spec spurt(non_neg_integer(), 0..65535, jbuf()) -> jbuf().
+spurt(Ssrc, Seq, #jbuf{ssrc = Ssrc, next = Next} = J) when
+    Next =/= undefined
+->
+    J#jbuf{starts = note(Seq, J#jbuf.starts, J)};
+spurt(_Ssrc, _Seq, J) ->
+    J.
+
+%% Seq, extended, added to Seqs, those already played dropped.
+note(Seq, Seqs, J) ->
+    Ext = chappe_mix_rtp:extend_seq(Seq, J#jbuf.last_seq),
+    Kept = [S || S <- Seqs, not played_seq(S, J)],
+    lists:sublist([Ext | Kept], ?STOOD).
+
+played_seq(S, #jbuf{prev = {Played, _}}) -> S =< Played;
+played_seq(_S, #jbuf{prev = undefined}) -> false.
+
 %% A packet of samples (one octet each for G.711, two for L16), placed by
 %% timestamp. A trailing part of a sample is not a sample.
 -spec push(non_neg_integer(), 0..65535, 0..16#FFFFFFFF, binary(), jbuf()) ->
@@ -166,14 +207,37 @@ whole(Payload, #jbuf{width = W}) ->
     {binary:part(Payload, 0, N * W), N}.
 
 -spec pop(jbuf()) -> {binary() | silence, jbuf()}.
-pop(#jbuf{next = undefined} = J) ->
-    {silence, J};
-pop(#jbuf{playing = false, prefill = Prefill, frame = F} = J) ->
+pop(J0) ->
+    case pop_why(J0) of
+        {lost, J} -> {silence, J};
+        {pause, J} -> {silence, J};
+        {wait, J} -> {silence, J};
+        {{start, Frame}, J} -> {Frame, J};
+        Played -> Played
+    end.
+
+%% pop/1, saying why a tick has no frame, and which frame starts a talk
+%% spurt; what plays is the same.
+%%
+%%   - lost: the stream's audio for the tick is missing while later audio
+%%     is there: the packet was lost, or will come too late to play;
+%%   - pause: the same, but the sender sent something else in place of
+%%     the audio (stand_in/3): comfort noise, an RFC 4733 event;
+%%   - wait: the buffer ran dry or holds its prefill, which a late
+%%     packet, a pause in the sender's talk and the start of the stream
+%%     all look like until the next packet tells them apart;
+%%   - {start, Frame}: a frame that begins after the buffer jumped over a
+%%     pause in the sender's talk.
+-spec pop_why(jbuf()) ->
+    {binary() | {start, binary()} | lost | pause | wait, jbuf()}.
+pop_why(#jbuf{next = undefined} = J) ->
+    {wait, J};
+pop_why(#jbuf{playing = false, prefill = Prefill, frame = F} = J) ->
     case buffered(J) < Prefill * F of
-        true -> {silence, underrun_tick(J)};
+        true -> {wait, underrun_tick(J)};
         false -> steady(play(J))
     end;
-pop(J) ->
+pop_why(J) ->
     steady(play(J)).
 
 -spec stats(jbuf()) -> #{atom() => non_neg_integer()}.
@@ -208,7 +272,7 @@ steady({Frame, #jbuf{steady = N} = J}) ->
 %% Drop the next frame's worth of samples, if a whole one is buffered.
 skip(#jbuf{chunks = Chunks, frame = F} = J) ->
     case buffered(J) >= F andalso next_frame(J) of
-        {done, _, Pos, Prev1, _, _} -> played(Pos, Prev1, Chunks, J);
+        {done, _, Pos, Prev1, _, _, _} -> played(Pos, Prev1, Chunks, J);
         _ -> J
     end.
 
@@ -216,60 +280,114 @@ skip(#jbuf{chunks = Chunks, frame = F} = J) ->
 play(#jbuf{next = Next, chunks = Chunks, frame = F} = J) ->
     case maps:find(Next, Chunks) of
         {ok, {Seq, Payload, F}} ->
-            {Payload,
+            {
+                start(lists:member(Seq, J#jbuf.starts), Payload),
                 played(
                     Next + F, {Seq, F}, maps:remove(Next, Chunks), J
-                )};
+                )
+            };
         _ ->
             assemble(J)
     end.
 
-%% The next frame's samples from the playout point (see frame/8).
+%% The next frame's samples from the playout point (see frame/9).
 next_frame(#jbuf{next = Next, chunks = Chunks, prev = Prev} = J) ->
     Sorted = lists:keysort(1, maps:to_list(Chunks)),
     Fmt = {J#jbuf.fill, J#jbuf.width},
-    frame(Sorted, Next, J#jbuf.frame, Prev, Fmt, [], false, false).
+    frame(Sorted, Next, J#jbuf.frame, Prev, Fmt, [], false, false, false).
 
 assemble(#jbuf{chunks = Chunks} = J) ->
     case next_frame(J) of
-        {done, _Acc, Pos, Prev1, false, true} ->
-            %% nothing of the stream in this frame: lost
-            {silence, (played(Pos, Prev1, Chunks, J))#jbuf{
+        {done, _Acc, Pos, Prev1, false, true, _} ->
+            %% nothing of the stream in this frame: lost, unless the
+            %% sender sent something else in its place
+            {why_lost(J), (played(Pos, Prev1, Chunks, J))#jbuf{
                 lost = J#jbuf.lost + 1
             }};
-        {done, Acc, Pos, Prev1, Taken, Filled} when Taken ->
+        {done, Acc, Pos, Prev1, Taken, Filled, Jumped} when Taken ->
             Lost =
                 case Filled of
                     true -> J#jbuf.lost + 1;
                     false -> J#jbuf.lost
                 end,
             Frame = iolist_to_binary(lists:reverse(Acc)),
-            {Frame, (played(Pos, Prev1, Chunks, J))#jbuf{lost = Lost}};
+            Start = Jumped orelse starts(Pos, J),
+            {start(Start, Frame), (played(Pos, Prev1, Chunks, J))#jbuf{
+                lost = Lost
+            }};
         short ->
-            {silence, underrun(J)}
+            {wait, underrun(J)}
     end.
 
+%% The time a lost frame stood for was a pause when a packet that was not
+%% audio has a sequence number between the last packet played and the next
+%% one there.
+why_lost(#jbuf{stood = []}) ->
+    lost;
+why_lost(#jbuf{prev = {PSeq, _}, stood = Stood} = J) ->
+    Seq = next_seq(J),
+    case lists:any(fun(S) -> S > PSeq andalso S < Seq end, Stood) of
+        true -> pause;
+        false -> lost
+    end;
+why_lost(_J) ->
+    lost.
+
+%% The sequence number of the first packet past the playout point.
+next_seq(#jbuf{next = Next, chunks = Chunks}) ->
+    maps:fold(
+        fun
+            (Ts, {Seq, _, Dur}, Min) when Ts + Dur > Next -> min(Seq, Min);
+            (_Ts, _Chunk, Min) -> Min
+        end,
+        infinity,
+        Chunks
+    ).
+
+%% Whether a packet played from the playout point to Pos starts a talk
+%% spurt.
+starts(_Pos, #jbuf{starts = []}) ->
+    false;
+starts(Pos, #jbuf{next = Next, chunks = Chunks, starts = Starts}) ->
+    maps:fold(
+        fun(Ts, {Seq, _, Dur}, Acc) ->
+            Acc orelse
+                (Ts < Pos andalso Ts + Dur > Next andalso
+                    lists:member(Seq, Starts))
+        end,
+        false,
+        Chunks
+    ).
+
+start(true, Frame) -> {start, Frame};
+start(false, Frame) -> Frame.
+
 %% Fill Need samples from Pos on. Returns {done, Acc, NextPos, Prev,
-%% Taken, Filled} or short when the stream runs out first.
-frame(_Chunks, Pos, 0, Prev, _Fill, Acc, Taken, Filled) ->
-    {done, Acc, Pos, Prev, Taken, Filled};
-frame([], _Pos, _Need, _Prev, _Fill, _Acc, _Taken, _Filled) ->
+%% Taken, Filled, Jumped}, Jumped when it skipped a pause in the sender's
+%% talk, or short when the stream runs out first.
+frame(_Chunks, Pos, 0, Prev, _Fill, Acc, Taken, Filled, Jumped) ->
+    {done, Acc, Pos, Prev, Taken, Filled, Jumped};
+frame([], _Pos, _Need, _Prev, _Fill, _Acc, _Taken, _Filled, _Jumped) ->
     short;
 frame(
-    [{Ts, {_, _, Dur}} | Rest], Pos, Need, Prev, Fill, Acc, Taken, Filled
+    [{Ts, {_, _, Dur}} | Rest], Pos, Need, Prev, Fill, Acc, Taken, Filled, Jm
 ) when
     Ts + Dur =< Pos
 ->
-    frame(Rest, Pos, Need, Prev, Fill, Acc, Taken, Filled);
+    frame(Rest, Pos, Need, Prev, Fill, Acc, Taken, Filled, Jm);
 frame(
-    [{Ts, {Seq, Bin, Dur}} | _] = Chunks, Pos, Need, _Prev, Fill, Acc, _, F
+    [{Ts, {Seq, Bin, Dur}} | _] = Chunks, Pos, Need, _Prev, Fill, Acc, _, F, Jm
 ) when
     Ts =< Pos
 ->
     N = min(Need, Ts + Dur - Pos),
     Part = samples(Bin, Pos - Ts, N, Fill),
-    frame(Chunks, Pos + N, Need - N, {Seq, Dur}, Fill, [Part | Acc], true, F);
-frame([{Ts, {Seq, _, _}} | _] = Chunks, Pos0, Need, Prev, Fill, Acc, Taken, F) ->
+    frame(
+        Chunks, Pos + N, Need - N, {Seq, Dur}, Fill, [Part | Acc], true, F, Jm
+    );
+frame(
+    [{Ts, {Seq, _, _}} | _] = Chunks, Pos0, Need, Prev, Fill, Acc, Taken, F, Jm
+) ->
     %% a gap: a pause in the sender's talk is skipped, lost packets are
     %% filled for their own time only
     Pos = max(Pos0, resume_at(Ts, Seq, Prev)),
@@ -283,7 +401,8 @@ frame([{Ts, {Seq, _, _}} | _] = Chunks, Pos0, Need, Prev, Fill, Acc, Taken, F) -
         Fill,
         [Gap | Acc],
         Taken,
-        F orelse N > 0
+        F orelse N > 0,
+        Jm orelse Pos > Pos0
     ).
 
 %% Where the stream picks up again before the packet at Ts: its own
@@ -368,6 +487,8 @@ restart(Ssrc, Seq, Ts, Payload, Dur, J) ->
         chunks = #{Ts => {Seq, Payload, Dur}},
         prev = undefined,
         playing = false,
+        stood = [],
+        starts = [],
         received = J#jbuf.received + 1
     }.
 

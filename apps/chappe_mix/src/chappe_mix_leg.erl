@@ -279,17 +279,32 @@ take(
         true when byte_size(P) rem 2 =/= 0, L#leg.codec =:= l16 ->
             L1#leg{bad = L1#leg.bad + 1};
         true ->
+            J = chappe_mix_jbuf:push(Ssrc, Seq, Ts, P, L1#leg.jbuf),
             L1#leg{
-                jbuf = chappe_mix_jbuf:push(Ssrc, Seq, Ts, P, L1#leg.jbuf),
+                jbuf = spurt(Pkt, J),
                 in_csrcs = maps:get(csrcs, Pkt, [])
             };
         false when PT =:= L#leg.dtmf_pt ->
-            %% telephone-event: never mixed, the conference forwards it
-            L1#leg{events = L1#leg.events + 1};
+            %% telephone-event: never mixed, the conference forwards it;
+            %% the audio it stands in for is a pause, not a loss
+            (stand_in(Ssrc, Seq, L1))#leg{events = L1#leg.events + 1};
         false ->
-            %% comfort noise, anything else we do not mix
-            L1#leg{other_pt = L1#leg.other_pt + 1}
+            %% comfort noise, anything else we do not mix: the same
+            (stand_in(Ssrc, Seq, L1))#leg{other_pt = L1#leg.other_pt + 1}
     end.
+
+stand_in(Ssrc, Seq, #leg{jbuf = J, plc = P} = L) ->
+    L#leg{
+        jbuf = chappe_mix_jbuf:stand_in(Ssrc, Seq, J),
+        plc = chappe_mix_plc:pause(P)
+    }.
+
+%% A packet with the marker bit starts a talk spurt (RFC 3551 4.1): its
+%% frame plays as it came, never cross-faded from a concealment.
+spurt(#{marker := true, ssrc := Ssrc, seq := Seq}, J) ->
+    chappe_mix_jbuf:spurt(Ssrc, Seq, J);
+spurt(_Pkt, J) ->
+    J.
 
 %% A telephone-event packet of this leg's (RFC 4733).
 -spec is_event(chappe_mix_rtp:packet(), #leg{}) -> boolean().
@@ -322,16 +337,26 @@ latch_source(#leg{source = Source}, From) -> latch(Source, From).
 
 %% This tick's 20 ms frame from the jitter buffer, as its payload (G.711
 %% code words or L16 samples), or none. The buffer makes 20 ms frames out
-%% of packets of any size. On a tick it has no frame for, the leg plays
-%% the concealment of the last one (chappe_mix_plc), for three ticks at
-%% most.
+%% of packets of any size. On a tick whose frame is lost, a leg the room
+%% takes from plays the concealment of the last one (chappe_mix_plc),
+%% for three ticks at most; a leg it does not take from conceals
+%% nothing.
 -spec pop(#leg{}) -> {#leg{}, binary() | none}.
 pop(#leg{jbuf = J0, plc = P0} = L) ->
-    {Frame, J} = chappe_mix_jbuf:pop(J0),
-    case chappe_mix_plc:next(Frame, P0) of
-        {silence, P} -> {L#leg{jbuf = J, plc = P}, none};
-        {Payload, P} -> {L#leg{jbuf = J, plc = P}, Payload}
+    {Frame, J1} = chappe_mix_jbuf:pop_why(J0),
+    case speaks(L) of
+        true -> out(chappe_mix_plc:next(Frame, P0), J1, L);
+        false -> out({plain(Frame), chappe_mix_plc:pause(P0)}, J1, L)
     end.
+
+out({silence, P}, J, L) -> {L#leg{jbuf = J, plc = P}, none};
+out({Payload, P}, J, L) -> {L#leg{jbuf = J, plc = P}, Payload}.
+
+plain(lost) -> silence;
+plain(pause) -> silence;
+plain(wait) -> silence;
+plain({start, Payload}) -> Payload;
+plain(Payload) -> Payload.
 
 %% Send a mixed frame, already encoded in the leg's format (none:
 %% silence), naming Csrcs, if the far end is known. The conference does
