@@ -1037,3 +1037,53 @@ nothing clips, the unity loops ran as before.
 - Mutations, both caught: a cap of 20 (17 draws expected after the second
   leg, 21 made); the fallback drawing from the option again
   (`too_many_draws`).
+
+## Packet loss concealment: repeat and fade (attempt 1, kept until the loss runs)
+
+- Before it, a tick a leg's jitter buffer had no frame for played silence.
+  Attempt 1 is the simple one the plan asked for first
+  (`chappe_mix_plc`): the last frame repeated, faded linearly from full
+  level to nothing over three frames (60 ms at either rate), then silence;
+  the first frame after the run cross-faded in over 2.5 ms from where the
+  concealment would have gone on (from nothing once it ran out). Pitch-based
+  concealment (G.711 Appendix I style) is not written: it comes only if
+  the Mac mini's burst-loss runs miss the margins.
+- A plain repeat clicks: the tone of `chappe_mix_plc_tests` (437 Hz, not a
+  whole number of periods in 20 ms) jumps by up to twice its amplitude at
+  every frame edge. Each repeat therefore starts with 2.5 ms blended from
+  the end of the last frame read backwards (its last sample first) into
+  its own start, so the signal goes on from the sample before it. No sample
+  step in or out of concealment exceeds 1.5 times the tone's own largest
+  step, at both rates and for 1 to 5 missing ticks (`no_click_test`).
+- Where it sits: in the leg, after the jitter buffer
+  (`chappe_mix_leg:pop/1`). The buffer cannot tell a lost packet from a
+  late one when a tick comes, so every tick without a frame is concealed:
+  the underrun, the wait for the grown prefill, and the lost frame's own
+  time. In lockstep (counted with the buffer alone), the first loss of a
+  call costs three such ticks, all concealed; once the prefill has grown
+  to 2, a burst of 1 or 2 packets costs as many ticks, and a burst of 3
+  to 5 one tick more (an underrun), so bursts of 3, 4 and 5 leave 1, 2
+  and 3 silent ticks past the three concealed. A frame only partly lost (10
+  ms packets, one missing) still has its hole filled with silence by the
+  buffer: not concealed in this attempt.
+- No frame missing, no change: the frame is passed on as it came and only
+  kept for later. `tick_clean_golden_test_` runs the golden tick with
+  every leg sending 20 ms on every tick from its start; its digest was
+  taken on f0f493f, before this change, and still holds. The lossy golden
+  tick moved (`b641b11e` to `02aaf82d`), on purpose.
+- The octet cases of `chappe_mix_rfc_SUITE` (G.711, L16, DTMF) took every
+  packet as the sent frame or silence; a late packet at the end of the
+  stream now gives three concealed frames. They now accept exactly what
+  the concealment makes of the sent frame, computed by `chappe_mix_plc`.
+- Seen failing first, on f0f493f: every case of `chappe_mix_plc_tests`
+  (no module) and of `chappe_mix_leg_tests` (silence where a frame was
+  expected; no `concealed` count), the seeded burst loss included.
+- Mutations, each caught: no cross-fade on return (`resume_crossfade`,
+  `no_click`, the leg's lost packet case); a plain repeat without the blend
+  (`no_click`); four concealed ticks instead of three (`silence_after_three`
+  in both modules, the seeded loss); a cross-fade on every frame (both
+  `no_loss_is_unchanged` cases and `tick_clean_golden_test_`); no fade
+  (`lost_frame_is_concealed`, `silence_after_three`, `no_click`).
+- Cost, void (PERF.md, "2026-12-01: packet loss concealment"): 1.97 /
+  3.39 us a concealed tick at 8 / 16 kHz, 0.01 us a tick with its frame.
+
