@@ -458,6 +458,26 @@ jobs:
         with:
           image: rtpengine
       - run: make interop-mix
+      # The HD conditions runner of the quality audit: its unit tests (the
+      # trial record, the exit codes), and its seeded impairment (hd.sh -I),
+      # which must give the same packet pattern twice for a seed and
+      # another one for another seed. The long runs stay on a lab host.
+      - name: HD conditions runner tests
+        working-directory: apps/chappe_mix/test/audit/quality/2026-12-01-conditions
+        run: python3 -m unittest -v test_conditions
+      - uses: ./.github/actions/lab-image
+        with:
+          image: netem
+      - name: Seeded impairment
+        run: |
+          for m in sch_netem sch_prio cls_u32; do
+            sudo modprobe "$m" || {
+              scripts/ci_apt.sh "linux-modules-extra-$(uname -r)" &&
+                sudo modprobe "$m"
+            }
+          done
+          OUT=$RUNNER_TEMP/impair-check \
+            apps/chappe_mix/test/audit/quality/2026-12-01-conditions/impair-check.sh
       # actions/cache saves _build in its post step, after every step;
       # drop the test logs first so no run's results reach a later job
       # (an exclusion pattern under the _build path never matches: the

@@ -1,0 +1,44 @@
+{
+  "schema": "taq.manifest/1",
+  "manifest_id": "chappe-hd-conditions-2026-12-01",
+  "description": "HD phase 6b: the 16 kHz rooms (room_native against room_fs) and the anchored two-party calls (twoparty_g722, twoparty_pcmu, the new build against the old one) under five conditions (clean, jitter, loss, load, capacity) on a dedicated Linux host. run-host.sh copies this file to each run's manifest.json, with the clips block and the run's id, before taq live-import; the margins below are the ones every run is scored with.",
+  "created_at": "2026-12-01T12:00:00Z",
+  "margins": {
+    "declared_at": "2026-12-01T12:00:00Z",
+    "declared_by": "chappe HD phase 6b plan (lane Q), before any condition runs",
+    "note": "Declared before the first capture of any condition, from the plan's 'In plain English' section. Question: under clean links, seeded jitter, seeded burst loss, a background load of rooms, and a ramp of rooms (capacity), is the native 16 kHz room (chappe_mix behind rtpengine) no worse than FreeSWITCH's (mod_conference, wideband) on the same host and hour, and is an anchored two-party call of the new build no worse than the old build's? Design: run-host.sh runs four blocks, old, new, old, new, each with its own demo session (make demo from a clean worktree of the build). Rooms: for each clip and direction (g722-to-opus, opus-to-g722), a FreeSWITCH trial (room 1004, baseline) then a native one (room 1003, candidate); the gated rooms comparison is the new build's native room against FreeSWITCH, its reference spread the FreeSWITCH reps of blocks 2 and 4; the old build's is reported, not gated. Two-party calls: alice calls bob (registered with the demo) through the demo's anchored B2B, G.722 or PCMU on both phones; the old build's calls are the baseline arm, the new build's the candidate. In a condition both arms run the same rooms, the same impairment profile and the same seed per clip (the condition's seed plus the CRC of the clip id), and alice, the talker, always runs on the demo's bridge network behind a holder container (hd.sh -I), so that every condition takes the same network path; the impairment acts on alice's RTP only (tc netem with a seed on the holder's eth0), so the mixer and the B2B receive it. Margins, the same as the 2026-11-25 to 27 runs where they existed: for ViSQOL and NISQA separately, the lower bound of the 95% bootstrap interval of the paired difference (candidate minus baseline, mean per clip over its reps) above -0.3 MOS. Dropouts: on a clean link, no gap over 40 ms in active speech in a candidate capture; under jitter or loss that check is off (dropout_max_ms null) and the candidate's total silent time in active speech is at most the baseline's plus 100 ms per clip (dropout_total_ms_per_clip_max_diff). Level within 1.5 dB of the baseline (level_vs_baseline_max_db), the level against the reference not gated (pjsua's G.722 is 6 dB off the others). Bandwidth: each candidate capture's 4-7 kHz share within 6 dB of the reference's, except on the PCMU two-party calls, which carry no wideband speech (high_band_min_db null for their conditions). Clipping at most 1e-4 of the samples. Delay: the candidate arm's p99 one-way delay at most the baseline's plus 20 ms (delay_p99_ms_max_diff), from tx_start_epoch and rx_start_epoch read in the pjsua logs on the host's single clock; no absolute delay limit (delay_max_ms null), as the plan declares none and the start times are each phone's first media update, good to a frame, which a difference between the arms cancels but an absolute limit would not. A missed margin is recorded as missed, never retuned after the run.",
+    "default": {
+      "visqol_drop_max": 0.3,
+      "nisqa_drop_max": 0.3,
+      "high_band_min_db": -6.0,
+      "level_change_max_db": null,
+      "level_vs_baseline_max_db": 1.5,
+      "clipping_max_fraction": 0.0001,
+      "dropout_max_ms": 40,
+      "delay_max_ms": null,
+      "delay_p99_ms_max_diff": 20,
+      "dropout_total_ms_per_clip_max_diff": null,
+      "confidence": 0.95,
+      "min_clips": 6,
+      "bootstrap_resamples": 10000,
+      "bootstrap_seed": 0
+    },
+    "impairments": {
+      "jitter": {
+        "dropout_max_ms": null,
+        "dropout_total_ms_per_clip_max_diff": 100
+      },
+      "loss": {
+        "dropout_max_ms": null,
+        "dropout_total_ms_per_clip_max_diff": 100
+      }
+    },
+    "conditions": {
+      "hd-call/pcmu/idle/clean": {"high_band_min_db": null},
+      "hd-call/pcmu/idle/jitter": {"high_band_min_db": null},
+      "hd-call/pcmu/idle/loss": {"high_band_min_db": null},
+      "hd-call/pcmu/load/clean": {"high_band_min_db": null}
+    }
+  },
+  "trials": []
+}

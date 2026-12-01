@@ -5,7 +5,10 @@
 # the machine that scores it.
 # Usage: trial.sh ARM REP DIR CLIP
 #   ARM baseline (room 1004, FreeSWITCH) | candidate (room 1003, chappe_mix)
-#   DIR g722-to-opus | opus-to-g722
+#   DIR g722-to-opus | opus-to-g722, or call-g722 | call-pcmu: a call
+#       from alice to bob through the demo's anchored B2B, both phones on
+#       that codec, bob registered as the demo's user bob; ARM then only
+#       names the arm (the build, say), not a room
 #   CLIP a clip id of clips/SHA256SUMS
 # Environment:
 #   RUN_DIR     the build's run directory: the trial goes to RUN_DIR/ID, its
@@ -14,7 +17,24 @@
 #   PADDED_DIR  where pad.py wrote the played files and padded.json
 #   CHAPPE_DIR  the build under test, for its SHA (default: this checkout)
 #   DEMO_SIP_PORT (5080), HD_SH (this branch's hd.sh), HD_IMAGE
-#   (chappe-conf-pjsua), HD_SKIP_BUILD (passed to hd.sh)
+#   (chappe-conf-pjsua), HD_SKIP_BUILD and HD_CPUS (passed to hd.sh)
+#   SIP_HOST    the demo's SIP address in the target (127.0.0.1)
+#   CONDITIONS  1: trial.json carries the conditions of the call as taq
+#               reads them (path, impairment {profile, seed}, load
+#               {rooms}, tx_start_epoch and rx_start_epoch from the pjsua
+#               logs), and the condition id holds the load and the
+#               profile; a call-* DIR needs it
+#   IMPAIR      PROFILE:SEED (clean, jitter or loss): alice runs under
+#               hd.sh -I with the seed SEED plus the CRC of the clip id
+#               (one seed per clip, the same for every arm and path), on
+#               the bridge network IMPAIR_NET (chappe-demo_default, the
+#               demo's, where rtpengine reaches her), her Contact at
+#               SIP_HOST
+#   LOAD_ROOMS  the background rooms running during the trial (0), and
+#               LOAD_LABEL the load in the condition id (idle for 0 rooms,
+#               else load)
+#   DEMO_LOG    the demo's log: a call-* trial checks there that the call
+#               was anchored, and trial.json says so (anchored)
 # The load gate is run1.sh's: before the trial it waits until the 1 min
 # load average has stayed at most MAX_LOAD (4.0) for LOAD_QUIET (30) s in
 # a row, polling every LOAD_POLL (5) s; if that does not happen within
@@ -32,7 +52,7 @@
 set -euo pipefail
 ARM=${1:-}; REP=${2:-}; DIR=${3:-}; CLIP=${4:-}
 HERE=$(cd "$(dirname "$0")" && pwd)
-usage() { sed -n '6,9p' "$0" >&2; exit 2; }
+usage() { sed -n '6,13p' "$0" >&2; exit 2; }
 [ $# -eq 4 ] || usage
 case $REP in '' | *[!0-9]*) echo "trial.sh: REP $REP is not a number" >&2; exit 2 ;; esac
 R=${RUN_DIR:?RUN_DIR, the run directory of the build}
@@ -41,22 +61,42 @@ HD=${HD_SH:-$HERE/../../../../../chappe_sip/interop/pjsua/hd.sh}
 IMAGE=${HD_IMAGE:-chappe-conf-pjsua}
 CHAPPE=${CHAPPE_DIR:-$(git -C "$HERE" rev-parse --show-toplevel)}
 PORT=${DEMO_SIP_PORT:-5080}
+HOST=${SIP_HOST:-127.0.0.1}
 case $ARM in
-    baseline) ROOM=1004; ARMS=b
+    baseline) ROOM=1004; ARMS=b; PATHN=room_fs
         PATHD="pjsua > rtpengine > FreeSWITCH mod_conference demo-hd-fs@wideband (16 kHz) > rtpengine > pjsua" ;;
-    candidate) ROOM=1003; ARMS=c
+    candidate) ROOM=1003; ARMS=c; PATHN=room_native
         PATHD="pjsua > rtpengine > chappe_mix demo-hd (L16, 16 kHz) > rtpengine > pjsua" ;;
     *) echo "trial.sh: unknown arm $ARM" >&2; exit 2 ;;
 esac
+CALL=""
 case $DIR in
     g722-to-opus) TC=G722; TR=16000; LC=opus; LR=48000 ;;
     opus-to-g722) TC=opus; TR=48000; LC=G722; LR=16000 ;;
+    call-g722) CALL=g722; TC=G722; TR=16000; LC=G722; LR=16000 ;;
+    call-pcmu) CALL=pcmu; TC=PCMU; TR=8000; LC=PCMU; LR=8000 ;;
     *) echo "trial.sh: unknown direction $DIR" >&2; exit 2 ;;
 esac
+if [ -n "$CALL" ]; then
+    [ "${CONDITIONS:-}" = 1 ] || { echo "trial.sh: $DIR needs CONDITIONS=1" >&2; exit 2; }
+    ROOM=bob; PATHN=twoparty_$CALL
+    PATHD="pjsua > rtpengine (demo B2B, anchored) > pjsua"
+fi
 ID=$ARMS$REP-$DIR-$CLIP
 OUT=$R/$ID
 LOG=$R/$ID.live.log
-TARGET=sip:$ROOM@127.0.0.1:$PORT
+TARGET=sip:$ROOM@$HOST:$PORT
+# -I for alice, one seed per clip; the profile and the seed for trial.json
+PROFILE=""; SEED=""; IMP=()
+if [ -n "${IMPAIR:-}" ]; then
+    PROFILE=${IMPAIR%%:*}
+    SEED=$(( (${IMPAIR#*:} + $(printf %s "$CLIP" | cksum | cut -d' ' -f1)) % 4294967296 ))
+    IMP=(-I "$PROFILE:$SEED" -n "${IMPAIR_NET:-chappe-demo_default}" -C "$HOST")
+fi
+ROOMS=${LOAD_ROOMS:-0}
+if [ "$ROOMS" -eq 0 ]; then LOADL=${LOAD_LABEL:-idle}; else LOADL=${LOAD_LABEL:-load}; fi
+if [ -n "$CALL" ]; then KIND=hd-call/$CALL; else KIND=hd-room/$DIR; fi
+COND=$KIND/$LOADL/${PROFILE:-clean}
 # before the wait, so that a trial that cannot run fails at once: the
 # played file (checked against padded.json), hd.sh, a free run directory
 [ -f "$HD" ] || { echo "trial.sh: $HD missing" >&2; exit 2; }
@@ -154,15 +194,25 @@ collect() {
     [ -s "$ST/$1.rc" ] || echo "$st" > "$ST/$1.rc"
     [ -s "$ST/$1.end" ] || now > "$ST/$1.end"
 }
-# hd.sh hangs a caller up after -d s and quits it 3 s later
-log "bob: calling $TARGET ($LC, $LR Hz, $((D + 6)) s)"
-call bob -c "$LC" -r "$LR" -d $((D + 6)) -l 5172 -m 40100 -N bob -i "$IMAGE" \
-    -o "$OUT/bob.rx.wav" "$TARGET"
-BOB=$!; BOB_LIMIT=$(($(date +%s) + D + 6 + 3 + 30))
+# hd.sh hangs a caller up after -d s and quits it 3 s later; a callee
+# (bob on a call-* trial, registered) quits 2 x -d + 3 s after it starts
+if [ -n "$CALL" ]; then
+    BD=$((D + 2))
+    log "bob: registering at sip:$HOST:$PORT, answering ($LC, $LR Hz, $BD s)"
+    call bob -c "$LC" -r "$LR" -d "$BD" -l 5172 -m 40100 -N bob -i "$IMAGE" \
+        -R "sip:$HOST:$PORT" -P "${BOB_PASSWORD:-bob-demo}" -o "$OUT/bob.rx.wav"
+    BOB=$!; BOB_LIMIT=$(($(date +%s) + 2 * BD + 3 + 30))
+else
+    BD=$((D + 6))
+    log "bob: calling $TARGET ($LC, $LR Hz, $BD s)"
+    call bob -c "$LC" -r "$LR" -d "$BD" -l 5172 -m 40100 -N bob -i "$IMAGE" \
+        -o "$OUT/bob.rx.wav" "$TARGET"
+    BOB=$!; BOB_LIMIT=$(($(date +%s) + BD + 3 + 30))
+fi
 sleep 3
-log "alice: calling $TARGET, playing $CLIP ($PLAY_S s, $TC, $TR Hz, $D s)"
+log "alice: calling $TARGET, playing $CLIP ($PLAY_S s, $TC, $TR Hz, $D s)${PROFILE:+, $PROFILE seed $SEED}"
 call alice -c "$TC" -r "$TR" -d "$D" -l 5170 -m 40000 -N alice -i "$IMAGE" \
-    -p "$TX" -o "$OUT/alice.rx.wav" "$TARGET"
+    ${IMP[@]+"${IMP[@]}"} -p "$TX" -o "$OUT/alice.rx.wav" "$TARGET"
 ALICE=$!; ALICE_LIMIT=$(($(date +%s) + D + 3 + 30))
 while alive "$BOB" || alive "$ALICE"; do
     guard bob "$BOB" "$BOB_LIMIT"
@@ -183,7 +233,10 @@ T_ID=$ID T_ARM=$ARM T_REP=$REP T_DIR=$DIR T_CLIP=$CLIP T_PATH=$PATHD \
     T_TARGET=$TARGET T_PADDED=$PADDED/padded.json T_UA_IMAGE=$IMAGE \
     T_UA_DIGEST=$DIGEST T_CHAPPE=$SHA \
     T_DOCKERFILE=$(dirname "$HD")/Dockerfile \
-    T_PARTS="bob listener $LC $LR 5172 40100 $((D + 6)),alice talker $TC $TR 5170 40000 $D" \
+    T_PARTS="bob listener $LC $LR 5172 40100 $BD,alice talker $TC $TR 5170 40000 $D" \
+    T_CONDITIONS=${CONDITIONS:-} T_PATHNAME=$PATHN T_CONDITION=$COND \
+    T_PROFILE=$PROFILE T_SEED=$SEED T_LOAD_ROOMS=$ROOMS \
+    T_ANCHOR_LOG=${CALL:+${DEMO_LOG:-}} \
     python3 "$HERE/trial.py" "$OUT" "$ST" >> "$LOG" 2>&1 || RC=$?
 log "trial.json written, rc=$RC"
 echo "$ID rc=$RC"

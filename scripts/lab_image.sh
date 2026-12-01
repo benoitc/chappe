@@ -15,7 +15,7 @@
 #        scripts/lab_image.sh --key NAME   print NAME's key
 #        scripts/lab_image.sh --tag NAME   print NAME's default tag
 # NAME: rtpengine, pjsua, sipp, esl-fs, conf-node, conf-dns, demo-cluster,
-# browser.
+# browser, netem.
 set -eu
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -36,6 +36,7 @@ lookup() {
         conf-dns) TAG=chappe-conf-dns CTX=apps/chappe_sip/interop/conformance/dns ;;
         demo-cluster) TAG=chappe-demo-cluster CTX=demo/cluster/node ;;
         browser) TAG=chappe-mrf-browser CTX=apps/chappe_mrf/interop/browser ;;
+        netem) TAG=chappe-lab-netem CTX=apps/chappe_sip/interop/netem ;;
         *)
             echo "lab_image: unknown image $1" >&2
             usage

@@ -10,12 +10,25 @@ prints one line per problem: a call that exited non-zero or timed out, a
 recording missing or empty, a pjsua log missing or without a 200 OK to
 the INVITE carrying SDP, no pjsua image id or no chappe SHA.
 
+With T_CONDITIONS=1 the record carries the conditions of the call as taq
+live-import reads them: path (T_PATHNAME), impairment {profile, seed}
+(T_PROFILE, clean when empty; T_SEED, null on a clean link), load {rooms}
+(T_LOAD_ROOMS), the condition id T_CONDITION, and tx_start_epoch and
+rx_start_epoch: the first media update in the talker's pjsua log (where
+its player starts the clip, hd.sh --auto-play) and in the listener's
+(where its recording starts, --auto-rec), read on this host's clock. A
+log without one is a problem. With T_ANCHOR_LOG (the demo's log), the
+talker's INVITE must show there as a call up with its media anchored:
+the record says so in anchored (true or false), which taq live-import
+needs on a two-party call.
+
 Usage: trial.py OUT STATE
 Exits 0 for a clean trial, 1 when there is a problem.
 """
 
 import datetime as dt
 import json
+import math
 import os
 import platform
 import re
@@ -25,6 +38,8 @@ import wave
 from pathlib import Path
 
 MSG_START = re.compile(r"\b(TX|RX) \d+ bytes (Request|Response) msg (\S+)")
+STAMP = re.compile(r"^(\d{2}):(\d{2}):(\d{2})\.(\d{3}) ")
+MEDIA_UP = "Audio updated, stream #0"
 CLOCKSOURCE = "/sys/devices/system/clocksource/clocksource0/current_clocksource"
 
 
@@ -47,23 +62,79 @@ def read(state, name, kind):
 
 def answered_with_sdp(log):
     """True when the log holds a 200 response to an INVITE with SDP."""
-    cur = None
+    for _, kind, what, text in sip_messages(log):
+        _, _, body = text.partition("\n\n")
+        if kind == "Response" and what.startswith("200/INVITE") and "v=0" in body:
+            return True
+    return False
+
+
+def sip_messages(log):
+    """(direction, kind, what, text) of each SIP message of a pjsua log."""
+    out, cur = [], None
     for line in log.splitlines():
         if cur is None:
             m = MSG_START.search(line)
             if m:
-                cur = (m.group(2), m.group(3), [])
+                cur = (m.group(1), m.group(2), m.group(3), [])
             continue
         if line.strip() == "--end msg--":
-            kind, what, lines = cur
-            _, _, body = "\n".join(lines).replace("\r", "").partition("\n\n")
-            if (kind == "Response" and what.startswith("200/INVITE")
-                    and "v=0" in body):
-                return True
+            out.append((cur[0], cur[1], cur[2], "\n".join(cur[3]).replace("\r", "")))
             cur = None
             continue
-        cur[2].append(line)
-    return False
+        cur[3].append(line)
+    return out
+
+
+def invite_call_id(log):
+    """The Call-ID of the first INVITE the log's pjsua sent, or None."""
+    for direction, kind, what, text in sip_messages(log):
+        if direction == "TX" and kind == "Request" and what.split("/")[0] == "INVITE":
+            m = re.search(r"^(?:Call-ID|i):\s*(\S+)", text, re.M | re.I)
+            if m:
+                return m.group(1)
+    return None
+
+
+def anchored(demo_log, call_id):
+    """True when the demo logged the call up with its media anchored."""
+    return any(f"call {call_id} " in line and "up, media anchor" in line
+               for line in demo_log.splitlines())
+
+
+def first_stamp(log, what=MEDIA_UP):
+    """(h, m, s, ms) of the first line of a pjsua log that holds what."""
+    for line in log.splitlines():
+        if what in line:
+            m = STAMP.match(line)
+            if m:
+                return tuple(int(x) for x in m.groups())
+    return None
+
+
+def utc_offset(epoch):
+    t = dt.datetime.fromtimestamp(epoch, dt.timezone.utc).astimezone()
+    return int(t.utcoffset().total_seconds())
+
+
+def stamp_epoch(hms, start, end, offsets=None):
+    """The epoch of a pjsua time of day hms, (h, m, s, ms), on the day that
+    puts it between start - 60 and end + 60 s (the call's own epochs).
+    The container's clock is the host's; its log is in UTC unless the
+    image sets a zone, so the host's offset is tried too. None when no
+    day and offset fit."""
+    h, m, s, ms = hms
+    tod = h * 3600 + m * 60 + s + ms / 1000
+    if offsets is None:
+        offsets = sorted({0, utc_offset(start)})
+    best = None
+    for off in offsets:
+        day0 = math.floor((start + off) / 86400) * 86400
+        for day in (day0 - 86400, day0, day0 + 86400):
+            e = day + tod - off
+            if start - 60 <= e <= end + 60 and (best is None or abs(e - start) < abs(best - start)):
+                best = e
+    return None if best is None else round(best, 3)
 
 
 def recorded(path):
@@ -124,6 +195,49 @@ def pjsua_version(dockerfile):
         return m.group(1) if m else "unknown"
     except OSError:
         return "unknown"
+
+
+def conditions(doc, out, parts):
+    """Put the conditions of the call in doc, as taq reads them; return
+    the problems."""
+    problems = []
+    profile = os.environ.get("T_PROFILE") or "clean"
+    seed = os.environ.get("T_SEED") or None
+    doc["condition_id"] = env("T_CONDITION")
+    doc["path_detail"] = doc["path"]
+    doc["path"] = env("T_PATHNAME")
+    doc["load"] = {"rooms": int(env("T_LOAD_ROOMS"))}
+    doc["impairment"] = {"profile": profile,
+                         "seed": None if profile == "clean" or seed is None else int(seed)}
+    del doc["seed"]
+    epochs = {}
+    for p in parts:
+        lp = out / f"{p['name']}.pjsua.log"
+        hms = first_stamp(lp.read_text(errors="replace")) if lp.is_file() else None
+        e = None
+        if hms and p["start_epoch"] and p["end_epoch"]:
+            e = stamp_epoch(hms, p["start_epoch"], p["end_epoch"])
+        if e is None:
+            problems.append(f"{p['name']}: no media start ({MEDIA_UP}) in its pjsua log "
+                            "within the call")
+        epochs[p["role"]] = e
+    if epochs.get("talker") and epochs.get("listener"):
+        doc["tx_start_epoch"] = epochs["talker"]
+        doc["rx_start_epoch"] = epochs["listener"]
+    anchor_log = os.environ.get("T_ANCHOR_LOG")
+    if anchor_log:
+        talker = next(p for p in parts if p["role"] == "talker")
+        lp = out / f"{talker['name']}.pjsua.log"
+        cid = invite_call_id(lp.read_text(errors="replace")) if lp.is_file() else None
+        try:
+            demo = Path(anchor_log).read_text(errors="replace")
+        except OSError:
+            demo = ""
+        doc["anchored"] = cid is not None and anchored(demo, cid)
+        if not doc["anchored"]:
+            problems.append(f"{talker['name']}: the demo log does not show the call "
+                            f"{cid} up with its media anchored")
+    return problems
 
 
 def main(argv):
@@ -193,6 +307,8 @@ def main(argv):
         "host": host(),
         "chappe": env("T_CHAPPE"),
     }
+    if os.environ.get("T_CONDITIONS") == "1":
+        problems += conditions(doc, out, parts)
     (out / "trial.json").write_text(json.dumps(doc, indent=2) + "\n")
     for p in problems:
         print(f"problem: {p}")

@@ -164,6 +164,7 @@ lab that uses it, and update this table.
 | rtpengine (`apps/chappe_rtpengine/interop/Dockerfile`) | upstream tag `mr26.3.1.4` (commit `1165c63`), built on `ubuntu:26.04` by digest | rtpengine 26.3.1.4, userspace only, with transcoding: L16, opus, G722, PCMU, telephone-event | `make interop`, `interop-mix`, `interop-mrf`, `interop-sbc`, both demos |
 | FreeSWITCH (`drachtio/drachtio-freeswitch-mrf`) | digest `sha256:2f1583c3...` (amd64 and arm64) | FreeSWITCH 1.10.10, git `4cb05e7`; G722 from mod_spandsp, OPUS from mod_opus | `interop-ref`, `interop-esl`, `interop-mrf`, `interop-sbc`, `make demo` |
 | pjsua (`apps/chappe_sip/interop/pjsua/Dockerfile`) | pjproject 2.15.1 by sha256, on `ubuntu:24.04` by digest | pjsua with Opus (libopus), G.722 and DTLS-SRTP | `interop-conformance`, `hd.sh` |
+| netem (`apps/chappe_sip/interop/netem/Dockerfile`) | `ubuntu:26.04` by digest (iproute2 6.6 or later) | `tc` with netem's seed, the `impair` profiles, python3 | `hd.sh -I`, the conditions runner |
 | browser (`apps/chappe_mrf/interop/browser/Dockerfile`) | `mcr.microsoft.com/playwright:v1.65.1-noble` by digest `sha256:1507cbfc...` (amd64 and arm64); its `package-lock.json` | Chromium's headless shell of Playwright 1.65.1 (playwright-core 1.65.1), Node 26, JsSIP 3.13.9 bundled by esbuild 0.28.2 | `interop-mrf`, `browser.sh` |
 
 Until 2026-11 the rtpengine lab ran Ubuntu 24.04's package (11.5.1.18),
@@ -221,6 +222,21 @@ re-INVITE, a BYE) and its SIP socket is bound to loopback on the same
 host, as a lab node's is, give `-C 127.0.0.1`: pjsua then puts that
 address in its Contact. Without it a pjsua that answers never sees its
 ACK on a Mac, where its own address is the docker VM's.
+
+To put a seeded impairment on the RTP pjsua sends, give `-I PROFILE:SEED`
+with a bridge network (`-n`), on Linux 6.6 or later: `jitter` (40 ms +-
+20 ms), `loss` (Gilbert-Elliott, 3 % in bursts) or `clean`. pjsua then
+runs in the network namespace of a holder container with its SIP port
+published, and `tc netem` on the holder delays or drops its RTP only. The
+same seed gives the same pattern
+(`apps/chappe_mix/test/audit/quality/2026-12-01-conditions/impair-check.sh`
+checks it). `-R sip:HOST:PORT -P PASSWORD` registers the phone as `-N`
+first, and `HD_CPUS` caps its container's CPUs:
+
+```sh
+apps/chappe_sip/interop/pjsua/hd.sh -c G722 -I loss:7 -n chappe-demo_default \
+    -C 10.0.0.5 -l 5170 -m 40000 -p clip.wav sip:1003@10.0.0.5:5080
+```
 
 To check a path for wideband audio, keep the clock at 16 kHz
 (`-r 16000`), which is the rate the band check reads:
