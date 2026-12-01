@@ -34,7 +34,7 @@
 #               LOAD_LABEL the load in the condition id (idle for 0 rooms,
 #               else load)
 #   DEMO_LOG    the demo's log: a call-* trial checks there that the call
-#               was anchored
+#               was anchored, and trial.json says so (anchored)
 # The load gate is run1.sh's: before the trial it waits until the 1 min
 # load average has stayed at most MAX_LOAD (4.0) for LOAD_QUIET (30) s in
 # a row, polling every LOAD_POLL (5) s; if that does not happen within

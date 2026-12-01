@@ -19,6 +19,11 @@
 # fs 2 + 2 + the BEAM's 4 schedulers) and per core used, marked
 # indicative (a shared host, not the idle dedicated Linux host a final
 # figure needs).
+# Exits 0 only when the ramp measured a capacity: a count missed a margin,
+# or every count up to CAP_MAX passed. Any other stop (a count that could
+# not be scored, trials that failed, background rooms that did not come
+# up, no count at all) exits 2, and capacity.txt says the result is
+# incomplete, with no capacity figure.
 # Usage (by ab.sh): RUN_DIR=... DEMO_LOG=... capacity.sh REP
 set -uo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -30,12 +35,15 @@ CAPS=$(( ${CAP_RTPENGINE:-2} + 2 * ${CAP_FS:-2} + 4 ))
 CLIPS6="vctk092-p225-01 vctk092-p226-01 vctk092-p234-01 vctk092-p237-01 vctk092-p245-01 vctk092-p248-01"
 TSV=$OUT_DIR/capacity.tsv
 printf 'rooms\twall_s\trtpengine_cores\tfs1_cores\tfs2_cores\tbeam_cores\ttotal_cores\ttaq\n' > "$TSV"
-PASSED=0; PASSED_CORES=""; WHY="the ramp reached CAP_MAX ($MAX rooms)"
+PASSED=0; PASSED_CORES=""; RC=2; WHY="no count: CAP_MAX ($MAX) is below CAP_STEP ($STEP)"
 k=0
 while :; do
     k=$((k + 1))
     rooms=$((k * STEP))
-    if [ "$rooms" -gt "$MAX" ]; then break; fi
+    if [ "$rooms" -gt "$MAX" ]; then
+        [ "$k" -eq 1 ] || { RC=0; WHY="the ramp reached CAP_MAX ($MAX rooms)"; }
+        break
+    fi
     if ! condload_start $(( (k - 1) * STEP + 1 )) "$STEP"; then
         WHY="the background rooms did not all come up at $rooms rooms"; break
     fi
@@ -62,7 +70,9 @@ while :; do
     score "cap-$rooms" "fs:$RUN_DIR/b$k-g722-to-opus-*" "native:$RUN_DIR/c$k-g722-to-opus-*"
     printf '%s\t%s\t%s\n' "$rooms" "$cores" "$SCORE_RC" >> "$TSV"
     if [ "$SCORE_RC" -ne 0 ]; then
-        WHY="the probe at $rooms rooms: taq exit $SCORE_RC (see score/cap-$rooms)"; break
+        WHY="the probe at $rooms rooms: taq exit $SCORE_RC (see score/cap-$rooms)"
+        [ "$SCORE_RC" -ne 1 ] || RC=0
+        break
     fi
     PASSED=$rooms; PASSED_CORES=${cores##*$'\t'}
 done
@@ -70,10 +80,15 @@ condload_stop
 {
     echo "capacity, indicative: a shared Linux host, not the idle dedicated one a final figure needs"
     echo "stopped: $WHY"
-    echo "last count that passed: $PASSED rooms (16 kHz, behind rtpengine, half native, half FreeSWITCH, ${LOAD_MEMBERS:-4} callers each, plus the probe rooms)"
-    echo "caps: rtpengine ${CAP_RTPENGINE:-2}, fs1 and fs2 ${CAP_FS:-2} each, the BEAM +S 4: $CAPS cores"
-    awk -v r="$PASSED" -v c="$CAPS" 'BEGIN { printf "rooms per core of the caps: %.2f\n", r / c }'
-    if [ -n "$PASSED_CORES" ] && [ "$PASSED_CORES" != NA ]; then
-        awk -v r="$PASSED" -v c="$PASSED_CORES" 'BEGIN { if (c > 0) printf "rooms per core used (%.2f cores at that count): %.2f\n", c, r / c }'
+    if [ "$RC" -ne 0 ]; then
+        echo "incomplete (exit $RC): no capacity, as no count missed a margin; $PASSED rooms passed before the stop, a lower bound only"
+    else
+        echo "last count that passed: $PASSED rooms (16 kHz, behind rtpengine, half native, half FreeSWITCH, ${LOAD_MEMBERS:-4} callers each, plus the probe rooms)"
+        echo "caps: rtpengine ${CAP_RTPENGINE:-2}, fs1 and fs2 ${CAP_FS:-2} each, the BEAM +S 4: $CAPS cores"
+        awk -v r="$PASSED" -v c="$CAPS" 'BEGIN { printf "rooms per core of the caps: %.2f\n", r / c }'
+        if [ -n "$PASSED_CORES" ] && [ "$PASSED_CORES" != NA ]; then
+            awk -v r="$PASSED" -v c="$PASSED_CORES" 'BEGIN { if (c > 0) printf "rooms per core used (%.2f cores at that count): %.2f\n", c, r / c }'
+        fi
     fi
 } | tee "$OUT_DIR/capacity.txt"
+exit "$RC"

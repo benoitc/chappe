@@ -42,8 +42,12 @@
 #             calls (old against new): the exit code
 #   old       the old build's rooms, reported only
 #   cap-N     capacity, one per count (capacity.sh)
-# Exits with taq compare's code for gated (capacity: 0 when the ramp ran,
-# 2 when it could not), 2 at least when a block stopped early.
+# Exits with taq compare's code for gated (capacity: capacity.sh's, 0 when
+# the ramp measured a capacity, else 2), and 2 at least (a regression
+# still wins) when anything was not measured: a block that ended non-zero
+# (a trial failed, a session did not start, the block stopped), or a
+# trial taq live-import did not import. run.log names what was lost.
+# OUT_DIR/scoring.versions records taq's commit and the ViSQOL image.
 #
 # Environment: OLD_SHA, NEW_SHA (commits of REPO, the checkout this
 # script is in; capacity needs NEW_SHA only), CHAPPE_HD (~/chappe-hd),
@@ -131,6 +135,12 @@ fi
 
 # the META files of taq live-import (capacity scores during its ramp)
 meta_init || { say "could not read the images for the META files"; exit 2; }
+# what scores the run
+{
+    echo "taq $(git -C "$TAQ_DIR" rev-parse HEAD 2>/dev/null || echo unknown)"
+    echo "visqol image $VISQOL_IMAGE $(docker image inspect "$VISQOL_IMAGE" --format '{{.Id}}' 2>/dev/null || echo missing)"
+} > "$OUT_DIR/scoring.versions"
+while read -r l; do say "$l"; done < "$OUT_DIR/scoring.versions"
 
 # ---- the blocks ----
 ROOMS="baseline:g722-to-opus candidate:g722-to-opus baseline:opus-to-g722 candidate:opus-to-g722"
@@ -141,6 +151,14 @@ plan() {
         smoke) echo "$ROOMS baseline:call-g722 candidate:call-g722 baseline:call-pcmu candidate:call-pcmu" ;;
     esac
 }
+# say_lost N BUILD REP PLAN: says, for block N, each trial of its plan
+# that is not a clean trial in OUT_DIR/BUILD, and why
+say_lost() {
+    local t
+    # shellcheck disable=SC2086 # the clips
+    python3 "$HERE/conditions.py" lost "$OUT_DIR/$2" "$3" "$4" $CLIPS |
+        while read -r t; do say "block $1 lost $t"; done
+}
 if [ -n "$SMOKE" ]; then
     export CLIPS=${CLIPS:-vctk092-p225-01}
     BLOCKS=("1 new 0")
@@ -148,30 +166,37 @@ if [ -n "$SMOKE" ]; then
 elif [ "$COND" = capacity ]; then
     BLOCKS=("1 new 0")
 else
+    # block.sh's eight clips, named here so that what a block lost can be
+    # listed
+    export CLIPS=${CLIPS:-"vctk092-p225-01 vctk092-p226-01 vctk092-p234-01 vctk092-p237-01 vctk092-p245-01 vctk092-p248-01 vctk092-p294-01 vctk092-p326-01"}
     BLOCKS=("1 old 0" "2 new 0" "3 old 1" "4 new 1")
 fi
 T0=$(date +%s)
-STOPPED=0
+LOST=0
 for b in "${BLOCKS[@]}"; do
-    read -r n build _ <<< "$b"
+    read -r n build rep <<< "$b"
     if [ -n "$SMOKE" ]; then p=$(plan smoke); else p=$(plan "$build"); fi
     say "block $b"
     PLAN=$p BLOCKS=$b nice -n 10 bash "$AB/run-runner.sh"
     rc=$?
     case $rc in
-        0) ;;
-        1) say "block $n: a trial failed (see blocks.log)" ;;
-        *) say "block $n stopped (run-runner.sh exit $rc)"; STOPPED=1; break ;;
+        0) continue ;;
+        1) say "block $n: a trial failed or a session did not start (see blocks.log)" ;;
+        *) say "block $n stopped (run-runner.sh exit $rc): the blocks after it did not run" ;;
     esac
+    LOST=1
+    [ "$COND" = capacity ] || say_lost "$n" "$build" "$rep" "$p"
+    [ "$rc" -eq 1 ] || break
 done
 say "blocks done in $(( ($(date +%s) - T0) / 60 )) min"
 
 # ---- the scores ----
 if [ "$COND" = capacity ]; then
-    if [ -s "$OUT_DIR/capacity.txt" ] && [ "$STOPPED" -eq 0 ]; then RC=0; else RC=2; fi
+    if [ -s "$OUT_DIR/capacity.txt" ] && [ "$LOST" -eq 0 ]; then RC=0; else RC=2; fi
     say "capacity: $(sed -n 3p "$OUT_DIR/capacity.txt" 2>/dev/null), exit $RC"
     exit "$RC"
 fi
+IMPORT_LOST=0
 N=$OUT_DIR/new; O=$OUT_DIR/old
 score gated "fs:$N/b?-g722-to-opus-*" "fs:$N/b?-opus-to-g722-*" \
     "native:$N/c?-g722-to-opus-*" "native:$N/c?-opus-to-g722-*" \
@@ -183,6 +208,9 @@ if [ -d "$O" ]; then
         "native:$O/c?-g722-to-opus-*" "native:$O/c?-opus-to-g722-*"
     say "old (old rooms, reported): taq exit $SCORE_RC (score/old)"
 fi
-RC=$(python3 "$HERE/conditions.py" worst "$GATED" "$(( STOPPED * 2 ))")
-say "condition $COND${SMOKE:+ (smoke)}: exit $RC in $(( ($(date +%s) - T0) / 60 )) min"
+RC=$(python3 "$HERE/conditions.py" worst "$GATED" "$(( LOST * 2 ))" "$(( IMPORT_LOST * 2 ))")
+WHY=""
+[ "$LOST" -eq 0 ] || WHY="$WHY, blocks or trials lost"
+[ "$IMPORT_LOST" -eq 0 ] || WHY="$WHY, trials not imported"
+say "condition $COND${SMOKE:+ (smoke)}: exit $RC (taq $GATED$WHY) in $(( ($(date +%s) - T0) / 60 )) min"
 exit "$RC"

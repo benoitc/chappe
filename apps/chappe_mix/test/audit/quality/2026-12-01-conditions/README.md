@@ -18,7 +18,7 @@ before any run.
 | `condload.erl.txt` | the background rooms (the bench's sender groups and SIP caller) |
 | `impair-check.sh` | checks that a seed gives the same packet pattern twice |
 | `lib.sh`, `conditions.py` | what the scripts share: scoring, CPU samples, META files, pattern checks |
-| `test_conditions.py` | unit tests of `conditions.py` and of the trial record |
+| `test_conditions.py` | unit tests of `conditions.py`, of the trial record, and of the scripts' exit codes with stand-in tools |
 
 The trials reuse the runner of 2026-11-27: `../2026-11-27-ab-runner/`
 (`run-runner.sh`, `trial.sh`, `trial.py`, `pad.py`, the clips) and
@@ -73,7 +73,8 @@ LOAD_ROOMS=<half of the capacity> ./run-host.sh load
 
 Each run writes `~/chappe-hd/runs/CONDITION-UTC/`: one directory per build
 (`old/`, `new/`) with a directory per trial, the demo and hook logs per
-session, `pcap/`, `run.log`, and `score/`:
+session, `pcap/`, `run.log`, `scoring.versions` (taq's commit and the
+ViSQOL image), and `score/`:
 
 - `score/gated/`: the new build's rooms (native against FreeSWITCH) and
   the calls (new against old): its `out/summary.txt`, `out/results.json`
@@ -83,7 +84,11 @@ session, `pcap/`, `run.log`, and `score/`:
   `capacity.txt` at the top.
 
 The exit code is taq's: 0 pass, 1 regression, 2 incomplete (a scorer
-missing, the NISQA weights not fetched, too few clips, a block stopped).
+missing, the NISQA weights not fetched, too few clips, a block that ended
+non-zero, a trial taq live-import refused, such as a two-party call whose
+media did not go through rtpengine). Anything not measured makes the run
+incomplete, unless a margin was missed; `run.log` names the blocks and
+trials lost.
 
 ## How long it takes
 
@@ -119,7 +124,9 @@ missing, the NISQA weights not fetched, too few clips, a block stopped).
   time; at each count the probe rooms take 6 clips per arm and taq scores
   them. It stops at the first count that misses a margin and reports
   rooms per core of the caps (10 cores) and per core used, marked
-  indicative.
+  indicative. A ramp that stops otherwise (a count taq cannot score,
+  probe trials that fail, background rooms that do not come up) exits 2
+  and `capacity.txt` gives no capacity figure.
 
 ## Notes
 

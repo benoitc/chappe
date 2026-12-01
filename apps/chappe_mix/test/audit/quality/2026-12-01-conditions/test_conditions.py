@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Unit tests of conditions.py and of what trial.py writes for the
-conditions (stdlib only): python3 test_conditions.py
+"""Unit tests of conditions.py, of what trial.py writes for the
+conditions, and of the exit paths of the scripts with stand-in tools
+(stdlib, bash and git only): python3 test_conditions.py
 
 With TAQ_DIR set to a taq checkout and jsonschema installed, margins.json
 and a manifest made from it are also checked against taq's schema."""
@@ -11,6 +12,8 @@ import importlib.util
 import io
 import json
 import os
+import shutil
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -139,17 +142,21 @@ class TrialConditions(unittest.TestCase):
         start = epoch("2026-12-01T10:00:00")
         self.assertEqual(doc["tx_start_epoch"], round(start + 1.25, 3))
         self.assertEqual(doc["rx_start_epoch"], round(start - 1.36, 3))
+        self.assertIs(doc["anchored"], True)
 
     def test_clean_has_no_seed(self):
         doc, _ = self.doc({"T_PROFILE": "clean", "T_SEED": "42", "T_ANCHOR_LOG": None},
                           {"alice": INVITE, "bob": INVITE})
         self.assertEqual(doc["impairment"], {"profile": "clean", "seed": None})
+        # no anchor log: a room, not a two-party call
+        self.assertNotIn("anchored", doc)
 
     def test_missing_media_start_and_anchor(self):
         doc, problems = self.doc({}, {"alice": INVITE.replace("abc-123", "zzz"),
                                       "bob": "no media\n"})
         self.assertNotIn("tx_start_epoch", doc)
         self.assertEqual(len(problems), 2, problems)
+        self.assertIs(doc["anchored"], False)
 
 
 class Conditions(unittest.TestCase):
@@ -158,6 +165,36 @@ class Conditions(unittest.TestCase):
         self.assertEqual(cond.worst(["0", "2"]), 2)
         self.assertEqual(cond.worst(["2", "1"]), 1)
         self.assertEqual(cond.worst(["0", "5"]), 2)
+
+    def test_lost_trials_of_a_block(self):
+        with tempfile.TemporaryDirectory() as d:
+            run = Path(d)
+
+            def trial(tid, rc=None):
+                (run / tid).mkdir()
+                log = "2026-12-01T10:00:00Z bob: hd.sh exited 0\n"
+                if rc is not None:
+                    (run / tid / "trial.json").write_text("{}\n")
+                    log += f"2026-12-01T10:00:01Z trial.json written, rc={rc}\n"
+                (run / f"{tid}.live.log").write_text(log)
+
+            trial("b0-g722-to-opus-A", 1)
+            trial("c0-g722-to-opus-A", 0)
+            trial("c0-call-g722-A")
+            trial("b0-g722-to-opus-B", 0)
+            plan = "baseline:g722-to-opus candidate:g722-to-opus candidate:call-g722"
+            lost = cond.lost(run, 0, plan, ["A", "B"])
+            self.assertEqual([t for t, _ in lost], [
+                "b0-g722-to-opus-A", "c0-call-g722-A", "c0-g722-to-opus-B",
+                "c0-call-g722-B"])
+            why = dict(lost)
+            self.assertIn("failed", why["b0-g722-to-opus-A"])
+            self.assertIn("did not finish", why["c0-call-g722-A"])
+            self.assertIn("not run", why["c0-g722-to-opus-B"])
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(cond.main(["lost", str(run), "0", plan, "A", "B"]), 0)
+            self.assertEqual(len(out.getvalue().splitlines()), 4)
+            self.assertEqual(cond.lost(run, 0, "candidate:g722-to-opus", ["A"]), [])
 
     def test_manifest(self):
         with tempfile.TemporaryDirectory() as d:
@@ -250,6 +287,111 @@ def fake_trial(d):
     return out, state, env
 
 
+def script(path, text):
+    path.write_text("#!/usr/bin/env bash\n" + text)
+    path.chmod(0o755)
+    return path
+
+
+def bash(cmd, env, cwd=None, timeout=60):
+    return subprocess.run(["bash", "-c", cmd], env={**os.environ, **env}, cwd=cwd,
+                          capture_output=True, text=True, timeout=timeout)
+
+
+class Score(unittest.TestCase):
+    """lib.sh score with a stand-in taq: what live-import lost counts."""
+
+    def score(self, d, import_rc, compare_rc, specs):
+        out = Path(d) / "run"
+        (out / "new" / "c1-g722-to-opus-A").mkdir(parents=True)
+        (out / "new" / "c1-g722-to-opus-A" / "trial.json").write_text("{}\n")
+        taq = script(Path(d) / "taq", f"""case $1 in
+    live-import) echo "taq live-import: $2: refused, not anchored" >&2; exit {import_rc} ;;
+    compare) exit {compare_rc} ;;
+esac
+""")
+        env = {"OUT_DIR": str(out), "TAQ": str(taq), "TAQ_DIR": d, "CHAPPE_HD": d}
+        r = bash(f'. "{HERE}/lib.sh"; score gated {specs}; '
+                 'echo "rc=$SCORE_RC lost=${IMPORT_LOST:-0}"', env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        log = out / "run.log"
+        return r.stdout.splitlines()[-1], log.read_text() if log.exists() else ""
+
+    def test_a_clean_import(self):
+        with tempfile.TemporaryDirectory() as d:
+            last, _ = self.score(d, 0, 0, '"native:$OUT_DIR/new/c?-g722-to-opus-*"')
+            self.assertEqual(last, "rc=0 lost=0")
+
+    def test_a_refused_trial_is_incomplete(self):
+        with tempfile.TemporaryDirectory() as d:
+            last, log = self.score(d, 2, 0, '"native:$OUT_DIR/new/c?-g722-to-opus-*"')
+            self.assertEqual(last, "rc=2 lost=1")
+            self.assertIn("not anchored", log)
+
+    def test_a_regression_wins(self):
+        with tempfile.TemporaryDirectory() as d:
+            last, _ = self.score(d, 1, 1, '"native:$OUT_DIR/new/c?-g722-to-opus-*"')
+            self.assertEqual(last, "rc=1 lost=1")
+
+    def test_a_kind_with_no_trial_is_incomplete(self):
+        with tempfile.TemporaryDirectory() as d:
+            last, log = self.score(d, 0, 0, '"native:$OUT_DIR/new/c?-g722-to-opus-*" '
+                                            '"call:$OUT_DIR/new/c?-call-*"')
+            self.assertEqual(last, "rc=2 lost=1")
+            self.assertIn("call-*", log)
+
+
+class Capacity(unittest.TestCase):
+    """capacity.sh with a stand-in lib.sh: its exit code and capacity.txt."""
+
+    def ramp(self, scores, start_fails=None, block_rc=0, cap_max=12):
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            (d / "gate8").mkdir()
+            script(d / "gate8" / "block.sh", f"exit {block_rc}\n")
+            shutil.copy(HERE / "capacity.sh", d / "capacity.sh")
+            (d / "lib.sh").write_text(f"""GATE8={d}/gate8
+say() {{ echo "$*" >> "$OUT_DIR/run.log"; }}
+condload_start() {{ [ "$1" != "{start_fails}" ]; }}
+condload_stop() {{ :; }}
+cpu_sample() {{
+    local t; t=$(( $(cat "$OUT_DIR/clock" 2>/dev/null || echo 0) + 10 )); echo "$t" > "$OUT_DIR/clock"
+    echo "$t 1 1 1 1"
+}}
+score() {{ SCORE_RC=$(awk -v n="${{1#cap-}}" '$1 == n {{ print $2 }}' "$OUT_DIR/scores"); }}
+""")
+            out = d / "out"
+            out.mkdir()
+            (out / "scores").write_text("".join(f"{n} {rc}\n" for n, rc in scores.items()))
+            env = {"OUT_DIR": str(out), "RUN_DIR": str(out), "CAP_STEP": "4",
+                   "CAP_MAX": str(cap_max), "CAP_SETTLE": "0"}
+            r = bash(f'bash "{d}/capacity.sh" 0', env)
+            return r.returncode, (out / "capacity.txt").read_text()
+
+    def test_every_count_passed(self):
+        rc, txt = self.ramp({4: 0, 8: 0, 12: 0})
+        self.assertEqual(rc, 0, txt)
+        self.assertIn("last count that passed: 12 rooms", txt)
+
+    def test_a_missed_margin_gives_the_capacity(self):
+        rc, txt = self.ramp({4: 0, 8: 1})
+        self.assertEqual(rc, 0, txt)
+        self.assertIn("last count that passed: 4 rooms", txt)
+
+    def test_a_count_that_could_not_be_scored_is_not_a_capacity(self):
+        rc, txt = self.ramp({4: 0, 8: 2})
+        self.assertEqual(rc, 2, txt)
+        self.assertIn("incomplete", txt)
+        self.assertNotIn("last count that passed: 8", txt)
+        self.assertNotIn("rooms per core", txt)
+
+    def test_a_ramp_that_could_not_start(self):
+        for kw in ({"start_fails": "1"}, {"block_rc": 1}, {"cap_max": 2}):
+            rc, txt = self.ramp({4: 0}, **kw)
+            self.assertEqual(rc, 2, (kw, txt))
+            self.assertIn("incomplete", txt)
+
+
 @unittest.skipUnless(os.environ.get("TAQ_DIR"), "TAQ_DIR not set")
 class TaqSchema(unittest.TestCase):
     def schema(self, name):
@@ -278,6 +420,7 @@ class TaqSchema(unittest.TestCase):
             self.assertEqual(rc, 0, printed.getvalue())
             doc = json.loads((out / "trial.json").read_text())
             jsonschema.validate(doc, self.schema("trial.schema.json"))
+            self.assertIs(doc["anchored"], True)
             self.assertEqual(live.trial_conditions(doc), {
                 "path": "twoparty_g722", "load": {"label": "idle", "rooms": 0},
                 "impairment": {"profile": "loss", "seed": 7}})

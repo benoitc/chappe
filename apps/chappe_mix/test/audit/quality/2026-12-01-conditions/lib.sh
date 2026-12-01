@@ -18,6 +18,8 @@ TAQ=${TAQ:-$TAQ_DIR/.venv/bin/taq}
 FS_IMAGE=$(sed -n 's/^ *image: *\(drachtio[^ ]*\).*/\1/p' "$REPO/demo/sbc/docker-compose.yml" | head -1)
 FS_VERSION="1.10.10 git 4cb05e7"
 RTPE_IMAGE=chappe-rtpengine-interop
+# taq's ViSQOL image, as host-setup.sh builds it (taq reads TAQ_VISQOL_IMAGE)
+VISQOL_IMAGE=${TAQ_VISQOL_IMAGE:-taq-visqol:3.3.3}
 DEMO_NODE=${DEMO_NODE:-demo}
 
 say() { echo "$(date -u +%FT%TZ) $*" | tee -a "$OUT_DIR/run.log"; }
@@ -119,9 +121,12 @@ meta_init() {
 # score NAME KIND:DIR... : the manifest OUT_DIR/score/NAME/manifest.json
 # from margins.json, each trial directory of DIR (a glob) imported with
 # the META of KIND (fs, native or call), then taq compare into
-# OUT_DIR/score/NAME/out. Sets SCORE_RC to taq compare's exit code.
+# OUT_DIR/score/NAME/out. Sets SCORE_RC to taq compare's exit code, at
+# least 2 (incomplete; a regression still wins) when a DIR has no trial
+# or taq live-import refused or failed one: run.log says which, and
+# IMPORT_LOST is set to 1.
 score() {
-    local name=$1 s=$OUT_DIR/score/$1 spec kind d dirs
+    local name=$1 s=$OUT_DIR/score/$1 spec kind d dirs rc lost=0
     shift
     mkdir -p "$s"
     python3 "$LIB_DIR/conditions.py" manifest "$LIB_DIR/margins.json" "$s/manifest.json" \
@@ -134,13 +139,28 @@ score() {
         for d in ${spec#*:}; do
             [ -f "$d/trial.json" ] && dirs+=("$d")
         done
-        [ "${#dirs[@]}" -gt 0 ] || continue
+        if [ "${#dirs[@]}" -eq 0 ]; then
+            say "score $name: no trial in ${spec#*:}"
+            lost=1
+            continue
+        fi
         "$TAQ" live-import "${dirs[@]}" --meta "$OUT_DIR/meta-$kind.json" \
-            --into "$s/manifest.json" >> "$s/import.log" 2>&1 ||
-            echo "live-import $kind exited $? (see $s/import.log)" >> "$s/import.log"
+            --into "$s/manifest.json" > "$s/import.last" 2>&1
+        rc=$?
+        cat "$s/import.last" >> "$s/import.log"
+        if [ "$rc" -ne 0 ]; then
+            say "score $name: taq live-import ($kind) exited $rc (score/$name/import.log)"
+            grep '^taq live-import: ' "$s/import.last" | while read -r d; do say "  $d"; done
+            lost=1
+        fi
     done
+    rm -f "$s/import.last"
     "$TAQ" compare "$s/manifest.json" --out "$s/out" --require-verified \
         > "$s/compare.log" 2>&1
     SCORE_RC=$?
+    if [ "$lost" -ne 0 ]; then
+        IMPORT_LOST=1
+        SCORE_RC=$(python3 "$LIB_DIR/conditions.py" worst "$SCORE_RC" 2)
+    fi
     echo "$SCORE_RC" > "$s/exit-code"
 }

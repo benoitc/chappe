@@ -18,7 +18,9 @@ rx_start_epoch: the first media update in the talker's pjsua log (where
 its player starts the clip, hd.sh --auto-play) and in the listener's
 (where its recording starts, --auto-rec), read on this host's clock. A
 log without one is a problem. With T_ANCHOR_LOG (the demo's log), the
-talker's INVITE must show there as a call up with its media anchored.
+talker's INVITE must show there as a call up with its media anchored:
+the record says so in anchored (true or false), which taq live-import
+needs on a two-party call.
 
 Usage: trial.py OUT STATE
 Exits 0 for a clean trial, 1 when there is a problem.
@@ -231,7 +233,8 @@ def conditions(doc, out, parts):
             demo = Path(anchor_log).read_text(errors="replace")
         except OSError:
             demo = ""
-        if cid is None or not anchored(demo, cid):
+        doc["anchored"] = cid is not None and anchored(demo, cid)
+        if not doc["anchored"]:
             problems.append(f"{talker['name']}: the demo log does not show the call "
                             f"{cid} up with its media anchored")
     return problems

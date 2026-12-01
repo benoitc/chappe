@@ -13,6 +13,11 @@
       DEST: the META file of taq live-import for one arm: the system, the
       images, rtpengine and the internal leg of the path (FreeSWITCH's
       conference, the rtpengine to chappe_mix leg, or none on a call).
+  conditions.py lost RUN_DIR REP PLAN CLIP...
+      prints each trial of a block (PLAN, ARM:DIR space separated, for
+      each CLIP, at REP) that RUN_DIR does not hold as a clean trial, and
+      why: not run, did not finish, or failed (its live log ends with
+      trial.json written, rc=N, N not 0).
   conditions.py worst CODE...
       prints the verdict of several taq exit codes, as taq combines its
       own: 1 (regression) wins, then 2 (incomplete; also any other code),
@@ -32,6 +37,7 @@
 
 import argparse
 import json
+import re
 import socket
 import struct
 import sys
@@ -85,6 +91,29 @@ def meta(a):
              "processing_rate": a.rate})
     Path(a.dest).write_text(json.dumps(doc, indent=2) + "\n")
     return 0
+
+
+WRITTEN = re.compile(r" trial\.json written, rc=(\d+)$")
+
+
+def lost(run_dir, rep, plan, clips):
+    """[(trial id, why)] of the trials of a block that are not clean, in
+    the block's order (trial.sh's ids and live logs)."""
+    out = []
+    for clip in clips:
+        for p in plan.split():
+            arm, d = p.split(":", 1)
+            tid = f"{arm[0]}{rep}-{d}-{clip}"
+            log = Path(run_dir) / f"{tid}.live.log"
+            if not log.is_file():
+                out.append((tid, "not run"))
+                continue
+            rcs = [m.group(1) for m in map(WRITTEN.search, log.read_text().splitlines()) if m]
+            if not rcs or not (Path(run_dir) / tid / "trial.json").is_file():
+                out.append((tid, f"did not finish (see {log.name})"))
+            elif rcs[-1] != "0":
+                out.append((tid, f"failed, rc={rcs[-1]} (see {log.name})"))
+    return out
 
 
 def worst(codes):
@@ -193,6 +222,14 @@ def main(argv):
         p.add_argument(f"--{k}", required=True)
     p.add_argument("--rate", type=int, default=16000)
     p.set_defaults(fn=meta)
+    p = sub.add_parser("lost")
+    p.add_argument("run_dir")
+    p.add_argument("rep", type=int)
+    p.add_argument("plan")
+    p.add_argument("clips", nargs="+")
+    p.set_defaults(fn=lambda a: print("".join(f"{t}: {w}\n" for t, w in
+                                              lost(a.run_dir, a.rep, a.plan, a.clips)),
+                                      end="") or 0)
     p = sub.add_parser("worst")
     p.add_argument("codes", nargs="+")
     p.set_defaults(fn=lambda a: print(worst(a.codes)) or 0)
