@@ -25,7 +25,9 @@
 %% the packet after a gap has the next sequence number, the gap is a pause
 %% of a sender that suppresses silence (RFC 3551 4.1), and the playout
 %% point jumps over it instead of playing it out; when packets are
-%% missing, only their time is played as silence.
+%% missing, only their time is played as silence. A packet of the stream
+%% that is not audio (comfort noise, an RFC 4733 event: stand_in/3) is not
+%% missing audio: its sequence number is skipped like the pause it is.
 %%
 %% Playout starts once `prefill' frames' worth of samples are buffered,
 %% and again after an underrun. The prefill starts at one frame and grows
@@ -221,20 +223,23 @@ pop(J0) ->
 %%
 %%   - lost: the stream's audio for the tick is missing while later audio
 %%     is there: the packet was lost, or will come too late to play;
-%%   - pause: the same, but the sender sent something else in place of
-%%     the audio (stand_in/3): comfort noise, an RFC 4733 event;
+%%   - pause: no frame, and the playout point has passed the slot of a
+%%     packet the sender sent in place of audio (stand_in/3: comfort
+%%     noise, an RFC 4733 event) since the last frame played; audio due
+%%     on the tick and missing still counts as lost;
 %%   - wait: the buffer ran dry or holds its prefill, which a late
 %%     packet, a pause in the sender's talk and the start of the stream
 %%     all look like until the next packet tells them apart;
-%%   - {start, Frame}: a frame that begins after the buffer jumped over a
-%%     pause in the sender's talk.
+%%   - {start, Frame}: the first frame of a talk spurt: audio after a
+%%     pause the buffer jumped over, or a packet with the marker bit
+%%     (spurt/3).
 -spec pop_why(jbuf()) ->
     {binary() | {start, binary()} | lost | pause | wait, jbuf()}.
 pop_why(#jbuf{next = undefined} = J) ->
     {wait, J};
 pop_why(#jbuf{playing = false, prefill = Prefill, frame = F} = J) ->
     case buffered(J) < Prefill * F of
-        true -> {wait, underrun_tick(J)};
+        true -> {waits(J), underrun_tick(J)};
         false -> steady(play(J))
     end;
 pop_why(J) ->
@@ -293,14 +298,14 @@ play(#jbuf{next = Next, chunks = Chunks, frame = F} = J) ->
 %% The next frame's samples from the playout point (see frame/9).
 next_frame(#jbuf{next = Next, chunks = Chunks, prev = Prev} = J) ->
     Sorted = lists:keysort(1, maps:to_list(Chunks)),
-    Fmt = {J#jbuf.fill, J#jbuf.width},
+    Fmt = {J#jbuf.fill, J#jbuf.width, J#jbuf.stood},
     frame(Sorted, Next, J#jbuf.frame, Prev, Fmt, [], false, false, false).
 
 assemble(#jbuf{chunks = Chunks} = J) ->
     case next_frame(J) of
         {done, _Acc, Pos, Prev1, false, true, _} ->
-            %% nothing of the stream in this frame: lost, unless the
-            %% sender sent something else in its place
+            %% nothing of the stream in this frame: lost, played as a
+            %% pause when the sender stopped sending audio before it
             {why_lost(J), (played(Pos, Prev1, Chunks, J))#jbuf{
                 lost = J#jbuf.lost + 1
             }};
@@ -316,31 +321,64 @@ assemble(#jbuf{chunks = Chunks} = J) ->
                 lost = Lost
             }};
         short ->
-            {wait, underrun(J)}
+            {waits(J), underrun(J)}
     end.
 
-%% The time a lost frame stood for was a pause when a packet that was not
-%% audio has a sequence number between the last packet played and the next
-%% one there.
+%% A lost frame plays as a pause when a packet that was not audio comes
+%% after the last one played and before the missing audio this frame
+%% stands for: the playout point passed the stand-in's slot first.
 why_lost(#jbuf{stood = []}) ->
     lost;
-why_lost(#jbuf{prev = {PSeq, _}, stood = Stood} = J) ->
-    Seq = next_seq(J),
-    case lists:any(fun(S) -> S > PSeq andalso S < Seq end, Stood) of
+why_lost(#jbuf{prev = undefined}) ->
+    lost;
+why_lost(J) ->
+    passed(due(J), lost, J).
+
+%% A tick without a frame that the buffer waits on is a pause once a
+%% packet that was not audio came after the last one played, before any
+%% audio there.
+waits(#jbuf{stood = []}) ->
+    wait;
+waits(J) ->
+    passed(next_seq(J), wait, J).
+
+%% pause when a stand-in's sequence number lies between the last packet
+%% played and Upto, else Kind.
+passed(Upto, Kind, #jbuf{prev = {PSeq, _}, stood = Stood}) ->
+    case lists:any(fun(S) -> S > PSeq andalso S < Upto end, Stood) of
         true -> pause;
-        false -> lost
+        false -> Kind
     end;
-why_lost(_J) ->
-    lost.
+passed(_Upto, Kind, _J) ->
+    Kind.
+
+%% The sequence number of the missing audio a lost frame stands for: the
+%% audio packets missing between the last one played and the next one
+%% there take the gap's time in order, stand-ins none (resume_at/4).
+due(#jbuf{prev = {PSeq, PDur}, stood = Stood, next = Next} = J) ->
+    {Ts, Seq} = next_chunk(J),
+    Missing = [
+        S
+     || S <- lists:seq(PSeq + 1, Seq - 1), not lists:member(S, Stood)
+    ],
+    Start = Ts - length(Missing) * PDur,
+    lists:nth(min(length(Missing), 1 + max(0, Next - Start) div PDur), Missing).
 
 %% The sequence number of the first packet past the playout point.
-next_seq(#jbuf{next = Next, chunks = Chunks}) ->
+next_seq(J) ->
+    element(2, next_chunk(J)).
+
+%% The timestamp and sequence number of the first packet past the
+%% playout point, {infinity, infinity} when there is none.
+next_chunk(#jbuf{next = Next, chunks = Chunks}) ->
     maps:fold(
         fun
-            (Ts, {Seq, _, Dur}, Min) when Ts + Dur > Next -> min(Seq, Min);
-            (_Ts, _Chunk, Min) -> Min
+            (Ts, {Seq, _, Dur}, Min) when Ts + Dur > Next ->
+                min({Ts, Seq}, Min);
+            (_Ts, _Chunk, Min) ->
+                Min
         end,
-        infinity,
+        {infinity, infinity},
         Chunks
     ).
 
@@ -390,7 +428,7 @@ frame(
 ) ->
     %% a gap: a pause in the sender's talk is skipped, lost packets are
     %% filled for their own time only
-    Pos = max(Pos0, resume_at(Ts, Seq, Prev)),
+    Pos = max(Pos0, resume_at(Ts, Seq, Prev, Fill)),
     N = min(Need, Ts - Pos),
     Gap = gap(N, Fill),
     frame(
@@ -406,19 +444,21 @@ frame(
     ).
 
 %% Where the stream picks up again before the packet at Ts: its own
-%% start, less the time of the packets missing between the last one
-%% played and it.
-resume_at(Ts, _Seq, undefined) ->
+%% start, less the time of the audio packets missing between the last one
+%% played and it. A packet that was not audio (stand_in/3) is not missing
+%% audio: its time is a pause, skipped like one.
+resume_at(Ts, _Seq, undefined, _Fmt) ->
     Ts;
-resume_at(Ts, Seq, {PSeq, PDur}) ->
-    Ts - max(0, Seq - PSeq - 1) * PDur.
+resume_at(Ts, Seq, {PSeq, PDur}, {_Fill, _W, Stood}) ->
+    Pause = length([S || S <- Stood, S > PSeq, S < Seq]),
+    Ts - max(0, Seq - PSeq - 1 - Pause) * PDur.
 
 %% N samples from sample Off of a payload, Fmt being {fill octet, octets
-%% per sample}; a payload shorter than its duration (push/4) is silence
-%% past its end.
-samples(Bin, Off, N, {_Fill, W}) when (Off + N) * W =< byte_size(Bin) ->
+%% per sample, stand-ins}; a payload shorter than its duration (push/4)
+%% is silence past its end.
+samples(Bin, Off, N, {_Fill, W, _}) when (Off + N) * W =< byte_size(Bin) ->
     binary:part(Bin, Off * W, N * W);
-samples(Bin, Off, N, {Fill, W}) when Off * W < byte_size(Bin) ->
+samples(Bin, Off, N, {Fill, W, _}) when Off * W < byte_size(Bin) ->
     Have = byte_size(Bin) - Off * W,
     <<
         (binary:part(Bin, Off * W, Have))/binary,
@@ -428,7 +468,7 @@ samples(_Bin, _Off, N, Fmt) ->
     gap(N, Fmt).
 
 %% N samples of silence
-gap(N, {Fill, W}) ->
+gap(N, {Fill, W, _}) ->
     binary:copy(<<Fill>>, N * W).
 
 played(Pos, Prev, Chunks, J) ->

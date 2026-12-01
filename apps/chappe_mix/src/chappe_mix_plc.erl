@@ -23,10 +23,12 @@
 %% silence, as it was before concealment, and it ends concealment, so the
 %% frame after it plays as it comes. Inside a concealment that a loss
 %% started, it is concealed like the loss. A pause ends concealment at
-%% once: the time of audio the sender replaced with comfort noise or an
-%% RFC 4733 event (the buffer says pause), or the leg seeing such a packet
-%% or one with the marker bit (pause/1). The first frame of a talk spurt
-%% plays as it came.
+%% once: the buffer says pause when its playout point reaches the slot of
+%% a packet the sender sent in place of audio, comfort noise or an RFC
+%% 4733 event. The first frame of a talk spurt (the buffer says {start,
+%% Frame}: a packet with the marker bit, or audio after a pause it jumped
+%% over) plays as it came. pause/1 ends concealment from outside: the leg
+%% calls it on every tick the room takes nothing from it.
 %%
 %% So with nothing lost, every frame plays as it came, byte for byte, and
 %% every tick without one is silence, as before. The work is on linear
@@ -86,7 +88,7 @@ next(Payload, #plc{run = Run} = P) when Run =:= idle; Run =:= 0 ->
 next(Payload, P) ->
     {resume(Payload, P), P#plc{last = Payload, run = 0, unit = []}}.
 
-%% The sender stopped talking: nothing is concealed until a frame plays,
+%% Nothing to conceal from: nothing is concealed until a frame plays,
 %% and that frame plays as it comes.
 -spec pause(plc()) -> plc().
 pause(P) ->

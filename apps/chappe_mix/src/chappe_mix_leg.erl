@@ -293,11 +293,10 @@ take(
             (stand_in(Ssrc, Seq, L1))#leg{other_pt = L1#leg.other_pt + 1}
     end.
 
-stand_in(Ssrc, Seq, #leg{jbuf = J, plc = P} = L) ->
-    L#leg{
-        jbuf = chappe_mix_jbuf:stand_in(Ssrc, Seq, J),
-        plc = chappe_mix_plc:pause(P)
-    }.
+%% The buffer keeps its slot: when playout reaches it, the concealment
+%% ends (chappe_mix_jbuf:pop_why/1 says pause).
+stand_in(Ssrc, Seq, #leg{jbuf = J} = L) ->
+    L#leg{jbuf = chappe_mix_jbuf:stand_in(Ssrc, Seq, J)}.
 
 %% A packet with the marker bit starts a talk spurt (RFC 3551 4.1): its
 %% frame plays as it came, never cross-faded from a concealment.

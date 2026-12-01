@@ -16,14 +16,15 @@
 
 -include_lib("eunit/include/eunit.hrl").
 
--export([schedules_run/0, digest/1]).
+-export([schedules_run/1, digest/1]).
 
 -define(LO, {127, 0, 0, 1}).
 
-%% digest(schedules_run()) without the concealed counts, taken on
-%% f0f493f, the mixer before concealment
+%% digest(schedules_run(Quiet)) of the schedules without a stand-in,
+%% without the concealed counts, taken on f0f493f, the mixer before
+%% concealment
 -define(SCHEDULES,
-    <<"9baa31ba0eb1a5323e8ef2917e82f94e3f2dc459da7c15703e3054f9e0fff0b4">>
+    <<"3cf49496949863a209969cbee166c27699ed2911b1ff4eba3cab124e8815172d">>
 ).
 
 fmts() -> [{ulaw, 8000}, {alaw, 8000}, {l16, 16000}].
@@ -180,9 +181,10 @@ counts_test() ->
 
 %% ---- pauses ----
 
-%% The sender put comfort noise or an RFC 4733 event in place of the
-%% audio: its time is a pause, not a loss. Nothing is concealed, and the
-%% frame after plays as it came.
+%% The sender put comfort noise or an RFC 4733 event in place of packet
+%% 11: its time is a pause, not a loss, skipped as the buffer skips a
+%% pause. Nothing counts as lost or is concealed, and 12 plays as it came
+%% on 11's tick, 13 after it.
 stand_in_is_not_concealed_test() ->
     [
         begin
@@ -194,11 +196,15 @@ stand_in_is_not_concealed_test() ->
                     {Outs, L} = ticks(
                         C, R, leg(1, C, R, #{dtmf_pt => 101}), Plan
                     ),
-                    ?assertEqual(none, lists:nth(11, Outs), Before),
                     ?assertEqual(
-                        chappe_mix_plc_tests:tone(C, R, 12), lists:nth(12, Outs)
+                        [
+                            chappe_mix_plc_tests:tone(C, R, 12),
+                            chappe_mix_plc_tests:tone(C, R, 13)
+                        ],
+                        lists:sublist(Outs, 11, 2),
+                        Before
                     ),
-                    ?assertMatch(#{lost := 1, concealed := 0}, info(L)),
+                    ?assertMatch(#{lost := 0, concealed := 0}, info(L)),
                     chappe_mix_leg:close(L)
                 end
              || Before <- [Cn, Ev]
@@ -221,25 +227,136 @@ stood_in(Pkt) ->
     Plan = ahead(14, [11]),
     lists:sublist(Plan, 9) ++ [[Pkt] | lists:nthtail(10, Plan)].
 
-%% Comfort noise while a loss is being concealed ends the concealment at
-%% once: the next lost tick is silence.
-stand_in_ends_concealment_test() ->
+%% Comfort noise arriving while a loss is concealed ends nothing early:
+%% the packet comes up to a prefill ahead of its slot, and concealment
+%% stops when the playout point reaches that slot. 11 and 12 lost, 13
+%% there before tick 11, comfort noise on 14 before tick 12: ticks 11 and
+%% 12 are concealed, 13 is cross-faded in, and 14, the comfort noise's
+%% slot, is silence.
+stand_in_ends_concealment_at_its_slot_test() ->
     [
         begin
-            %% 11 and 12 lost, 13 there before tick 11, then comfort noise
-            %% on 14 before tick 12: tick 11 is concealed, tick 12 is not
             Plan =
                 lists:sublist(ahead(16, [11, 12, 13, 14]), 9) ++
-                    [[13], [], [cn(C, R, 14)], [], [15]],
+                    [[13], [], [cn(C, R, 14)], [], [], []],
             {Outs, L} = ticks(C, R, leg(1, C, R), Plan),
-            [C11, S12, P13] = lists:sublist(Outs, 11, 3),
-            ?assert(is_binary(C11), C11),
-            ?assertEqual(none, S12),
-            ?assertEqual(chappe_mix_plc_tests:tone(C, R, 13), P13),
+            [C11, C12, P13, S14] = lists:sublist(Outs, 11, 4),
+            [?assert(is_binary(X), X) || X <- [C11, C12]],
+            crossfaded(C, R, 13, P13),
+            ?assertEqual(none, S14),
+            ?assertMatch(#{concealed := 2, lost := 2}, info(L)),
+            chappe_mix_leg:close(L)
+        end
+     || {C, R} <- fmts()
+    ].
+
+%% A frame that came back after a concealment: its first 2.5 ms are not
+%% the bytes that came, the rest are.
+crossfaded(C, R, Seq, Out) ->
+    Came = chappe_mix_plc_tests:tone(C, R, Seq),
+    Skip = (R div 400) * chappe_mix_fmt:width(C),
+    ?assertNotEqual(binary:part(Came, 0, Skip), binary:part(Out, 0, Skip)),
+    ?assertEqual(
+        binary:part(Came, Skip, byte_size(Came) - Skip),
+        binary:part(Out, Skip, byte_size(Out) - Skip)
+    ).
+
+%% A loss after the sender's pause is not concealed from the audio before
+%% it: 10 played, comfort noise on 11, 12 lost, 13 there. The tick of 12
+%% is silence, counted lost, and 13 plays as it came.
+loss_after_a_stand_in_test() ->
+    [
+        begin
+            Plan =
+                lists:sublist(ahead(16, [11, 12, 13]), 9) ++
+                    [[cn(C, R, 11), 13], [], [14], [15]],
+            {Outs, L} = ticks(C, R, leg(1, C, R), Plan),
+            [S11, P12] = lists:sublist(Outs, 11, 2),
+            ?assertEqual(none, S11),
+            ?assertEqual(chappe_mix_plc_tests:tone(C, R, 13), P12),
+            ?assertMatch(#{lost := 1, concealed := 0}, info(L)),
+            chappe_mix_leg:close(L)
+        end
+     || {C, R} <- fmts()
+    ].
+
+%% The review's cases, audio K at tick K from 0 on, packet 5 lost so the
+%% prefill has grown: 21 lost, 22 the last audio, comfort noise 23 at
+%% tick 23. The tick that finds 21 lost is concealed, 22 is cross-faded
+%% in, 23's slot is silence.
+cn_right_after_a_loss_test() ->
+    [
+        begin
+            Plan = review(C, R, [5, 21]),
+            {Outs, L} = ticks(C, R, leg(1, C, R), Plan),
+            [C23, P24, S25] = at(Outs, [23, 24, 25]),
+            ?assert(is_binary(C23), C23),
+            crossfaded(C, R, 22, P24),
+            ?assertEqual(none, S25),
             ?assertMatch(#{concealed := 1}, info(L)),
             chappe_mix_leg:close(L)
         end
      || {C, R} <- fmts()
+    ].
+
+%% 20 lost, 21 and 22 the last audio, comfort noise 23 at tick 23: the
+%% concealed tick is followed by 21 cross-faded in, not as it came.
+cn_two_frames_after_a_loss_test() ->
+    [
+        begin
+            Plan = review(C, R, [5, 20]),
+            {Outs, L} = ticks(C, R, leg(1, C, R), Plan),
+            [C22, P23, P24, S25] = at(Outs, [22, 23, 24, 25]),
+            ?assert(is_binary(C22), C22),
+            crossfaded(C, R, 21, P23),
+            ?assertEqual(chappe_mix_plc_tests:tone(C, R, 22), P24),
+            ?assertEqual(none, S25),
+            ?assertMatch(#{concealed := 1}, info(L)),
+            chappe_mix_leg:close(L)
+        end
+     || {C, R} <- fmts()
+    ].
+
+%% Ticks 0 to 30: audio K at tick K up to 22 but for Lost, comfort noise on
+%% 23 at tick 23, then nothing.
+review(C, R, Lost) ->
+    [
+        [S || S <- [K], K =< 22, not lists:member(S, Lost)] ++
+            [cn(C, R, 23) || K =:= 23]
+     || K <- lists:seq(0, 30)
+    ].
+
+%% The plays of ticks Ks, counted from tick 0.
+at(Outs, Ks) -> [lists:nth(K + 1, Outs) || K <- Ks].
+
+%% A pause the sender fills with comfort noise or RFC 4733 events, one
+%% packet a tick for 10 ticks, nothing lost: no audio counts as lost,
+%% none is dropped or concealed, and every frame plays once, in order,
+%% the first after the pause as it came.
+stand_in_pause_test() ->
+    [
+        begin
+            F = R div 50,
+            Stand = fun(Seq) ->
+                (cn(C, R, Seq))#{pt => Pt, payload => Payload}
+            end,
+            Plan =
+                [[K] || K <- lists:seq(0, 12)] ++
+                    [[Stand(K)] || K <- lists:seq(13, 22)] ++
+                    [[K] || K <- lists:seq(23, 40)] ++ lists:duplicate(5, []),
+            {Outs, L} = ticks(C, R, leg(1, C, R, #{dtmf_pt => 101}), Plan),
+            Sent = [
+                chappe_mix_plc_tests:tone(C, R, K)
+             || K <- lists:seq(0, 12) ++ lists:seq(23, 40)
+            ],
+            ?assertEqual(Sent, [O || O <- Outs, O =/= none], {Pt, F}),
+            ?assertMatch(
+                #{lost := 0, dropped := 0, concealed := 0}, info(L), Pt
+            ),
+            chappe_mix_leg:close(L)
+        end
+     || {C, R} <- fmts(),
+        {Pt, Payload} <- [{13, <<40>>}, {101, <<1, 10, 0, 160>>}]
     ].
 
 %% A packet with the marker bit starts a talk spurt: a lost packet before
@@ -283,11 +400,14 @@ silent_legs_test() ->
 
 %% ---- no frame lost, no change ----
 
-%% Every schedule of schedules_run/0, at each rate and law, plays and
-%% counts what the leg played and counted before concealment.
+%% Every schedule of schedules_run/1 without a stand-in, at each rate and
+%% law, plays and counts what the leg played and counted before
+%% concealment. The two with one (cn, events) play and count what
+%% stand_in_pause_test/0 asks: f0f493f played the stand-ins' time again as
+%% silence after the pause.
 no_loss_schedules_test() ->
     chappe_mix_g711:init(),
-    Runs = schedules_run(),
+    Runs = schedules_run(quiet),
     [?assertMatch({_, _, _, #{concealed := 0}}, Run) || Run <- Runs],
     ?assertEqual(
         ?SCHEDULES,
@@ -295,12 +415,17 @@ no_loss_schedules_test() ->
             {C, N, Outs, maps:remove(concealed, I)}
          || {C, N, Outs, I} <- Runs
         ])
-    ).
+    ),
+    [
+        ?assertMatch({_, _, _, #{lost := 0, dropped := 0, concealed := 0}}, Run)
+     || Run <- schedules_run(stood)
+    ].
 
 %% What a leg plays (each tick's payload, or none) and counts on each
 %% schedule, for both laws at 8 kHz and L16 at 16 kHz, the leg taking
-%% telephone-event on 101.
-schedules_run() ->
+%% telephone-event on 101: the schedules without a stand-in (quiet), or
+%% those with one (stood).
+schedules_run(Which) ->
     [
         begin
             {Outs, L} = ticks(
@@ -322,9 +447,11 @@ schedules_run() ->
             chappe_mix_leg:close(L),
             {C, N, Outs, Info}
         end
-     || {C, R} <- fmts(),
-        N <- [quiet, quiet_marker, cn, events, p10, p10_skew, ssrc, jitter]
+     || {C, R} <- fmts(), N <- schedules(Which)
     ].
+
+schedules(quiet) -> [quiet, quiet_marker, p10, p10_skew, ssrc, jitter];
+schedules(stood) -> [cn, events].
 
 %% quiet: 20 frames, 10 ticks of nothing (silence suppression: the
 %% timestamp jumps, the sequence number does not), 20 frames; the same

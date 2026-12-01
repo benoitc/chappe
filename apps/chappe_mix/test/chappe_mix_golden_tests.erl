@@ -29,20 +29,20 @@
 %% digest(tick_run()). Taken on 374b478, the G.711-only mixer, with the
 %% three calls of tick/3 in their form of then (see there), it was
 %% b641b11e...; it moved when legs began to conceal the frames this run
-%% loses (chappe_mix_plc), and is now that change's.
-%% GOLDEN_TICK_CLEAN and GOLDEN_TICK_PAUSES keep runs with nothing lost
-%% on the bytes of before.
+%% loses (chappe_mix_plc) and when comfort noise stopped counting as lost
+%% audio, and is now that change's. GOLDEN_TICK_CLEAN and
+%% GOLDEN_TICK_QUIET keep runs with nothing lost on the bytes of before.
 -define(GOLDEN_TICK,
-    <<"b0871f3aedc0870b7a187583fa1a8ff21ab51a37242819f5dfec7f6da28bc9aa">>
+    <<"754f2131e39f18e48af8d632a3e5984badb609f22ac0bf4d3536f2a887abaee2">>
 ).
 
-%% digest(tick_run(pauses)) and digest(tick_run(pauses16)), taken on
+%% digest(tick_run(quiet)) and digest(tick_run(quiet16)), taken on
 %% f0f493f, the mixer before concealment
--define(GOLDEN_TICK_PAUSES,
-    <<"07d21ce2607fa875caa5a6b21b060272dddbe2486eb1c08e9f92ba1f4f37ba83">>
+-define(GOLDEN_TICK_QUIET,
+    <<"c871ed1ecf9cfc684af15fcc7a12f467519c9621a870525f4b4c5ca275fb2fd7">>
 ).
--define(GOLDEN_TICK_PAUSES16,
-    <<"052223e7ca1e5f8cfe2ac8f1c01f83b08da9a2cb39fee1a475c8da5c1b51c740">>
+-define(GOLDEN_TICK_QUIET16,
+    <<"26b45eac11bb547a45d90b7dd3182359ab865fba2039398d4cc24b0c721fac85">>
 ).
 
 %% digest(tick_run(clean)), taken on f0f493f, the mixer before
@@ -80,17 +80,30 @@ tick_clean_golden_test_() ->
         ?assertEqual(?GOLDEN_TICK_CLEAN, digest(Run))
     end}.
 
-%% Nothing lost, pauses kept: talk spurts with the pauses a sender makes
-%% between them (quiet, comfort noise first, RFC 4733 events in place of
-%% audio), in an 8 kHz room of both laws and in a 16 kHz room. The jitter
-%% buffer has no frame on every tick of a pause and counts the audio an
-%% event stood in for as lost, yet nothing is concealed: the room sends
-%% the bytes it sent before concealment existed.
+%% Nothing lost, pauses kept: talk spurts with the quiet pauses of a
+%% sender that suppresses silence between them, in an 8 kHz room of both
+%% laws and in a 16 kHz room. The jitter buffer has no frame on every tick
+%% of a pause, yet nothing is concealed: the room sends the bytes it sent
+%% before concealment existed.
+tick_quiet_golden_test_() ->
+    {timeout, 120, fun() ->
+        chappe_mix_g711:init(),
+        ?assertEqual(?GOLDEN_TICK_QUIET, digest(tick_run(quiet))),
+        ?assertEqual(?GOLDEN_TICK_QUIET16, digest(tick_run(quiet16)))
+    end}.
+
+%% The same spurts and pauses, but some pauses start with comfort noise
+%% and others are RFC 4733 events in place of audio: the room sends the
+%% bytes of the quiet run, a pause being a pause whatever the sender
+%% filled it with. On f0f493f this run differed (07d21ce2... and
+%% 052223e7...): the buffer took each comfort noise or event packet for
+%% lost audio, played its time again as silence after the pause and then
+%% dropped the first audio packet of the next talk spurt.
 tick_pauses_golden_test_() ->
     {timeout, 120, fun() ->
         chappe_mix_g711:init(),
-        ?assertEqual(?GOLDEN_TICK_PAUSES, digest(tick_run(pauses))),
-        ?assertEqual(?GOLDEN_TICK_PAUSES16, digest(tick_run(pauses16)))
+        ?assertEqual(?GOLDEN_TICK_QUIET, digest(tick_run(pauses))),
+        ?assertEqual(?GOLDEN_TICK_QUIET16, digest(tick_run(pauses16)))
     end}.
 
 %% Deterministic: the keys of a map are encoded in sorted order, not in
@@ -328,7 +341,8 @@ tick_run() ->
 
 %% Feed: lossy (see feed/5); clean, every leg sending 20 ms on every
 %% tick from its start on; pauses, the same with talk spurts and pauses
-%% between them (see spurts/1), in the 8 kHz room, and pauses16 in a
+%% of every kind between them (see spurts/3), and quiet, with quiet
+%% pauses only, in the 8 kHz room; pauses16 and quiet16 the same in a
 %% 16 kHz room, every leg on L16.
 tick_run(Feed) ->
     rand:seed(exsss, {2026, 11, 25}),
@@ -410,6 +424,7 @@ add_tap(Src, Taps, Legs, Rate) ->
     ).
 
 rate(pauses16) -> 16000;
+rate(quiet16) -> 16000;
 rate(_Feed) -> 8000.
 
 codec(8000) -> law();
@@ -441,9 +456,12 @@ leg(I, Codec, Dir, Rx, Feed) ->
 
 %% the pauses runs negotiate telephone-event on 101; a 16 kHz leg has no
 %% law
-leg_opts(pauses16, l16, Opts) -> Opts#{dtmf_pt => 101};
-leg_opts(pauses, Law, Opts) -> Opts#{law => Law, dtmf_pt => 101};
-leg_opts(_Feed, Law, Opts) -> Opts#{law => Law}.
+leg_opts(Feed, l16, Opts) when Feed =:= pauses16; Feed =:= quiet16 ->
+    Opts#{dtmf_pt => 101};
+leg_opts(Feed, Law, Opts) when Feed =:= pauses; Feed =:= quiet ->
+    Opts#{law => Law, dtmf_pt => 101};
+leg_opts(_Feed, Law, Opts) ->
+    Opts#{law => Law}.
 
 %% What each tick of a run feeds: the leg's packets of the pauses runs
 %% are drawn here, once, after the legs.
@@ -451,23 +469,29 @@ spec(lossy, _Ids) ->
     lossy;
 spec(clean, _Ids) ->
     clean;
-spec(_Pauses, Ids) ->
-    {pauses, #{I => list_to_tuple(spurts(I, 300)) || I <- Ids}}.
+spec(Feed, Ids) ->
+    Kinds = kinds(Feed),
+    {pauses, #{I => list_to_tuple(spurts(I, 300, Kinds)) || I <- Ids}}.
+
+%% the pauses a run's senders make
+kinds(quiet) -> [quiet];
+kinds(quiet16) -> [quiet];
+kinds(_Pauses) -> [quiet, cn, event].
 
 %% Leg I's packets, one action a tick over N ticks from tick I on: talk
 %% spurts of 15 to 40 ticks, each followed by a pause of 3 to 15 ticks of
-%% one of three kinds: the sender goes quiet (silence suppression, RFC
-%% 3551 4.1), sends one comfort noise packet first, or sends RFC 4733
-%% events in place of audio, as a phone does. Sequence numbers run on
-%% through every pause; the first audio packet after a quiet or comfort
-%% noise pause has the marker bit, as RFC 3551 4.1 asks.
-spurts(I, N) ->
+%% one of Kinds: the sender goes quiet (silence suppression, RFC 3551
+%% 4.1), sends one comfort noise packet first, or sends RFC 4733 events in
+%% place of audio, as a phone does. Sequence numbers run on through every
+%% pause; the first audio packet after a quiet or comfort noise pause has
+%% the marker bit, as RFC 3551 4.1 asks.
+spurts(I, N, Kinds) ->
     Before = lists:duplicate(I - 1, none),
-    lists:sublist(Before ++ spurts(N, 1, false, []), N).
+    lists:sublist(Before ++ spurts(N, 1, false, Kinds, []), N).
 
-spurts(N, _Seq, _Marker, Acc) when length(Acc) >= N ->
+spurts(N, _Seq, _Marker, _Kinds, Acc) when length(Acc) >= N ->
     lists:reverse(Acc);
-spurts(N, Seq0, Marker, Acc0) ->
+spurts(N, Seq0, Marker, Kinds, Acc0) ->
     Talk = 14 + rand:uniform(26),
     Audio = [
         {audio, Seq0, Marker}
@@ -475,16 +499,19 @@ spurts(N, Seq0, Marker, Acc0) ->
     ],
     Seq1 = Seq0 + Talk,
     Gap = 2 + rand:uniform(13),
-    case lists:nth(rand:uniform(3), [quiet, cn, event]) of
+    case lists:nth(rand:uniform(length(Kinds)), Kinds) of
         quiet ->
             Pause = lists:duplicate(Gap, none),
-            spurts(N, Seq1, true, lists:reverse(Audio ++ Pause) ++ Acc0);
+            Acc = lists:reverse(Audio ++ Pause) ++ Acc0,
+            spurts(N, Seq1, true, Kinds, Acc);
         cn ->
             Pause = [{cn, Seq1} | lists:duplicate(Gap - 1, none)],
-            spurts(N, Seq1 + 1, true, lists:reverse(Audio ++ Pause) ++ Acc0);
+            Acc = lists:reverse(Audio ++ Pause) ++ Acc0,
+            spurts(N, Seq1 + 1, true, Kinds, Acc);
         event ->
             Pause = [{event, S} || S <- lists:seq(Seq1, Seq1 + Gap - 1)],
-            spurts(N, Seq1 + Gap, false, lists:reverse(Audio ++ Pause) ++ Acc0)
+            Acc = lists:reverse(Audio ++ Pause) ++ Acc0,
+            spurts(N, Seq1 + Gap, false, Kinds, Acc)
     end.
 
 %% What leg I's far end sends at tick T: nothing one time in ten, comfort
