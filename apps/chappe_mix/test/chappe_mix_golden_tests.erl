@@ -10,22 +10,45 @@
 %% chappe_mix_room:mix and the taps, and hashes every packet each leg
 %% sends and every tap frame. A change that moves one byte of what an
 %% 8 kHz room sends, one tap sample or one jitter estimate, changes a hash.
+%% The same tick run with nothing lost keeps the hash of the mixer before
+%% concealment: a frame from every leg on every tick, or talk spurts with
+%% the pauses between them (quiet, comfort noise, RFC 4733 events) at
+%% 8 and 16 kHz.
 -module(chappe_mix_golden_tests).
 
 -include_lib("eunit/include/eunit.hrl").
 -include_lib("chappe_mix/src/chappe_mix_leg.hrl").
 
--export([run/0, tick_run/0, digest/1]).
+-export([run/0, tick_run/0, tick_run/1, digest/1]).
 
 %% digest(run()), taken on the G.711-only mixer (the parent of this test)
 -define(GOLDEN,
     <<"6310f464955ba51d5e8349d36d5f5803a47c4af8a294f69c0415486867ee463b">>
 ).
 
-%% digest(tick_run()), taken on 374b478, the G.711-only mixer, with the
-%% three calls of tick/3 in their form of then (see there)
+%% digest(tick_run()). Taken on 374b478, the G.711-only mixer, with the
+%% three calls of tick/3 in their form of then (see there), it was
+%% b641b11e...; it moved when legs began to conceal the frames this run
+%% loses (chappe_mix_plc) and when comfort noise stopped counting as lost
+%% audio, and is now that change's. GOLDEN_TICK_CLEAN and
+%% GOLDEN_TICK_QUIET keep runs with nothing lost on the bytes of before.
 -define(GOLDEN_TICK,
-    <<"b641b11efa208a46508e6c4679ce8c3483b72855d1bb1973b771d1c696d46aa6">>
+    <<"7ec6f87d05da05f16bf97ab62d6e7b1f6d336d8ccd192ba620d0be69f80dc4d9">>
+).
+
+%% digest(tick_run(quiet)) and digest(tick_run(quiet16)), taken on
+%% f0f493f, the mixer before concealment
+-define(GOLDEN_TICK_QUIET,
+    <<"c871ed1ecf9cfc684af15fcc7a12f467519c9621a870525f4b4c5ca275fb2fd7">>
+).
+-define(GOLDEN_TICK_QUIET16,
+    <<"26b45eac11bb547a45d90b7dd3182359ab865fba2039398d4cc24b0c721fac85">>
+).
+
+%% digest(tick_run(clean)), taken on f0f493f, the mixer before
+%% concealment
+-define(GOLDEN_TICK_CLEAN,
+    <<"9bbd51b935de282d180b682ce50f191f926e977dd603d2915d68f139a98fc8fa">>
 ).
 
 golden_test_() ->
@@ -38,6 +61,49 @@ tick_golden_test_() ->
     {timeout, 120, fun() ->
         chappe_mix_g711:init(),
         ?assertEqual(?GOLDEN_TICK, digest(tick_run()))
+    end}.
+
+%% No frame missing, no change: a room where every leg has its frame on
+%% every tick once it has started sends the bytes it sent before
+%% concealment existed.
+tick_clean_golden_test_() ->
+    {timeout, 120, fun() ->
+        chappe_mix_g711:init(),
+        {Out, _} = Run = tick_run(clean),
+        %% every leg the room takes from has its frame on every tick from
+        %% its start (leg I at tick I) on: no tick is concealed
+        Speak = [1, 2, 3, 5, 6, 7, 9],
+        [
+            ?assertEqual([I || I <- Speak, I =< T], maps:keys(Frames))
+         || {T, {_, Frames, _}} <- lists:enumerate(Out)
+        ],
+        ?assertEqual(?GOLDEN_TICK_CLEAN, digest(Run))
+    end}.
+
+%% Nothing lost, pauses kept: talk spurts with the quiet pauses of a
+%% sender that suppresses silence between them, in an 8 kHz room of both
+%% laws and in a 16 kHz room. The jitter buffer has no frame on every tick
+%% of a pause, yet nothing is concealed: the room sends the bytes it sent
+%% before concealment existed.
+tick_quiet_golden_test_() ->
+    {timeout, 120, fun() ->
+        chappe_mix_g711:init(),
+        ?assertEqual(?GOLDEN_TICK_QUIET, digest(tick_run(quiet))),
+        ?assertEqual(?GOLDEN_TICK_QUIET16, digest(tick_run(quiet16)))
+    end}.
+
+%% The same spurts and pauses, but some pauses start with comfort noise
+%% and others are RFC 4733 events in place of audio: the room sends the
+%% bytes of the quiet run, a pause being a pause whatever the sender
+%% filled it with. On f0f493f this run differed (07d21ce2... and
+%% 052223e7...): the buffer took each comfort noise or event packet for
+%% lost audio, played its time again as silence after the pause and then
+%% dropped the first audio packet of the next talk spurt.
+tick_pauses_golden_test_() ->
+    {timeout, 120, fun() ->
+        chappe_mix_g711:init(),
+        ?assertEqual(?GOLDEN_TICK_QUIET, digest(tick_run(pauses))),
+        ?assertEqual(?GOLDEN_TICK_QUIET16, digest(tick_run(pauses16)))
     end}.
 
 %% Deterministic: the keys of a map are encoded in sorted order, not in
@@ -271,7 +337,17 @@ jitter(K) ->
 %% Returned: each tick's talker events, frames in the sum and tap frames,
 %% and every packet each far end received.
 tick_run() ->
+    tick_run(lossy).
+
+%% Feed: lossy (see feed/5); clean, every leg sending 20 ms on every
+%% tick from its start on; pauses, the same with talk spurts and pauses
+%% of every kind between them (see spurts/3), and quiet, with quiet
+%% pauses only, in the 8 kHz room; pauses16 and quiet16 the same in a
+%% 16 kHz room, every leg on L16.
+tick_run(Feed) ->
     rand:seed(exsss, {2026, 11, 25}),
+    Rate = rate(Feed),
+    F = Rate div 50,
     Dirs = [
         sendrecv,
         sendrecv,
@@ -285,39 +361,42 @@ tick_run() ->
     ],
     Ids = lists:seq(1, length(Dirs)),
     Rx = #{I => rx() || I <- Ids},
-    Laws = #{I => law() || I <- Ids},
+    Laws = #{I => codec(Rate) || I <- Ids},
     Legs0 =
         #{
-            I => leg(I, maps:get(I, Laws), lists:nth(I, Dirs), maps:get(I, Rx))
+            I => leg(
+                I, maps:get(I, Laws), lists:nth(I, Dirs), maps:get(I, Rx), Feed
+            )
          || I <- Ids
         },
     #{2 := L2, 6 := L6} = Legs0,
     Legs = Legs0#{2 := L2#leg{nohear = [3]}, 6 := L6#leg{nohear = [1, 2]}},
     {Taps, Srcs} = lists:foldl(
         fun(Src, {T, Acc}) ->
-            {{ok, Id}, T1} = add_tap(Src, T, Legs),
+            {{ok, Id}, T1} = add_tap(Src, T, Legs, Rate),
             {T1, [{Src, Id} | Acc]}
         end,
         {#{}, []},
         [room | Ids]
     ),
     Talk = #{
-        threshold => 160 * math:pow(32768 * math:pow(10, -40 / 20), 2),
+        threshold => F * math:pow(32768 * math:pow(10, -40 / 20), 2),
         start => 3,
         stop => 15
     },
+    Spec = spec(Feed, Ids),
     {Out, _, _} = lists:foldl(
         fun(T, {Acc, Ls, Ts}) ->
             Fed = maps:map(
-                fun(I, L) -> feed(T, I, maps:get(I, Laws), L) end, Ls
+                fun(I, L) -> feed(Spec, T, I, maps:get(I, Laws), L) end, Ls
             ),
             Missed =
                 case rand:uniform(15) of
                     1 -> 1 + rand:uniform(2);
                     _ -> 0
                 end,
-            {Ls1, Events, Frames, Mixed} = tick(Fed, Missed, Talk),
-            Ts1 = send_taps(Ts, Frames, Mixed),
+            {Ls1, Events, Frames, Mixed} = tick(Fed, Missed, Talk, F),
+            Ts1 = send_taps(Ts, Frames, Mixed, F),
             Pcm = [{Src, tap_frame(Id)} || {Src, Id} <- lists:reverse(Srcs)],
             {[{Events, Frames, Pcm} | Acc], Ls1, Ts1}
         end,
@@ -333,16 +412,23 @@ tick_run() ->
 %% chappe_mix_room:mix/3, chappe_mix_tap:send_all/3 and
 %% chappe_mix_tap:call/4, the frame being 160 samples: GOLDEN_TICK is
 %% this run with those.
-tick(Legs, Missed, Talk) ->
-    chappe_mix_room:mix(Legs, Missed, Talk, 160).
+tick(Legs, Missed, Talk, Frame) ->
+    chappe_mix_room:mix(Legs, Missed, Talk, Frame).
 
-send_taps(Taps, Frames, Mixed) ->
-    chappe_mix_tap:send_all(Taps, Frames, Mixed, 160).
+send_taps(Taps, Frames, Mixed, Frame) ->
+    chappe_mix_tap:send_all(Taps, Frames, Mixed, Frame).
 
-add_tap(Src, Taps, Legs) ->
+add_tap(Src, Taps, Legs, Rate) ->
     chappe_mix_tap:call(
-        {add, Src, self(), 1000, undefined}, Taps, Legs, undefined, 8000
+        {add, Src, self(), 1000, undefined}, Taps, Legs, undefined, Rate
     ).
+
+rate(pauses16) -> 16000;
+rate(quiet16) -> 16000;
+rate(_Feed) -> 8000.
+
+codec(8000) -> law();
+codec(16000) -> l16.
 
 %% where leg I's mix goes
 rx() ->
@@ -351,32 +437,88 @@ rx() ->
     ]),
     S.
 
-leg(I, Law, Dir, Rx) ->
+leg(I, Codec, Dir, Rx, Feed) ->
     {ok, P} = inet:port(Rx),
     Dfl = #{
         ip => {127, 0, 0, 1},
         law => ulaw,
-        rate => 8000,
+        rate => rate(Feed),
         depth => 3,
         ssrc => 16#1000 + I
     },
-    {ok, L} = chappe_mix_leg:open(
-        I,
-        #{
-            remote => {{127, 0, 0, 1}, P},
-            law => Law,
-            direction => Dir,
-            injected => I =:= 7
-        },
-        Dfl
-    ),
+    Opts = #{
+        remote => {{127, 0, 0, 1}, P},
+        direction => Dir,
+        injected => I =:= 7
+    },
+    {ok, L} = chappe_mix_leg:open(I, leg_opts(Feed, Codec, Opts), Dfl),
     L.
+
+%% the pauses runs negotiate telephone-event on 101; a 16 kHz leg has no
+%% law
+leg_opts(Feed, l16, Opts) when Feed =:= pauses16; Feed =:= quiet16 ->
+    Opts#{dtmf_pt => 101};
+leg_opts(Feed, Law, Opts) when Feed =:= pauses; Feed =:= quiet ->
+    Opts#{law => Law, dtmf_pt => 101};
+leg_opts(_Feed, Law, Opts) ->
+    Opts#{law => Law}.
+
+%% What each tick of a run feeds: the leg's packets of the pauses runs
+%% are drawn here, once, after the legs.
+spec(lossy, _Ids) ->
+    lossy;
+spec(clean, _Ids) ->
+    clean;
+spec(Feed, Ids) ->
+    Kinds = kinds(Feed),
+    {pauses, #{I => list_to_tuple(spurts(I, 300, Kinds)) || I <- Ids}}.
+
+%% the pauses a run's senders make
+kinds(quiet) -> [quiet];
+kinds(quiet16) -> [quiet];
+kinds(_Pauses) -> [quiet, cn, event].
+
+%% Leg I's packets, one action a tick over N ticks from tick I on: talk
+%% spurts of 15 to 40 ticks, each followed by a pause of 3 to 15 ticks of
+%% one of Kinds: the sender goes quiet (silence suppression, RFC 3551
+%% 4.1), sends one comfort noise packet first, or sends RFC 4733 events in
+%% place of audio, as a phone does. Sequence numbers run on through every
+%% pause; the first audio packet after a quiet or comfort noise pause has
+%% the marker bit, as RFC 3551 4.1 asks.
+spurts(I, N, Kinds) ->
+    Before = lists:duplicate(I - 1, none),
+    lists:sublist(Before ++ spurts(N, 1, false, Kinds, []), N).
+
+spurts(N, _Seq, _Marker, _Kinds, Acc) when length(Acc) >= N ->
+    lists:reverse(Acc);
+spurts(N, Seq0, Marker, Kinds, Acc0) ->
+    Talk = 14 + rand:uniform(26),
+    Audio = [
+        {audio, Seq0, Marker}
+        | [{audio, S, false} || S <- lists:seq(Seq0 + 1, Seq0 + Talk - 1)]
+    ],
+    Seq1 = Seq0 + Talk,
+    Gap = 2 + rand:uniform(13),
+    case lists:nth(rand:uniform(length(Kinds)), Kinds) of
+        quiet ->
+            Pause = lists:duplicate(Gap, none),
+            Acc = lists:reverse(Audio ++ Pause) ++ Acc0,
+            spurts(N, Seq1, true, Kinds, Acc);
+        cn ->
+            Pause = [{cn, Seq1} | lists:duplicate(Gap - 1, none)],
+            Acc = lists:reverse(Audio ++ Pause) ++ Acc0,
+            spurts(N, Seq1 + 1, true, Kinds, Acc);
+        event ->
+            Pause = [{event, S} || S <- lists:seq(Seq1, Seq1 + Gap - 1)],
+            Acc = lists:reverse(Audio ++ Pause) ++ Acc0,
+            spurts(N, Seq1 + Gap, false, Kinds, Acc)
+    end.
 
 %% What leg I's far end sends at tick T: nothing one time in ten, comfort
 %% noise one time in thirty, else 10 to 30 ms of its law, loud for 20
 %% ticks then quiet for 20 (the talker events), out of turn with the
 %% legs of the other parity.
-feed(T, I, Law, L) ->
+feed(lossy, T, I, Law, L) ->
     case rand:uniform(30) of
         N when N =< 3 ->
             L;
@@ -384,13 +526,51 @@ feed(T, I, Law, L) ->
             take(13, T, I, <<0>>, L);
         _ ->
             Dur = lists:nth(rand:uniform(4), [80, 160, 160, 240]),
-            Payload =
-                case (T div 20) rem 2 =:= I rem 2 of
-                    true -> rand:bytes(Dur);
-                    false -> binary:copy(<<(silence(Law))>>, Dur)
-                end,
-            take(static_pt(Law), T, I, Payload, L)
+            take(static_pt(Law), T, I, talk(T, I, Law, Dur), L)
+    end;
+%% leg I starts at tick I, then sends a 20 ms frame on every tick
+feed(clean, T, I, _Law, L) when T < I ->
+    L;
+feed(clean, T, I, Law, L) ->
+    take(static_pt(Law), T, I, talk(T, I, Law, 160), L);
+feed({pauses, Sched}, T, I, Codec, L) ->
+    act(element(T, maps:get(I, Sched)), T, I, Codec, L).
+
+%% One tick of a pauses run: 20 ms of audio on the tick's timestamp,
+%% comfort noise, an event (digit 1, its start), or nothing.
+act(none, _T, _I, _Codec, L) ->
+    L;
+act({audio, Seq, Marker}, T, I, Codec, L) ->
+    F = chappe_mix_fmt:frame(rate_of(Codec)),
+    take(static_pt(Codec), Seq, T * F, Marker, I, talk(T, I, Codec, F), L);
+act({cn, Seq}, T, I, Codec, L) ->
+    F = chappe_mix_fmt:frame(rate_of(Codec)),
+    take(13, Seq, T * F, false, I, <<40>>, L);
+act({event, Seq}, T, I, Codec, L) ->
+    F = chappe_mix_fmt:frame(rate_of(Codec)),
+    take(101, Seq, T * F, false, I, <<1, 10, 0, 160>>, L).
+
+rate_of(l16) -> 16000;
+rate_of(_Law) -> 8000.
+
+talk(T, I, Codec, Dur) ->
+    W = chappe_mix_fmt:width(Codec),
+    case (T div 20) rem 2 =:= I rem 2 of
+        true -> rand:bytes(Dur * W);
+        false -> binary:copy(<<(silence(Codec))>>, Dur * W)
     end.
+
+take(Pt, Seq, Ts, Marker, I, Payload, L) ->
+    Pkt = #{
+        pt => Pt,
+        ssrc => 16#A0 + I,
+        seq => Seq band 16#FFFF,
+        ts => Ts,
+        csrcs => [],
+        marker => Marker,
+        payload => Payload
+    },
+    chappe_mix_leg:take(Pkt, {{127, 0, 0, 1}, 5000 + I}, L).
 
 take(Pt, T, I, Payload, L) ->
     Pkt = #{
@@ -405,10 +585,12 @@ take(Pt, T, I, Payload, L) ->
     chappe_mix_leg:take(Pkt, {{127, 0, 0, 1}, 5000 + I}, L).
 
 silence(ulaw) -> 16#FF;
-silence(alaw) -> 16#D5.
+silence(alaw) -> 16#D5;
+silence(l16) -> 0.
 
 static_pt(ulaw) -> 0;
-static_pt(alaw) -> 8.
+static_pt(alaw) -> 8;
+static_pt(l16) -> 96.
 
 tap_frame(Id) ->
     receive

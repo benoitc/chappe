@@ -1037,3 +1037,123 @@ nothing clips, the unity loops ran as before.
 - Mutations, both caught: a cap of 20 (17 draws expected after the second
   leg, 21 made); the fallback drawing from the option again
   (`too_many_draws`).
+
+## Packet loss concealment: repeat and fade (kept until the loss runs)
+
+- Before it, a tick a leg's jitter buffer had no frame for played silence.
+  The concealment is the simple one the plan asked for first
+  (`chappe_mix_plc`): the last frame repeated, faded linearly from full
+  level to nothing over three frames (60 ms at either rate), then silence;
+  the first frame after the run cross-faded in over 2.5 ms from where the
+  concealment would have gone on (from nothing once it ran out). Pitch-based
+  concealment (G.711 Appendix I style) is not written: it comes only if
+  the Mac mini's burst-loss runs miss the margins.
+- A plain repeat clicks: the tone of `chappe_mix_plc_tests` (437 Hz, not a
+  whole number of periods in 20 ms) jumps by up to twice its amplitude at
+  every frame edge. Each repeat therefore starts with 2.5 ms blended from
+  the end of the last frame read backwards (its last sample first) into
+  its own start, so the signal goes on from the sample before it. No sample
+  step in or out of concealment exceeds 1.5 times the tone's own largest
+  step, at both rates and for 1 to 5 lost ticks (`no_click_test`).
+
+### Attempt 1: every tick without a frame (reverted)
+
+- It concealed every tick the buffer had no frame for. An independent
+  review showed what that does with nothing lost: the buffer has no frame
+  on the ticks of a pause in the sender's talk either (silence
+  suppression, RFC 3551 4.1), and cannot tell them from a late packet
+  when the tick comes. A sender that paused for 10 ticks got three faded
+  repeats where silence played before (`lost => 0, concealed => 3`), and
+  the first frame of its next talk spurt faded in. Comfort noise and RFC
+  4733 events never reached the concealment, and legs the room takes
+  nothing from (sendonly, inactive, muted) concealed and counted for
+  nobody. Its fade and decoding were loops of its own, copies of the gain
+  control's ramp and of `chappe_mix_fmt:pcm/3`.
+
+### Attempt 2: only frames the buffer knows lost (kept)
+
+- `chappe_mix_jbuf:pop_why/1` says why a tick has no frame: `lost` (later
+  audio is there), `pause` (the same, but a packet that was not audio,
+  comfort noise or an event, had a sequence number in the hole:
+  `stand_in/3`) or `wait` (the buffer ran dry, or holds its prefill). It
+  also tags `{start, Frame}`, the frame after a pause the buffer jumped
+  over or of a packet with the marker bit (`spurt/3`). What it plays is
+  the same: `pop/1` and its tests are unchanged.
+- Only a lost tick right after audio starts a concealment. A wait right
+  after a frame is silence and ends any; inside a run a loss started, it
+  is concealed like the loss. Comfort noise or an event ends a
+  concealment at once (`chappe_mix_plc:pause/1`); the frame of a talk
+  spurt plays as it came. A leg the room takes nothing from conceals
+  nothing; its buffer runs as before.
+- What it costs in cover: the buffer only knows a loss once a later packet
+  is there. Counted with the buffer alone in lockstep, the first loss of a
+  call (prefill 1) is two waits and a lost tick, all silent as before;
+  once the prefill has grown to 2, bursts of 1 and 2 packets are lost
+  ticks, concealed, and bursts of 3 to 5 start with waits, silent as
+  before. A frame only partly lost (10 ms packets, one missing) still
+  has its hole filled with silence by the buffer.
+- No frame lost, no change, now with pauses: the leg's schedules (a quiet
+  pause, the same with the marker bit, comfort noise first, RFC 4733
+  events in place of audio, 10 ms packets, the second a tick late, a new
+  SSRC, jitter; both laws and L16) and the golden tick with talk spurts
+  and the three kinds of pause, at 8 and 16 kHz, keep digests taken on
+  f0f493f. The reviewer's probe gives f0f493f's output on all of its 21
+  cases. The lossy golden tick moved (`b641b11e` to `b0871f3a`), on
+  purpose.
+- The octet cases of `chappe_mix_rfc_SUITE` take the sent frame or
+  silence on every tick but around the one packet each now never sends:
+  exactly one concealed frame and one cross-faded return, `lost` 1,
+  `concealed` 1. `dtmf_forwarded` takes no concealment at all.
+- Seen failing first, on 548e360 (attempt 1): the pause digests, the
+  schedules digest, the stand-in, marker, silent leg and first loss cases,
+  the seeded loss, and the three changed `chappe_mix_rfc_SUITE` cases.
+- Mutations, each caught: a wait right after a frame concealed (both
+  no-loss cases, the schedules and pause digests, the first loss, the
+  seeded loss); comfort noise not marking its time (`stand_in_*`); no
+  pause on a stand-in packet (`stand_in_ends_concealment`); the marker
+  frame cross-faded (`spurt_plays_as_it_came`); a muted leg concealing
+  (`silent_legs`). Attempt 1's mutations (no cross-fade, a plain repeat,
+  four concealed ticks, a cross-fade on every frame, no fade) were caught
+  then; the cases that caught them are kept.
+- Cost, void (PERF.md, "2026-12-01: packet loss concealment"): 3.83 /
+  7.81 us a concealed tick at 8 / 16 kHz on the shared ramp, against
+  1.97 / 3.39 us for attempt 1's own loops; 0.01 us a tick with its frame.
+
+### Attempt 2, second review: stand-ins at their slot
+
+- Concealment ended when a comfort noise or event packet arrived, but
+  that packet comes up to a prefill ahead of its slot. Loss 21, audio 22,
+  comfort noise 23 left 21's tick silent; loss 20, audio 21 and 22,
+  comfort noise 23 played 21 without the cross-fade, a click. The leg no
+  longer ends anything on arrival: the buffer says pause when the playout
+  point reaches the stand-in's slot (`cn_right_after_a_loss`,
+  `cn_two_frames_after_a_loss`, `stand_in_ends_concealment_at_its_slot`,
+  from the review's simulation).
+- A bug older than concealment: the buffer counted each comfort noise or
+  event sequence number as a lost audio packet. After a pause of 10
+  comfort noise packets it played their time again as silence, counted
+  2 lost and dropped the first audio packet of the next spurt (the
+  buffer past its depth). Stand-ins no longer count as missing audio
+  (`resume_at/4`): their time is skipped like any pause, nothing counts
+  as lost or drops (`stand_in_pause_test`). A pause filled with comfort
+  noise or events now plays the bytes of the same pause left quiet, and
+  the quiet runs keep f0f493f's digests (`tick_quiet_golden_test_`,
+  `tick_pauses_golden_test_`); the lossy tick moved to `754f2131`.
+- A frame lost after a stand-in (comfort noise on 11, audio 12 lost, 13
+  there) is not concealed from the audio before the pause: it plays as
+  a pause and counts as lost (`loss_after_a_stand_in`).
+- The RFC octet cases asserted the whole sequence, which an overrun that
+  makes the buffer drop a frame would break. They now assert exactly one
+  concealed frame where 30 was due, its return right after, nothing else
+  concealed, and the frame counts on each side less what the buffer
+  dropped. Packet 2 is now lost alone, the call's first loss: silent.
+  Packet 31 goes in 30's slot, not with 29, which had made the buffer
+  pass its depth and drop a frame in every run.
+- Limit, counted with the buffer alone: once the prefill has grown,
+  bursts up to depth - 1 packets are known lost on their ticks (depth 3:
+  1 and 2; depth 4: up to 3; depth 5: up to 4, of which 3 concealed);
+  longer ones, and a call's first loss, start with waits.
+- Mutations, each caught: the leg pausing on a stand-in's arrival (the
+  three review cases); stand-ins counted as missing audio (the stand-in
+  and pause cases, the schedules and pauses digests); a loss after a
+  stand-in concealed (`loss_after_a_stand_in`).

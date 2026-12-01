@@ -45,6 +45,7 @@ an RTCP BYE and its sockets close.
 | `chappe_mix_dsp` | The compute of one tick: the sum, the N-1 outputs, the gain control, talker levels. |
 | `chappe_mix_fmt` | The format facts of a rate: samples per 20 ms frame, octets per sample, silence, payload type, a payload as PCM. |
 | `chappe_mix_jbuf` | One leg's jitter buffer, as plain data. |
+| `chappe_mix_plc` | What a leg plays on a tick its jitter buffer has no frame for: packet loss concealment, as plain data. |
 | `chappe_mix_leg` | One leg on its own: open sockets, filter what arrives, send its share. |
 | `chappe_mix_session` | One leg's RTP session as RFC 3550 sees it (SSRC, sender and receiver state, RTCP timing). |
 | `chappe_mix_rtp`, `chappe_mix_rtcp` | Total parsers and builders: whatever a peer sends comes back as a value, never an exception or an atom. |
@@ -118,11 +119,13 @@ size from 10 to 200 ms; the mixer always plays and sends 20 ms frames.
 - Reordering inside the buffer is repaired; sequence numbers and timestamps
   are extended past their wrap.
 - A gap with missing sequence numbers is loss: only the missing time is
-  played as silence. A gap with consecutive sequence numbers is a silence
-  suppression pause and is skipped.
-- When the buffer runs dry inside a frame, that is an underrun: the leg
-  plays silence and waits, so a late packet still plays and a frame is
-  never half silent.
+  played, as a tick without a frame (see the concealment below). A gap
+  with consecutive sequence numbers is a silence suppression pause and is
+  skipped, and so is the sequence number of a packet that was not audio
+  (comfort noise, an RFC 4733 event): it is not missing audio.
+- When the buffer runs dry inside a frame, that is an underrun: the
+  buffer has no frame for the tick and waits, so a late packet still
+  plays and a frame is never half silent.
 - Playout starts after `prefill` frames. The prefill starts at 1 and grows
   by one at each underrun, up to `depth - 1`. `prefill_shrink` would take
   it back after 10 s without an underrun; its A/B raised underruns under
@@ -130,6 +133,46 @@ size from 10 to 200 ms; the mixer always plays and sends 20 ms frames.
 - Past `depth` frames (default 3), the oldest packets are dropped, so a
   sender running fast cannot grow the latency without bound.
 - A new SSRC, or a jump too large to be loss, restarts the buffer.
+
+## Packet loss concealment (`chappe_mix_plc`)
+
+A tick whose frame the jitter buffer knows is lost (a later packet is
+there) is concealed by the leg (`chappe_mix_leg:pop/1`) instead of played
+as silence. `chappe_mix_jbuf:pop_why/1` says why a tick has no frame:
+`lost`, `pause` (a packet that was not audio, comfort noise or an RFC
+4733 event, took the missing sequence number: `stand_in/3`) or `wait` (the
+buffer ran dry or holds its prefill: a late packet, a pause in the
+sender's talk and the start all look alike).
+
+- The last frame is repeated, faded linearly to nothing over three frames
+  (60 ms at either rate); past them the leg is silent. Each repeat starts
+  with 2.5 ms blended from the end of that frame read backwards, so the
+  frame edge does not jump. The fade runs on the gain control's ramp
+  (`chappe_mix_dsp:fade/4`).
+- The first frame after the run is cross-faded in over 2.5 ms from where
+  the concealment would have gone on.
+- A wait right after a frame is silence and ends any concealment; inside
+  a run a loss started it is concealed like the loss. A concealment ends
+  when the playout point reaches the slot of comfort noise or an event
+  (pause), and the frame of a talk spurt (marker bit, or after a pause
+  the buffer jumped over) plays as it came.
+- The buffer has no look-ahead, so a loss is concealed only once it is
+  known lost: a later packet is there on its tick. At the default depth
+  of 3, a call's first loss (prefill 1) and bursts of 3 or more start
+  with waits and stay silent; depth 4 or more covers bursts of 3;
+  `prefill_shrink` would take the slack back and make the next loss
+  silent again.
+- With nothing lost, every frame goes through as it came and every tick
+  without one is silence, byte for byte as before; pauses, comfort noise
+  and events included.
+- A leg the room takes nothing from (muted, sendonly, inactive) conceals
+  nothing.
+- G.711 frames are decoded and encoded back in their law, L16 frames read
+  and written as they are. A frame only partly lost (10 ms packets, one
+  missing) keeps the buffer's silence in its hole.
+- Each leg counts `concealed` ticks next to the buffer's `lost` and
+  `late` (`chappe_mix:legs/1`). PERF.md ("Packet loss concealment") has
+  the cost, ATTEMPTS.md what was tried.
 
 ## RTCP schedule (`chappe_mix_session`, `chappe_mix_rtcp`)
 
@@ -273,8 +316,9 @@ exist in chappe_mix itself:
 - Code: `apps/chappe_mix/src/`
 - Tests: `chappe_mix_SUITE` (rooms on loopback), `chappe_mix_rfc_SUITE`
   (RFC 3550 and 4733 rules on the wire), `chappe_mix_tap_SUITE` (taps),
-  eunit for `jbuf`, `dsp`, `fmt`, `session`, `rtp`, `rtcp`, `g711`, the
-  L16 paths (`chappe_mix_dsp_l16_tests`, `chappe_mix_jbuf_l16_tests`) and
+  eunit for `jbuf`, `plc`, `leg`, `dsp`, `fmt`, `session`, `rtp`, `rtcp`,
+  `g711`, the L16 paths (`chappe_mix_dsp_l16_tests`,
+  `chappe_mix_jbuf_l16_tests`) and
   the 8 kHz digest (`chappe_mix_golden_tests`); the `rate16` group of
   `chappe_mix_SUITE` runs the room contract at 16 kHz
 - Labs: `make interop-mix` (behind rtpengine, `chappe_mix_live_SUITE`),
