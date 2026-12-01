@@ -1,0 +1,35 @@
+#!/bin/sh
+# Copyright 2026 Benoit Chesneau
+# SPDX-License-Identifier: Apache-2.0
+#
+# impair PROFILE SEED PORT [DEV]: delay or drop, with tc netem seeded with
+# SEED, the UDP packets this network namespace sends from PORT, and
+# nothing else (prio's fourth band, fed by a u32 match on the source
+# port; the default priomap keeps every other packet on bands one to
+# three). The profiles:
+#   clean   no qdisc
+#   jitter  a delay of 40 ms +- 20 ms, uniform: a packet held longer than
+#           the next one arrives after it
+#   loss    Gilbert-Elliott: 0.93 % from good to bad, 30 % from bad to
+#           good, every packet lost in the bad state and none in the good
+#           one: 0.93 / (0.93 + 30) = 3 % lost, in bursts of 1 / 0.3 = 3.3
+#           packets on average (geometric, so some of 1 and some over 5)
+# netem draws from its PRNG once per decision, in the order the packets
+# come, so the same seed and the same packets give the same pattern.
+# Needs Linux 6.6 or later and iproute2 6.6 or later (netem's seed), and
+# CAP_NET_ADMIN. Run in the holder of a pjsua phone by
+# apps/chappe_sip/interop/pjsua/hd.sh -I, and by the conditions runner's
+# impairment check.
+set -eu
+[ $# -ge 3 ] || { echo "usage: impair PROFILE SEED PORT [DEV]" >&2; exit 2; }
+PROFILE=$1 SEED=$2 PORT=$3 DEV=${4:-eth0}
+case $PROFILE in
+    clean) exit 0 ;;
+    jitter) set -- delay 40ms 20ms ;;
+    loss) set -- loss gemodel 0.93% 30% 100% 0% ;;
+    *) echo "impair: profile $PROFILE: clean, jitter or loss" >&2; exit 2 ;;
+esac
+tc qdisc add dev "$DEV" root handle 1: prio bands 4
+tc qdisc add dev "$DEV" parent 1:4 handle 40: netem "$@" seed "$SEED"
+tc filter add dev "$DEV" parent 1: protocol ip prio 1 u32 \
+    match ip protocol 17 0xff match ip sport "$PORT" 0xffff flowid 1:4

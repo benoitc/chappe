@@ -11,7 +11,8 @@
 # Usage: hd.sh [-c CODECS] [-r RATE] [-p PLAY.wav] [-o REC.wav]
 #              [-d SECONDS] [-D DELAY:DIGITS] [-A DELAY:ACTION] [-W]
 #              [-C HOST] [-n NETWORK] [-l SIP_PORT] [-m RTP_PORT]
-#              [-N NAME] [-i IMAGE] [TARGET]
+#              [-N NAME] [-i IMAGE] [-I PROFILE:SEED]
+#              [-R REGISTRAR -P PASSWORD] [TARGET]
 #
 #   -c  the codecs offered, in this order, comma-separated: opus, G722,
 #       PCMU, speex/16000, ... (default G722)
@@ -40,6 +41,21 @@
 #   -l  local SIP port (default 25060), -m first RTP port (default 25100)
 #   -N  container name (default hd-<pid>), also the SIP user
 #   -i  image (default chappe-conf-pjsua; built here unless up to date)
+#   -I  PROFILE:SEED, a seeded impairment of the RTP pjsua sends: jitter
+#       (a delay of 40 ms +- 20 ms, uniform, so packets may arrive out of
+#       order), loss (Gilbert-Elliott: 3 % of the packets, in bursts of
+#       3.3 on average) or clean (none); ../netem/impair has them. pjsua
+#       then runs in the network namespace of a holder container,
+#       NAME-net, on the bridge network of -n (not host), with the SIP
+#       port of -l published on the host; tc netem, seeded with SEED, acts
+#       on the holder's eth0 on the UDP packets from the RTP port of -m
+#       only, so SIP and RTCP pass as they are. The same seed gives the
+#       same pattern. Needs Linux 6.6 or later (netem's seed) and the
+#       netem image (built here as the pjsua one, chappe-lab-netem); the
+#       qdisc and its counters land in what hd.sh prints
+#   -R  register as NAME at REGISTRAR (a SIP URI) before the call, with
+#       the password of -P (digest, any realm); the address of record is
+#       sip:NAME@ the registrar's host
 #
 # The pjsua log (SIP at level 5) lands next to the recording as
 # NAME.log: the SDP pjsua offers or answers (its telephone-event and
@@ -52,7 +68,8 @@
 # without Opus say, is rebuilt); an up-to-date image costs a hash. With
 # HD_SKIP_BUILD=1 the image is used as it is, so that no build runs while
 # a measured call is up: the job builds it once before its first call.
-# hd.sh then fails when the image does not exist.
+# hd.sh then fails when the image does not exist. HD_CPUS caps the CPUs
+# of pjsua's container (docker run --cpus).
 set -euf
 
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -70,8 +87,11 @@ SIP=25060
 RTP=25100
 NAME="hd-$$"
 IMAGE=chappe-conf-pjsua
+IMPAIR=""
+REGISTRAR=""
+PASSWORD=""
 
-while getopts c:r:p:o:d:D:A:WC:n:l:m:N:i: opt; do
+while getopts c:r:p:o:d:D:A:WC:n:l:m:N:i:I:R:P: opt; do
     case $opt in
         c) CODEC=$OPTARG ;;
         r) RATE=$OPTARG ;;
@@ -87,7 +107,10 @@ while getopts c:r:p:o:d:D:A:WC:n:l:m:N:i: opt; do
         m) RTP=$OPTARG ;;
         N) NAME=$OPTARG ;;
         i) IMAGE=$OPTARG ;;
-        *) sed -n '11,42p' "$0" >&2; exit 2 ;;
+        I) IMPAIR=$OPTARG ;;
+        R) REGISTRAR=$OPTARG ;;
+        P) PASSWORD=$OPTARG ;;
+        *) sed -n '11,58p' "$0" >&2; exit 2 ;;
     esac
 done
 shift $((OPTIND - 1))
@@ -97,6 +120,33 @@ case $RATE in
     8000|16000|48000) ;;
     *) echo "hd.sh: clock rate $RATE: 8000, 16000 or 48000" >&2; exit 2 ;;
 esac
+
+# -I PROFILE:SEED (the holder's impair script knows the profiles)
+if [ -n "$IMPAIR" ]; then
+    PROFILE=${IMPAIR%%:*}
+    SEED=${IMPAIR#*:}
+    case $SEED in
+        ''|*[!0-9]*) SEED=x ;;
+    esac
+    case $PROFILE in
+        clean|jitter|loss) ;;
+        *) SEED=x ;;
+    esac
+    if [ "$IMPAIR" = "$PROFILE" ] || [ "$SEED" = x ]; then
+        echo "hd.sh: -I $IMPAIR: PROFILE:SEED, PROFILE clean, jitter or" \
+            "loss, SEED a whole number" >&2
+        exit 2
+    fi
+    if [ "$NET" = host ]; then
+        echo "hd.sh: -I needs a bridge network (-n): netem on the host's" \
+            "network would hold up everything else on it" >&2
+        exit 2
+    fi
+fi
+if [ -n "$REGISTRAR" ] && [ -z "$PASSWORD" ]; then
+    echo "hd.sh: -R needs the password of -P" >&2
+    exit 2
+fi
 
 # pjsua quits on end of input: keep stdin open for the call, then hang
 # up and quit (a callee waits twice as long for its call to come)
@@ -160,23 +210,41 @@ STEPS=$(
 )
 
 LAB_IMAGE=$(cd "$HERE/../../../.." && pwd)/scripts/lab_image.sh
-if [ "${HD_SKIP_BUILD:-}" = 1 ]; then
-    if ! docker image inspect "$IMAGE" >/dev/null 2>&1; then
-        echo "hd.sh: HD_SKIP_BUILD=1 and no image $IMAGE:" \
-            "$LAB_IMAGE pjsua $IMAGE" >&2
-        exit 2
+NETEM_IMAGE=chappe-lab-netem
+# image NAME TAG: build TAG unless up to date, or check it exists
+image() {
+    if [ "${HD_SKIP_BUILD:-}" = 1 ]; then
+        if ! docker image inspect "$2" >/dev/null 2>&1; then
+            echo "hd.sh: HD_SKIP_BUILD=1 and no image $2:" \
+                "$LAB_IMAGE $1 $2" >&2
+            exit 2
+        fi
+    else
+        "$LAB_IMAGE" "$1" "$2" >/dev/null
     fi
-else
-    "$LAB_IMAGE" pjsua "$IMAGE" >/dev/null
-fi
+}
+image pjsua "$IMAGE"
+[ -z "$IMPAIR" ] || image netem "$NETEM_IMAGE"
 
 abs() { (cd "$(dirname "$1")" && echo "$(pwd)/$(basename "$1")"); }
+
+# -R: the address of record at the registrar's host
+ID="sip:$NAME@lab.invalid"
+if [ -n "$REGISTRAR" ]; then
+    RHOST=${REGISTRAR#sip:}
+    RHOST=${RHOST#*@}
+    case $RHOST in
+        \[*) RHOST=${RHOST%%]*}] ;;
+        *) RHOST=${RHOST%%[:;>]*} ;;
+    esac
+    ID="sip:$NAME@$RHOST"
+fi
 
 set -- --null-audio --clock-rate "$RATE" --snd-clock-rate "$RATE" \
     --no-vad --ec-tail 0 --quality 10 --ptime 20 \
     --dis-codec "" \
     --local-port "$SIP" --rtp-port "$RTP" --no-tcp --max-calls 1 \
-    --id "sip:$NAME@lab.invalid" --duration "$DUR" \
+    --id "$ID" --duration "$DUR" \
     --log-level 5 --app-log-level 3
 # one --add-codec per codec of -c, the last first: pjsua ranks a codec
 # it is given later above the ones before, so the SDP keeps -c's order
@@ -216,6 +284,10 @@ fi
 if [ -n "$CONTACT" ]; then
     set -- "$@" --contact "sip:$NAME@$CONTACT:$SIP"
 fi
+if [ -n "$REGISTRAR" ]; then
+    set -- "$@" --registrar "$REGISTRAR" --realm "*" --username "$NAME" \
+        --password "$PASSWORD"
+fi
 if [ -n "$TARGET" ]; then
     set -- "$@" "$TARGET"
 else
@@ -243,6 +315,31 @@ console() {
     }
 }
 
+RUNOPTS=""
+[ -z "${HD_CPUS:-}" ] || RUNOPTS="--cpus $HD_CPUS"
+
+# -I: the holder owns the network namespace pjsua joins, its published SIP
+# port and the qdisc of impair (on the RTP source port only). Its counters
+# are printed once the call is over, and it goes with hd.sh.
+NETARG=$NET
+if [ -n "$IMPAIR" ]; then
+    HOLDER=$NAME-net
+    docker rm -f "$HOLDER" >/dev/null 2>&1 || true
+    docker run -d --rm --name "$HOLDER" --network "$NET" \
+        --cap-add NET_ADMIN -p "$SIP:$SIP/udp" "$NETEM_IMAGE" \
+        sleep infinity >/dev/null
+    release() {
+        docker exec "$HOLDER" tc -s qdisc show dev eth0 2>&1 || true
+        docker rm -f "$HOLDER" >/dev/null 2>&1 || true
+    }
+    trap release EXIT
+    trap 'exit 143' INT TERM
+    docker exec "$HOLDER" impair "$PROFILE" "$SEED" "$RTP"
+    echo "hd.sh: -I $PROFILE seed $SEED on $HOLDER ($NET):"
+    docker exec "$HOLDER" tc qdisc show dev eth0
+    NETARG=container:$HOLDER
+fi
+
 # shellcheck disable=SC2086
 console | docker run --rm -i --name "$NAME" \
-    --network "$NET" $VOLS "$IMAGE" "$@"
+    --network "$NETARG" $RUNOPTS $VOLS "$IMAGE" "$@"
