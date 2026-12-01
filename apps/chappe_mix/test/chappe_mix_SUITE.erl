@@ -58,6 +58,12 @@
 %% be within 3 dB of that, an absent one 40 dB below it
 -define(PRESENT, -18.0).
 -define(ABSENT, -54.7).
+%% Under loss on one leg, its concealment (a faded repeat whose start is
+%% blended at every frame edge) spreads a little of its tone around it:
+%% 600 Hz away it reads -61 to -55 dB in the windows it conceals, and
+%% -123 dB in the others. A leak of a listener's own audio reads near
+%% -15 dB.
+-define(ABSENT_CONCEALED, -50.0).
 -define(LO, {127, 0, 0, 1}).
 
 all() ->
@@ -252,7 +258,7 @@ loss_on_one_leg(Config) ->
     C = join(Conf, 1700, #{loss => 0.05}),
     listen([A, B, C], 2000),
     assert_hears(A, [1100, 1700], [440]),
-    assert_hears(B, [440, 1700], [1100]),
+    assert_hears(B, [440, 1700], [1100], ?ABSENT_CONCEALED),
     #{lost := Lost} = leg_stats(Conf, leg(C)),
     ?assert(Lost > 0),
     close(Conf, [A, B, C]).
@@ -1562,9 +1568,12 @@ last_window_ok({P, Present, Absent}) ->
 %% Judged by chappe_mix_test_tone:hears/3: an absent tone must be absent
 %% from every 200 ms window, a present one present in 70% of them. Timing
 %% is measured by the bench arms on a quiet box, not here.
-assert_hears({Pid, _, _}, Present, Absent) ->
+assert_hears(Ep, Present, Absent) ->
+    assert_hears(Ep, Present, Absent, ?ABSENT).
+
+assert_hears({Pid, _, _}, Present, Absent, AbsentDb) ->
     case
-        chappe_mix_test_tone:hears(Pid, {?PRESENT, ?ABSENT}, {Present, Absent})
+        chappe_mix_test_tone:hears(Pid, {?PRESENT, AbsentDb}, {Present, Absent})
     of
         {ok, Windows} ->
             ct:log("hears ~p, per window: ~p", [Present, Windows]);
