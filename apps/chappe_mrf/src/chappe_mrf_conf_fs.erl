@@ -12,6 +12,7 @@
 
 -export([init/2, info/1, join/4, admit/3, handle_info/2]).
 -export([set_flag/5, hangup/3, left/2, play/3, portable/0, lock/2]).
+-export([relate/4]).
 -export([record/3, stop_record/1, handover/1, transfer_check/2]).
 -export([transfer_in/3, dial/4, terminate/1]).
 -export([api_raw/2, api_route/1, join_wait/1]).
@@ -196,6 +197,24 @@ portable() ->
 lock(Lock, S) ->
     _ = api(any, [lock_cmd(Lock)], S),
     ok.
+
+%% Whether the listener hears the speaker: mod_conference's relate,
+%% nohear, or clear to undo it. A clear of a relation mod_conference does
+%% not have (the app cleared it, say) is refused there and fine here: the
+%% listener hears the speaker.
+relate(#{id := L} = LMb, #{id := Sp}, Rel, S) ->
+    related(Rel, api(LMb, [<<"relate">>, L, Sp, relate_cmd(Rel)], S)).
+
+related(hear, {error, <<"-ERR relationship ", _/binary>> = Err} = Reply) ->
+    case binary:match(Err, <<"not found">>) of
+        nomatch -> Reply;
+        _ -> ok
+    end;
+related(_Rel, Reply) ->
+    chappe_mrf_lib:api_ok(Reply).
+
+relate_cmd(nohear) -> <<"nohear">>;
+relate_cmd(hear) -> <<"clear">>.
 
 lock_cmd(true) -> <<"lock">>;
 lock_cmd(false) -> <<"unlock">>.

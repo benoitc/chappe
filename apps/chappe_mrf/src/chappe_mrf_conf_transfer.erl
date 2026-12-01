@@ -24,7 +24,11 @@
 -type members() :: #{binary() => map()}.
 -type action() ::
     {monitor, binary(), pid()} | {gone, binary(), atom()} | {destroy, pid()}.
--type handover() :: fun((map()) -> {ok, tuple(), boolean()} | {error, term()}).
+%% the member's handover (its backend's handover/1) and the join options
+%% it takes along besides what it asked for (its whisper)
+-type handover() :: fun(
+    (binary(), map()) -> {ok, tuple(), boolean(), map()} | {error, term()}
+).
 
 %% ---- in the caller ----
 
@@ -119,12 +123,13 @@ out(Id, Mover, Handover, M) ->
         #{Id := #{transfer := true}} ->
             {{error, transferring}, M, []};
         #{Id := Mb} ->
-            case Handover(Mb) of
-                {ok, H, Watch} ->
+            case Handover(Id, Mb) of
+                {ok, H, Watch, Along} ->
                     Marked = M#{Id := Mb#{transfer => true, mover => Mover}},
                     %% the handover ends with what the member asked for
-                    %% when it joined
-                    Reply = {ok, erlang:append_element(H, join_opts(Mb))},
+                    %% when it joined, and what it takes along
+                    Opts = maps:merge(join_opts(Mb), Along),
+                    Reply = {ok, erlang:append_element(H, Opts)},
                     {Reply, Marked, watch(Watch, Id, Mover)};
                 {error, _} = Err ->
                     {Err, M, []}

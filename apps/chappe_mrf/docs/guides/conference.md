@@ -4,13 +4,16 @@
 on one of two backends: `native` (chappe_mix behind rtpengine) or `fs`
 (mod_conference on one FreeSWITCH node). The room outlives every caller
 until you stop it. Use native for rooms chappe controls sample by sample
-(listen, whisper, talker events); use fs when the room should live with
-the rest of your FreeSWITCH media.
+(talker events, SIPREC of the mix); use fs when the room should live with
+the rest of your FreeSWITCH media. A room started without `backend` takes
+the `conference_backend` setting: see
+[Roll native rooms out, and back](conference-rollout.md).
 
 ## When to use it
 
 - Callers dial into a meeting room.
-- A supervisor listens to an agent without being heard (native, `relate`).
+- A supervisor listens to an agent without being heard (`relate`), or
+  whispers to the agent only (`whisper`).
 - A room needs a PIN.
 
 ## Start a room and join callers
@@ -48,6 +51,45 @@ Members = chappe_mrf_conf:members(Conf).
 
 `unmute/2`, `undeaf/2`, `unlock/1` undo them, and `leave/2` hangs a member
 up like `kick/2` with the reason `departed`.
+
+## Whisper to one member
+
+A supervisor whispers to one member: that member hears the supervisor,
+nobody else does, and the supervisor still hears the whole room. Use it to
+coach an agent while the customer stays on the call. It works on both
+backends.
+
+```erlang
+%% join the supervisor muted, so the room never hears it
+{ok, Sup} = chappe_mrf_conf:join(Conf, SupB2b, #{name => <<"supervisor">>, mute => true}),
+ok = chappe_mrf:whisper(Conf, Sup, Agent),
+ok = chappe_mrf_conf:unmute(Conf, Sup),
+%% later: every member hears the supervisor again
+ok = chappe_mrf:unwhisper(Conf, Sup).
+```
+
+- A member who joins later does not hear the supervisor either.
+- `whisper/3` again with another member moves the whisper.
+- When the target or the supervisor leaves, the receivers get
+  `{chappe_mrf_conf, Conf, {whisper_ended, Sup, Agent}}`. A supervisor
+  whose target left stays unheard by everyone until you call
+  `unwhisper/2` or `whisper/3` again.
+- Errors: `{error, not_member}`, `{error, badarg}` for a whisper to
+  oneself, `{error, {unsupported, Backend}}` on a backend without
+  `relate/4`.
+- Native sets `nohear` in chappe_mix; fs sends mod_conference's
+  `relate <member> <supervisor> nohear`, and `clear` to undo it.
+- A member hears the supervisor for the moment of its join, until it is
+  in.
+- A supervisor moved to another room (`transfer/3`, a cluster rehome or
+  handoff) takes its whisper along. There it is heard by its target
+  only, when the target is in that room already; otherwise by nobody,
+  as if its target had left, and that room's receivers get
+  `{whisper_ended, Sup, Target}`, `Target` being the id the target had in
+  the room the supervisor left.
+- On fs, `unwhisper/2` is fine for a member you let hear the supervisor
+  yourself (`relate/4` with `hear`): mod_conference refuses to clear a
+  relation it no longer has.
 
 ## Native rooms
 
@@ -206,12 +248,13 @@ Kicking an endpoint takes it out of the room; its channel stays yours.
 An endpoint of `connect_caller/3` already carries a call: join the call
 (`B2b`) instead.
 
-Native only:
+`relate/4` works on both backends; on native a prompt to the room is
+played by rtpengine on each caller's leg:
 
 ```erlang
 %% the supervisor hears the agent, the agent does not hear the supervisor
 ok = chappe_mrf_conf:relate(Conf, Agent, Supervisor, nohear),
-%% a prompt to every member, played by rtpengine on each caller's leg
+%% a prompt to every member
 ok = chappe_mrf_conf:play(Conf, <<"/media/beep.wav">>).
 ```
 
@@ -352,6 +395,7 @@ Besides `joined`, `left` and `talking`, the receivers get:
 ```erlang
 receive
     {chappe_mrf_conf, Conf, {muted, Member, true}} -> muted;
+    {chappe_mrf_conf, Conf, {whisper_ended, Sup, Target}} -> {Sup, Target};
     {chappe_mrf_conf, Conf, {dtmf, Member, Digit}} -> Digit;           %% fs
     {chappe_mrf_conf, Conf, {play_done, Member, File}} -> File;        %% fs, play/3
     {chappe_mrf_conf, Conf, {play_done, File}} -> File;                %% fs, play/2
@@ -750,7 +794,8 @@ Every join marks the leg that faces the room as a conference
 - The room ends with `chappe_mrf_conf:stop/1`, or with the `owner` process
   you gave `conference/2`.
 - `play/2` on an fs room plays into the room (`conference <name> play`).
-- `relate/4` is native only: `{error, {unsupported, fs}}` on fs.
+- `relate/4` works on both backends; on fs it is mod_conference's
+  `relate`, `clear` for `hear`.
 
 ## Where it lives
 
@@ -760,12 +805,16 @@ Every join marks the leg that faces the room as a conference
   backends), `chappe_mrf_conf_refer` (REFER: the decision),
   `chappe_mrf_conf_refer_dial` (the dial-outs and the nested REFER),
   `chappe_mrf_conf_refer_member` (a member's REFER, transfer and Replaces),
-  `chappe_mrf_conf_refer_op` (repeated REFERs); the loopback middleware is
-  in `chappe_mrf`
+  `chappe_mrf_conf_refer_op` (repeated REFERs), `chappe_mrf_conf_whisper`
+  (`relate/4` and the whispers); the loopback middleware is in
+  `chappe_mrf`
 - Tests: `apps/chappe_mrf/test/chappe_mrf_SUITE.erl`,
   `chappe_mrf_live_SUITE.erl`, `chappe_mrf_hd_live_SUITE.erl` (HD rooms with
   pjsua callers), `chappe_mrf_call_hd_live_SUITE.erl`
   (`room_answers_narrow_first_hd`), `chappe_mrf_pin_live_SUITE.erl` (PIN
-  rooms with pjsua callers), `chappe_mrf_cluster_SUITE.erl` (rooms on three peer nodes)
+  rooms with pjsua callers), `chappe_mrf_continuous_live_SUITE.erl` (one
+  call from the IVR through PIN, REFER add, a G.711 member, a whisper,
+  SIPREC and a REFER removal), `chappe_mrf_cluster_SUITE.erl` (rooms on
+  three peer nodes)
 - Lab: `make interop-mrf` (native and FreeSWITCH rooms, HD and PIN rooms)
 - Design: [overview](../design/overview.md#native-conferences-and-the-loopback-middleware)

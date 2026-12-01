@@ -27,8 +27,10 @@
 -export([native_pin_wrong/1, b2b_pin_wrong_keeps_call/1]).
 -export([handoff_failure_keeps_call/1]).
 %% what a caller plays, heard and kept, and what the lab holds, which
-%% chappe_mrf_call_hd_live_SUITE and chappe_mrf_record_hd_live_SUITE share
+%% chappe_mrf_call_hd_live_SUITE, chappe_mrf_record_hd_live_SUITE and
+%% chappe_mrf_continuous_live_SUITE share
 -export([looped/3, judge/3, kept_codec/3, log/2, codecs/1, channels/1]).
+-export([baseline/1, settled/2]).
 -export([segments/3, segments/5, segments_where/5, from/4]).
 
 -define(HD, chappe_mrf_hd_live_SUITE).

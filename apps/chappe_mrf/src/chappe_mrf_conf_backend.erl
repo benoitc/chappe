@@ -27,8 +27,9 @@
 %% callbacks its backend has once, when it starts.
 %%
 %% Callbacks a backend leaves out are features it does not have: the
-%% room answers {error, {unsupported, Backend}} (relate, record,
-%% stop_record, transfer, a REFER that adds a party). Without lock/2 the
+%% room answers {error, {unsupported, Backend}} (relate and the whispers
+%% made of it, record, stop_record, transfer, a REFER that adds a
+%% party). Without lock/2 the
 %% room only keeps the flag.
 %%
 %% The room API, for the room side (Room is room(), Id a member id, Mb
@@ -55,6 +56,10 @@
 %%                                   gone
 %%   member_by(Key, Value, Room)     {ok, Id} of the member whose Mb has
 %%                                   Key => Value, or error
+%%   relate(L, Sp, Rel, Room)        whether member L hears member Sp,
+%%                                   through relate/4 (each member's Mb
+%%                                   with its id under id); {error,
+%%                                   not_member} for one not in
 %%   admission(Room)                 ok, or {error, locked | full}: may
 %%                                   one more come in (members, joins
 %%                                   and REFER dial-outs under way count)
@@ -67,10 +72,11 @@
 -include("chappe_mrf_conf.hrl").
 
 -export([check_opts/1]).
+-export([named/1, chosen/1, listed/2, rooms/0]).
 -export([module/1, optional/3, callbacks/1, has/3, supported/4]).
 -export([unsupported/1]).
 -export([bstate/1, bstate/2, name/1, members/1, member_by/3]).
--export([member/3, put_member/3, joined/3, public/2]).
+-export([member/3, put_member/3, joined/3, public/2, relate/4, handover/3]).
 -export([emit/2, publish/1, talking/3, gone/2, gone/3, drop_member/3]).
 -export([close_if_empty/1, admission/1, refer_progress/3, refer_final/3]).
 
@@ -120,6 +126,8 @@
 %% Whether the room's members can move to a room on another node.
 -callback portable() -> boolean().
 -callback lock(boolean(), room()) -> ok.
+%% Whether the listener (the first member) hears the speaker; each
+%% member_info() has the member's id under id.
 -callback relate(member_info(), member_info(), hear | nohear, room()) ->
     ok | {error, term()}.
 -callback record(Path :: binary(), Opts :: map(), room()) ->
@@ -158,6 +166,83 @@
     dial/4,
     terminate/1
 ]).
+
+%% The backend a room started with Opts runs on, unchecked: the one they
+%% name or, without one, the chappe_mrf setting conference_backend
+%% (native by default).
+-spec named(map()) -> term().
+named(#{backend := B}) ->
+    B;
+named(#{}) ->
+    application:get_env(chappe_mrf, conference_backend, native).
+
+%% named/1, checked: native, fs, or a module that loads and has every
+%% callback a backend must have. Else {error, {bad_option, backend}} for
+%% the option, {error, {bad_setting, conference_backend}} for the
+%% setting, so that start/2 refuses the room before it runs.
+-spec chosen(map()) -> {ok, atom()} | {error, term()}.
+chosen(Opts) ->
+    B = named(Opts),
+    case is_backend(B) of
+        true -> {ok, B};
+        false when is_map_key(backend, Opts) -> {error, {bad_option, backend}};
+        false -> {error, {bad_setting, conference_backend}}
+    end.
+
+is_backend(native) ->
+    true;
+is_backend(fs) ->
+    true;
+is_backend(Mod) when is_atom(Mod) ->
+    code:ensure_loaded(Mod) =:= {module, Mod} andalso
+        lists:all(
+            fun({F, A}) -> erlang:function_exported(Mod, F, A) end,
+            ?MODULE:behaviour_info(callbacks) --
+                ?MODULE:behaviour_info(optional_callbacks)
+        );
+is_backend(_B) ->
+    false.
+
+%% In the room as it starts (chappe_mrf_conf): Opts with its backend
+%% (chosen/1). The setting is read as each room starts, so changing it
+%% routes the rooms started next and leaves the running ones where they
+%% are. A room on another backend than native keeps no rate (the
+%% setting's choice leaves the native options alone; a backend named
+%% with one is refused by start/2), so its options open it again
+%% elsewhere (a rehome, a handoff). The room is listed by rooms/0 until
+%% it ends.
+-spec listed(binary(), map()) -> {ok, map()} | {error, term()}.
+listed(Name, Opts) ->
+    case chosen(Opts) of
+        {ok, Backend} ->
+            ok = chappe_mrf_registry:put({room, self(), Backend, Name}, self()),
+            {ok, rate_of(Backend, Opts#{backend => Backend})};
+        {error, _} = Err ->
+            Err
+    end.
+
+rate_of(native, Opts) -> Opts;
+rate_of(_Backend, Opts) -> maps:remove(rate, Opts).
+
+%% The rooms running on this node by backend: #{native => [Name], fs =>
+%% [Name]}, each list sorted, a backend module under its own name.
+-spec rooms() -> #{atom() => [binary()]}.
+rooms() ->
+    Running = [
+        {B, N}
+     || {{room, P, B, N}, _} <- chappe_mrf_registry:select(
+            {room, '_', '_', '_'}
+        ),
+        is_process_alive(P)
+    ],
+    maps:map(
+        fun(_B, Names) -> lists:usort(Names) end,
+        lists:foldl(
+            fun({B, N}, Acc) -> Acc#{B => [N | maps:get(B, Acc, [])]} end,
+            #{native => [], fs => []},
+            Running
+        )
+    ).
 
 %% The module of a backend start/2 names.
 -spec module(atom()) -> module().
@@ -230,9 +315,14 @@ member(Opts, Id, Base0) ->
     %% none); joining, referred: how it came (a dial-out, a referred
     %% INVITE) for the roster (RFC 4575 5.7.2), private: its caller asked
     %% for privacy (RFC 4579 6), refer: the REFER op that dials it, which
-    %% keeps it out of sight until it answered
+    %% keeps it out of sight until it answered; whisper: the whisper a
+    %% supervisor moved here takes along, until it is in
+    %% (chappe_mrf_conf_whisper)
     Base = maps:merge(
-        maps:with([uri, b2b, joining, referred, private, refer], Opts), Base0
+        maps:with(
+            [uri, b2b, joining, referred, private, refer, whisper], Opts
+        ),
+        Base0
     ),
     Base#{
         name => chappe_mrf_lib:to_bin(maps:get(name, Opts, Id)),
@@ -251,7 +341,11 @@ joined(Id, #{refer := _} = Mb, S) ->
     %% a party a REFER dials: out of sight until it answered
     chappe_mrf_conf_refer_dial:hidden(Id, Mb, S);
 joined(Id, Mb, S) ->
-    publish(emit({joined, Id, public(Id, Mb)}, put_member(Id, Mb, S))).
+    %% it does not hear a supervisor's whisper, from its first event on;
+    %% a supervisor moved here whispers again
+    {S1, Ended} = chappe_mrf_conf_whisper:joined(Id, put_member(Id, Mb, S)),
+    S2 = publish(emit({joined, Id, public(Id, Mb)}, S1)),
+    lists:foldl(fun emit/2, S2, Ended).
 
 -spec public(member(), member_info()) -> map().
 public(Id, Mb) ->
@@ -296,11 +390,43 @@ gone(Id, Reason, #state{members = M, mod = Mod} = S) ->
             %% the roster shows it disconnected, then without it
             S0 = chappe_mrf_conf_focus:departed(Id, Mb, Why, S),
             S1 = publish(emit({left, Id, Why}, S0#state{members = M1})),
-            ok = close_if_empty(S1),
-            S1;
+            %% a whisper it was in ends
+            S2 = chappe_mrf_conf_whisper:gone(Id, S1),
+            ok = close_if_empty(S2),
+            S2;
         error ->
             S
     end.
+
+%% Whether member L hears member Sp: the backend's relate/4 on their
+%% members, each with its id under id (mod_conference's relate takes
+%% the ids).
+-spec relate(member(), member(), hear | nohear, room()) ->
+    ok | {error, term()}.
+relate(L, Sp, Rel, #state{members = M, mod = Mod} = S) ->
+    case M of
+        #{L := LMb, Sp := SMb} ->
+            Mod:relate(LMb#{id => L}, SMb#{id => Sp}, Rel, S);
+        #{} ->
+            {error, not_member}
+    end.
+
+%% What member Id (Mb) leaving for another room takes (transfer/3's
+%% step in the room): the backend's handover/1, and the join options it
+%% takes along besides its own (its whisper,
+%% chappe_mrf_conf_whisper:carried/2).
+-spec handover(member(), member_info(), room()) ->
+    {ok, tuple(), boolean(), map()} | {error, term()}.
+handover(Id, Mb, #state{mod = Mod} = S) ->
+    case has(handover, 1, S) of
+        true -> along(Mod:handover(Mb), Id, S);
+        false -> unsupported(S)
+    end.
+
+along({ok, H, Watch}, Id, S) ->
+    {ok, H, Watch, chappe_mrf_conf_whisper:carried(Id, S)};
+along({error, _} = Err, _Id, _S) ->
+    Err.
 
 %% Drop member Id for Reason (leave/2, kick/2, a REFER's method=BYE).
 -spec drop_member(member(), atom(), room()) -> {reply, ok, room()}.

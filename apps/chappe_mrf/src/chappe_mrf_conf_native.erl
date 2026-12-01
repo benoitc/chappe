@@ -22,7 +22,7 @@
 -export([handle_info/2, terminate/1]).
 -export([set_flag/5, hangup/3, left/2, play/3, portable/0]).
 -export([relate/4, record/3, stop_record/1, handover/1, dial/4]).
--export([loop_invite/4, check_rate/1, check_join_timeout/1, same_rate/2]).
+-export([loop_invite/4, check_rate/1, check_join_timeout/1, same_rate/3]).
 
 %% how much longer than its deadline a call's join whose loopback the
 %% mixer answered has to report (its leg B may be swapped already):
@@ -88,20 +88,24 @@ check_join_timeout(#{join_timeout := _}) ->
 check_join_timeout(_Opts) ->
     ok.
 
-%% The room that start/2 found or started, for Opts: asked a rate, it
-%% must run at that rate, as a chappe_sip_media join asking another rate
-%% than its room's is refused. A room of a backend with no rate (fs)
-%% takes none. A start that failed is returned as it is.
--spec same_rate({ok, pid()} | {error, term()}, map()) ->
+%% The room that start/2 found or started, for Opts and the backend
+%% they choose (chappe_mrf_conf_backend:chosen/1): asked a rate, it must
+%% run at that rate, as a chappe_sip_media join asking another rate than
+%% its room's is refused. A room of a backend with no rate (fs) takes
+%% none when Opts choose native; when the conference_backend setting
+%% chooses another backend, the rate asks nothing of it (an fs room's
+%% rate is its profile's). A start that failed is returned as it is.
+-spec same_rate({ok, pid()} | {error, term()}, atom(), map()) ->
     {ok, pid()} | {error, term()}.
-same_rate({ok, Conf}, #{rate := Want}) ->
+same_rate({ok, Conf}, Backend, #{rate := Want}) ->
     case chappe_mrf_conf:info(Conf) of
         #{rate := Want} -> {ok, Conf};
         #{rate := Rate} -> {error, {rate_mismatch, Rate}};
-        #{} -> {error, {unsupported, rate}};
+        #{} when Backend =:= native -> {error, {unsupported, rate}};
+        #{} -> {ok, Conf};
         {error, _} = Err -> Err
     end;
-same_rate(Found, _Opts) ->
+same_rate(Found, _Backend, _Opts) ->
     Found.
 
 %% Params under the app's map at Key, the app's keys winning; inside
@@ -266,6 +270,11 @@ muted(Id, Mute, ok, S) ->
 muted(_Id, _Mute, {error, _} = Err, _S) ->
     Err.
 
+hangup(_Id, #{rtpe := _, ep := Ep, joining := dialed_out}, _S) ->
+    %% the endpoint a REFER dialed the party from is the room's: its
+    %% channel goes, and the party's call with it (hangup_after_bridge)
+    _ = chappe_mrf_lib:later(fun() -> chappe_mrf:destroy(Ep) end),
+    ok;
 hangup(_Id, #{rtpe := _}, _S) ->
     %% an endpoint of the app: out of the room, its channel stays
     ok;

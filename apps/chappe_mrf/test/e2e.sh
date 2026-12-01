@@ -4,10 +4,11 @@
 #
 # Runs chappe_mrf_live_SUITE, chappe_mrf_hd_live_SUITE,
 # chappe_mrf_pin_live_SUITE, chappe_mrf_call_hd_live_SUITE,
-# chappe_mrf_record_hd_live_SUITE, chappe_mrf_services_hd_live_SUITE
-# (pjsua phones through apps/chappe_sip/interop/pjsua/hd.sh) and
-# chappe_mrf_browser_live_SUITE (headless Chromium through
-# apps/chappe_mrf/interop/browser/browser.sh) against the lab of
+# chappe_mrf_record_hd_live_SUITE, chappe_mrf_services_hd_live_SUITE,
+# chappe_mrf_continuous_live_SUITE (pjsua phones through
+# apps/chappe_sip/interop/pjsua/hd.sh) and chappe_mrf_browser_live_SUITE
+# (headless Chromium through apps/chappe_mrf/interop/browser/browser.sh)
+# against the lab of
 # apps/chappe_mrf/interop/docker-compose.yml (rtpengine, fs1, fs2),
 # brought up and torn down here. `up --wait' blocks on the FreeSWITCH
 # healthchecks; MRF=1 makes the suite run instead of skip. The suite stops
@@ -62,6 +63,7 @@ MEDIA_IP="$($COMPOSE exec -T rtpengine getent hosts host.docker.internal \
 SUITES=chappe_mrf_live_SUITE,chappe_mrf_hd_live_SUITE,chappe_mrf_pin_live_SUITE
 SUITES=$SUITES,chappe_mrf_call_hd_live_SUITE,chappe_mrf_record_hd_live_SUITE
 SUITES=$SUITES,chappe_mrf_services_hd_live_SUITE,chappe_mrf_browser_live_SUITE
+SUITES=$SUITES,chappe_mrf_continuous_live_SUITE
 SUITES=${MRF_SUITES:-$SUITES}
 CASES=""
 [ -z "${MRF_CASES:-}" ] || CASES="--case $MRF_CASES"

@@ -462,6 +462,94 @@ caller's recording from a few seconds after its PIN.
 - [Ask callers for a PIN](../../apps/chappe_mrf/docs/guides/conference.md#ask-callers-for-a-pin)
   has the options, and the IVR's own way to send a call to such a room.
 
+## Follow one call from the PIN to a coached room
+
+This walkthrough chains, on one call, what the sections above show one at
+a time: a caller enters a PIN on the pool, as at `2000`, and moves into an
+HD room; a second HD phone is brought in by REFER; a G.711 phone dials
+in; a supervisor whispers to the first caller; the G.711 phone is removed
+by REFER. Use it to see the pieces hold together.
+`chappe_mrf_continuous_live_SUITE` runs the same flow with pjsua phones,
+and records the first caller through SIPREC (`make interop-mrf`).
+
+1. alice (G.722 or Opus) calls `1005`, hears the PIN prompt in wideband
+   and presses `4321`. She is in `demo-hd-pin`:
+
+   ```
+   demo: call 5d2a...@...: member 8c11... of demo-hd-pin
+   ```
+
+2. Bring bob in by REFER: from alice's phone (transfer, dial `bob`), or
+   from `make demo-shell`:
+
+   ```erlang
+   demo_sbc:refer_add(<<"demo-hd-pin">>, <<"sip:bob@chappe.demo">>).
+   %% REFER sip:demo-hd-pin@127.0.0.1:5060: 200
+   %% NOTIFY 200 (done)
+   ```
+
+   Once bob answers, alice and bob hear each other in wideband.
+3. A PCMU-only phone calls `1005` and presses `4321`. It hears the room
+   and the room hears it, narrowband; alice and bob keep their band.
+4. A fourth phone, the supervisor, calls `1005` and presses `4321`. Find
+   the members' ids, mute the supervisor so the room does not hear it,
+   and have alice alone hear it:
+
+   ```erlang
+   demo_sbc:members(<<"demo-hd-pin">>).
+   {_, Room} = lists:keyfind(<<"demo-hd-pin">>, 1, chappe_mrf:conferences()).
+   ok = chappe_mrf_conf:mute(Room, <<"5e0c...">>).
+   demo_sbc:whisper(<<"demo-hd-pin">>, <<"5e0c...">>, <<"8c11...">>).
+   %% ok
+   ok = chappe_mrf_conf:unmute(Room, <<"5e0c...">>).
+   ```
+
+   alice hears the supervisor; bob and the PCMU phone do not, and the
+   supervisor still hears everyone. `demo_sbc:unwhisper(<<"demo-hd-pin">>,
+   <<"5e0c...">>)` lets the whole room hear it again. If alice hangs up
+   first, the log shows `{whisper_ended,<<"5e0c...">>,<<"8c11...">>}` and
+   the supervisor stays unheard.
+5. Remove the PCMU phone by REFER with `method=BYE`, naming it by its
+   endpoint entity, as the roster shows it (the room's URI and
+   `;member=` its id):
+
+   ```erlang
+   demo_sbc:refer_remove(<<"demo-hd-pin">>,
+       <<"sip:demo-hd-pin@127.0.0.1:5060;member=4b7e...">>).
+   %% NOTIFY 200 (done)
+   ```
+
+   The phone gets a BYE and the log shows `{left,<<"4b7e...">>,kicked}`.
+   alice, bob and the supervisor stay in, alice still coached.
+
+### Send new rooms to FreeSWITCH
+
+The HD rooms of `1003` and `1005` start without a `backend` option, so
+chappe_mrf's `conference_backend` setting picks it, and they carry the
+options of both backends. From `make demo-shell`, with the walkthrough's
+room still running:
+
+```erlang
+application:set_env(chappe_mrf, conference_backend, fs).
+chappe_mrf:rooms().
+%% #{fs => [], native => [<<"demo-hd-pin">>]}
+```
+
+Call `1003`: `demo-hd` opens on FreeSWITCH (mod_conference's `wideband`
+profile), and `demo-hd-pin` keeps running on chappe_mix with its members:
+
+```erlang
+chappe_mrf:rooms().
+%% #{fs => [<<"demo-hd">>], native => [<<"demo-hd-pin">>]}
+```
+
+An HD room of the demo runs until you stop it, empty or not. Once its
+members have left, stop it (`chappe_mrf_conf:stop(Room)`): the native
+list is empty, and the next `1005` opens on FreeSWITCH too. Set the
+setting back to `native` to undo it.
+[Roll native rooms out, and back](../../apps/chappe_mrf/docs/guides/conference-rollout.md)
+has the rest.
+
 ## See your voice level, and find the recordings
 
 Press 8 in the IVR and speak. FreeSWITCH forks your audio (mod_audio_fork)

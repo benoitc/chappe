@@ -24,6 +24,11 @@ says how apps are released.
 
 ### Fixed
 
+- A party that a REFER brought into a native room kept its call when it
+  was taken out of the room (kicked, made to leave, or removed by a
+  REFER with method=BYE): it no longer heard the room, but its phone
+  stayed connected to FreeSWITCH until the room ended. Its call now ends
+  as it leaves.
 - A caller in a conference room who put the call on hold had the call's
   hold music played into the room, so every member heard it. Every join
   to a room, native or FreeSWITCH, now keeps music out of it: a call, a
@@ -142,6 +147,23 @@ says how apps are released.
 
 ### New
 
+- A supervisor can whisper to one member of a room: that member hears
+  the supervisor, nobody else does, and the supervisor still hears the
+  whole room. Members who join later do not hear it either. When the
+  member or the supervisor leaves, the whisper ends and you are told; a
+  supervisor left without its member stays unheard until you change it.
+  A supervisor moved to another room takes its whisper along: only its
+  member hears it there, or nobody when that member is not in the room,
+  and you are told. It works on native and FreeSWITCH rooms.
+- A new setting, `conference_backend`, picks where a room started
+  without a backend runs: native (the default) or FreeSWITCH. Changing
+  it sends the new rooms to the other backend and leaves the running
+  ones as they are, so you can go back to FreeSWITCH rooms without
+  cutting a call. You can list a node's rooms by backend to watch the
+  old ones end. A value that names no backend refuses the rooms it would
+  start, with a clear error.
+- Choosing who hears whom in a room now works on FreeSWITCH rooms too;
+  it was native only.
 - The IVR's connect_caller takes the new wideband option: a phone that
   lists PCMU before G.722 or Opus is then answered in wideband, and keeps
   that codec when it is moved into a 16 kHz room. It is off by default.

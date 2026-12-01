@@ -76,5 +76,8 @@
     replaced = #{} :: #{binary() => {reference(), reference()}},
     %% the most REFERs one REFER op holds (refer_attach_max,
     %% chappe_mrf_conf_refer_op)
-    refer_attach_max = ?MRF_REFER_ATTACH_MAX :: pos_integer()
+    refer_attach_max = ?MRF_REFER_ATTACH_MAX :: pos_integer(),
+    %% the supervisors that whisper, each to its target (none: the target
+    %% left, the supervisor stays unheard), chappe_mrf_conf_whisper
+    whispers = #{} :: #{binary() => binary() | none}
 }).

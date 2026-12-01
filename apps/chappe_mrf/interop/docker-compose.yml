@@ -13,6 +13,10 @@
 # native room's prompt (play media) with the mixer's audio while it
 # plays; without it a G.722 or Opus member of a 16 kHz room hears the
 # prompt garbled (chappe_mrf_hd_live_SUITE:native_room_prompt).
+# --dtmf-no-suppress keeps a caller's audio in a SIPREC tap after its
+# RFC 4733 digits; without it rtpengine drops that audio for up to 10 s
+# of G.722 (chappe_sip's SIPREC guide, "Digits on a recorded call";
+# chappe_mrf_continuous_live_SUITE, the PIN before the room).
 #
 # fs1 and fs2: SIP on ${MRF_FS1_SIP:-17081} and ${MRF_FS2_SIP:-17082}/udp,
 # ESL on 127.0.0.1:${MRF_FS1_ESL:-17031} and ${MRF_FS2_ESL:-17032}. Their
@@ -71,6 +75,7 @@ services:
       --port-min=${MRF_RTP_MIN:-31200} --port-max=${MRF_RTP_MAX:-31299}
       --delete-delay=0
       --audio-player=play-media
+      --dtmf-no-suppress
       --foreground --log-stderr"
 
   fs1:

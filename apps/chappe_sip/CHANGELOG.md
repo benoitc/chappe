@@ -84,6 +84,10 @@ says how apps are released.
 
 ### Fixed
 
+- A SIPREC recording lost up to 10 s of a G.722 caller's audio (1.7 s for
+  Opus) after the caller entered digits, a PIN say, because of an
+  rtpengine 26.3 bug. The SIPREC guide now says to run rtpengine with its
+  dtmf-no-suppress option, which avoids it.
 - A caller moved into a conference room who put the call on hold had the
   hold music played into the room, so every member heard it. You can now
   mark a party as a conference when you create or move a call, or on a
