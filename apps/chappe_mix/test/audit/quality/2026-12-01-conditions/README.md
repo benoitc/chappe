@@ -130,6 +130,9 @@ trials lost.
 
 ## Notes
 
+- CI's chappe_mix interop job runs `test_conditions.py` and
+  `impair-check.sh` on every pull request; the conditions themselves run
+  only on the lab host.
 - `DEMO_IP` is this host's address (the default route's source): the
   demo binds it and its lab advertises it, so that alice on the bridge
   network reaches the demo. Set it when the host has several.
