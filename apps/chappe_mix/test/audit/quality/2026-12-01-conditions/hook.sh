@@ -8,7 +8,8 @@
 #                 and fs2 CAP_FS, 2 each), then, with LOAD_ROOMS set and
 #                 no BLOCK (capacity starts its own), the background
 #                 rooms; fails when a cap or a room does not take
-#   hook.sh down  after the trials: the background rooms hang up
+#   hook.sh down  after the trials, or when up failed half way: the
+#                 background rooms hang up
 # The caps go on the running containers rather than through a compose
 # file: the builds under test are pinned commits whose Makefile names the
 # demo's compose file itself, and both must run with the same caps.

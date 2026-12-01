@@ -11,7 +11,9 @@
 # the traces are on, before the trials (with N, B, S and L, the session's
 # log prefix, in its environment; its output goes to $L.hook.log): a
 # session whose hook fails stops the block. AB_DOWN_HOOK is run the same
-# way after the trials, before the demo stops. BLOCK (default this
+# way after the trials, before the demo stops, and on every other way out
+# of a session whose up hook ran (it failed half way, or ab.sh stopped):
+# what the up hook started does not outlive the session. BLOCK (default this
 # directory's block.sh) is the script run for the trials, with the same
 # arguments and environment.
 # Usage: WT=... [OUT_DIR=...] ab.sh N BUILD REP   (N 1 to 4; BUILD old or new)
@@ -28,6 +30,14 @@ P=$O/pcap; mkdir -p "$P"
 [ "$(git -C "$W" rev-parse --short HEAD)" = "$SHA" ]
 [ -z "$(git -C "$W" status --porcelain --untracked-files=no)" ]
 descendants() { local c; for c in $(pgrep -P "$1"); do echo "$c"; descendants "$c"; done; }
+# the session's down hook, once: DOWN is set from the up hook on
+DOWN=""
+down() {
+    [ -n "$DOWN" ] || return 0
+    DOWN=""
+    hook "$AB_DOWN_HOOK" || true
+}
+trap down EXIT
 RC=0
 for S in $(seq "${SESS0:-1}" "$MAXSESS"); do
     L=$O/block$N-$B-s$S
@@ -47,7 +57,11 @@ for S in $(seq "${SESS0:-1}" "$MAXSESS"); do
         kill -0 "$MPID" 2>/dev/null || break
         sleep 2
     done
-    if ! grep -q 'demo up' "$L.demo.log"; then echo "demo not up" >&2; stop_demo; exit 1; fi
+    if ! grep -q 'demo up' "$L.demo.log"; then
+        echo "$(date -u +%FT%TZ) block $N $B session $S: demo not up (see $L.demo.log)" | tee -a "$O/blocks.log" >&2
+        stop_demo
+        exit 1
+    fi
     {
         echo "chappe $(git -C "$W" rev-parse HEAD)"
         echo "rtpengine image $(docker image inspect chappe-rtpengine-interop --format '{{.Id}}')"
@@ -68,8 +82,10 @@ for S in $(seq "${SESS0:-1}" "$MAXSESS"); do
     hook() {
         N=$N B=$B S=$S L=$L sh -c "$1" >> "$L.hook.log" 2>&1
     }
+    DOWN=${AB_DOWN_HOOK:-}
     if [ -n "${AB_UP_HOOK:-}" ] && ! hook "$AB_UP_HOOK"; then
         echo "$(date -u +%FT%TZ) block $N $B session $S: AB_UP_HOOK failed (see $L.hook.log)" | tee -a "$O/blocks.log"
+        down
         docker stop hd-ab-sip hd-ab-rtp > /dev/null || true
         kill "$PROBE" 2>/dev/null || true
         stop_demo
@@ -79,7 +95,7 @@ for S in $(seq "${SESS0:-1}" "$MAXSESS"); do
     RC=0
     RUN_DIR=$O/$B META_DIR=$O/$B CHAPPE_DIR=$W DEMO_SIP_PORT=5080 TAQ_DIR=$TAQ_DIR \
         DEMO_LOG=$L.demo.log bash "${BLOCK:-$R/block.sh}" "$REP" > "$L.block.log" 2>&1 || RC=$?
-    [ -z "${AB_DOWN_HOOK:-}" ] || hook "$AB_DOWN_HOOK" || true
+    down
     docker stop hd-ab-sip hd-ab-rtp > /dev/null || true
     kill "$PROBE" 2>/dev/null || true
     stop_demo

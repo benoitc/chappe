@@ -15,10 +15,12 @@ import os
 import shutil
 import subprocess
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+GATE8 = HERE.parent / "2026-11-26-ab-gate8"
 
 
 def load(name, path):
@@ -390,6 +392,80 @@ score() {{ SCORE_RC=$(awk -v n="${{1#cap-}}" '$1 == n {{ print $2 }}' "$OUT_DIR/
             rc, txt = self.ramp({4: 0}, **kw)
             self.assertEqual(rc, 2, (kw, txt))
             self.assertIn("incomplete", txt)
+
+
+class Session(unittest.TestCase):
+    """ab.sh with stand-in make, docker and erl: the down hook runs on every
+    way out of a session whose up hook ran."""
+
+    def session(self, up_rc):
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            bin_ = d / "bin"
+            bin_.mkdir()
+            script(bin_ / "make", 'case $1 in demo) echo "demo up"; sleep 1 ;; esac\n')
+            script(bin_ / "docker", 'echo "docker $*" >> "$STUBS"\n'
+                                    '[ "$1 $2" != "image inspect" ] || echo sha256:0\n')
+            script(bin_ / "erl", "exit 0\n")
+            w = d / "wt" / "ab-x"
+            w.mkdir(parents=True)
+            git = ["git", "-C", str(w), "-c", "user.name=t", "-c", "user.email=t@t"]
+            subprocess.run(git + ["init", "-q"], check=True)
+            (w / "f").write_text("x\n")
+            subprocess.run(git + ["add", "f"], check=True)
+            subprocess.run(git + ["commit", "-q", "-m", "x"], check=True)
+            sha = subprocess.run(git + ["rev-parse", "--short", "HEAD"], check=True,
+                                 capture_output=True, text=True).stdout.strip()
+            (d / "wt" / f"ab-{sha}").symlink_to(w)
+            mark = d / "hooks"
+            block = script(d / "block.sh", f'echo block >> "{mark}"\n')
+            env = {"PATH": f"{bin_}:{os.environ['PATH']}", "STUBS": str(d / "stubs"),
+                   "WT": str(d / "wt"), "OUT_DIR": str(d / "out"), "NEW_SHA": sha,
+                   "MAXSESS": "1", "BLOCK": str(block),
+                   "AB_UP_HOOK": f'echo up >> "{mark}"; exit {up_rc}',
+                   "AB_DOWN_HOOK": f'echo down >> "{mark}"'}
+            r = bash(f'bash "{GATE8}/ab.sh" 1 new 0', env)
+            return r.returncode, mark.read_text().split(), r
+
+    def test_the_down_hook_after_the_trials(self):
+        rc, hooks, r = self.session(0)
+        self.assertEqual((rc, hooks), (0, ["up", "block", "down"]), r.stderr)
+
+    def test_the_down_hook_when_the_up_hook_failed(self):
+        rc, hooks, r = self.session(1)
+        self.assertEqual((rc, hooks), (1, ["up", "down"]), r.stderr)
+
+
+class Condload(unittest.TestCase):
+    """lib.sh condload_start with a stand-in erl that refuses a node name in
+    use: a node an earlier session left must not stop the next one."""
+
+    def test_a_stale_node_does_not_stop_the_next_session(self):
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            bin_ = d / "bin"
+            bin_.mkdir()
+            script(bin_ / "erl", """a=("$@"); name=$2
+first=${a[${#a[@]}-4]}; dir=${a[${#a[@]}-1]}
+if grep -qx "$name" "$dir/names" 2>/dev/null; then echo "$name in use" >&2; exit 1; fi
+echo "$name" >> "$dir/names"
+echo "ready 4 16" >> "$dir/condload-$first.log"
+while [ ! -e "$dir/condload.stop" ]; do sleep 0.2; done
+""")
+            out = d / "out"
+            out.mkdir()
+            env = {"PATH": f"{bin_}:{os.environ['PATH']}", "OUT_DIR": str(out),
+                   "SIP_HOST": "127.0.0.1", "CHAPPE_HD": str(d)}
+            try:
+                for _ in range(2):
+                    # a session that leaves its node running
+                    r = bash(f'. "{HERE}/lib.sh"; condload_start 1 4', env)
+                    self.assertEqual(r.returncode, 0, r.stderr)
+            finally:
+                (out / "condload.stop").touch()
+                time.sleep(0.5)
+            names = (out / "names").read_text().split()
+            self.assertEqual(len(set(names)), 2, names)
 
 
 @unittest.skipUnless(os.environ.get("TAQ_DIR"), "TAQ_DIR not set")

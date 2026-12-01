@@ -30,11 +30,13 @@ host_ip() {
 }
 
 # condload_start FIRST COUNT: COUNT background rooms from FIRST on, on a
-# hidden node of their own (condload.erl.txt), once they are all up
+# hidden node of their own (condload.erl.txt), once they are all up. The
+# node's name carries this shell's PID, so that a node an earlier session
+# left running cannot hold it.
 condload_start() {
     local first=$1 count=$2 log=$OUT_DIR/condload-$1.log pid
     rm -f "$OUT_DIR/condload.stop" "$log"
-    erl -sname "condload$first" -hidden -setcookie chappe-demo -noshell \
+    erl -sname "condload${first}_$$" -hidden -setcookie chappe-demo -noshell \
         -pa "$CONDLOAD_EBIN" -pa "$REPO"/_build/default/lib/*/ebin \
         -run condload main "$DEMO_NODE@localhost" "$SIP_HOST" "${DEMO_SIP_PORT:-5080}" \
         "$first" "$count" "${LOAD_MEMBERS:-4}" "$OUT_DIR" \
