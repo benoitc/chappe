@@ -8,11 +8,13 @@ says how apps are released.
 
 ### New
 
-- A lost or late packet no longer plays as silence: the room repeats the
+- A lost packet, or one that comes too late to play, no longer plays as
+  silence once the room knows it is missing: the room repeats the
   caller's last 20 ms, fading it out over 60 ms, and fades the audio back
-  in when it returns, in 8 kHz and 16 kHz rooms. Each leg now reports how
-  many of its frames were concealed, next to the ones lost or late. With
-  no packet missing, a room sounds exactly as before.
+  in when it returns, in 8 kHz and 16 kHz rooms. Pauses in a caller's
+  talk, comfort noise and keypad tones are left as they were, and so is
+  a room with no packet lost. Each leg now reports how many of its frames
+  were concealed, next to the ones lost or late.
 - HD rooms: a room can mix at 16 kHz instead of 8 kHz, so callers on
   G.722 or Opus keep the band above 3.4 kHz. The mixer then exchanges
   16-bit linear audio (L16) with rtpengine, which converts each caller's

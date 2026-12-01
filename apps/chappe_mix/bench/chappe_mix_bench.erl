@@ -523,7 +523,7 @@ plc_cost(Rate, Iter, Load) ->
     ]),
     {_, P0} = chappe_mix_plc:next(Frame, chappe_mix_plc:new(Codec, N)),
     Next = fun(In, P) -> element(2, chappe_mix_plc:next(In, P)) end,
-    Run = fun(P) -> Next(silence, Next(silence, Next(silence, P))) end,
+    Run = fun(P) -> Next(lost, Next(lost, Next(lost, P))) end,
     Time = fun(F) ->
         lists:min([
             begin
@@ -533,16 +533,16 @@ plc_cost(Rate, Iter, Load) ->
          || _ <- lists:seq(1, 5)
         ])
     end,
-    P1 = Next(silence, P0),
+    P1 = Next(lost, P0),
     P3 = Run(P0),
     Clean = Time(fun() -> _ = Next(Frame, P0) end),
-    First = Time(fun() -> _ = Next(silence, P0) end),
-    Second = Time(fun() -> _ = Next(silence, P1) end),
+    First = Time(fun() -> _ = Next(lost, P0) end),
+    Second = Time(fun() -> _ = Next(lost, P1) end),
     Three = Time(fun() -> _ = Run(P0) end),
     Back = Time(fun() -> _ = Next(Frame, P3) end),
     Legs = [P0, P0, P0, P0],
     RoomClean = Time(fun() -> _ = [Next(Frame, P) || P <- Legs] end),
-    RoomLost = Time(fun() -> _ = [Next(silence, P) || P <- Legs] end),
+    RoomLost = Time(fun() -> _ = [Next(lost, P) || P <- Legs] end),
     report(plc_cost, Load, [
         {rate, Rate},
         {frame_us, round2(Clean)},

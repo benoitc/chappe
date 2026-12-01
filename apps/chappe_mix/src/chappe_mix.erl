@@ -324,7 +324,7 @@ taps(Conf) ->
 %% rtcp_sent, rtcp_received, rtcp_invalid, and what its jitter buffer
 %% met: lost (frames whose audio never came), late (packets that came
 %% after their time and were dropped), concealed (ticks played as the
-%% concealment of a missing frame).
+%% concealment of a lost frame).
 -spec legs(conf()) -> [map()].
 legs(Conf) ->
     gen_server:call(Conf, legs).

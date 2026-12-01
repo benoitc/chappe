@@ -39,11 +39,13 @@ What chappe_mix does today, and what is planned.
   underrun (a frame is never played half silent while its rest is on the
   way), restart on a new SSRC or a large jump. The mixer always sends 20 ms;
   the `ptime` leg option records what the far end sends.
-- Packet loss concealment: a tick a leg has no frame for (lost or late)
-  plays its last frame again, faded out over 60 ms, then silence; the
-  audio that comes back is faded in over 2.5 ms. Both rates, both G.711
-  laws and L16. Counted per leg (`concealed`, next to `lost` and `late`);
-  with no frame missing the output is the same bytes.
+- Packet loss concealment: a frame the jitter buffer knows is lost (or
+  will come too late) plays the leg's last frame again, faded out over
+  60 ms, then silence; the audio that comes back is faded in over
+  2.5 ms. Pauses, comfort noise and RFC 4733 events are not concealed,
+  nor legs the room takes nothing from. Both rates, both G.711 laws and
+  L16. Counted per leg (`concealed`, next to `lost` and `late`); with
+  nothing lost the output is the same bytes.
   [Conference guide](guides/conference.md#when-a-packet-goes-missing)
 - Symmetric RTP: the far end is learnt from the first packet unless set.
   Once latched, RTP from any other address is dropped and counted, except

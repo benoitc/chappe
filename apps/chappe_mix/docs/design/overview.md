@@ -135,17 +135,30 @@ size from 10 to 200 ms; the mixer always plays and sends 20 ms frames.
 
 ## Packet loss concealment (`chappe_mix_plc`)
 
-A tick the jitter buffer has no frame for, lost or late, is concealed by
-the leg (`chappe_mix_leg:pop/1`) instead of played as silence.
+A tick whose frame the jitter buffer knows is lost (a later packet is
+there) is concealed by the leg (`chappe_mix_leg:pop/1`) instead of played
+as silence. `chappe_mix_jbuf:pop_why/1` says why a tick has no frame:
+`lost`, `pause` (a packet that was not audio, comfort noise or an RFC
+4733 event, took the missing sequence number: `stand_in/3`) or `wait` (the
+buffer ran dry or holds its prefill: a late packet, a pause in the
+sender's talk and the start all look alike).
 
 - The last frame is repeated, faded linearly to nothing over three frames
   (60 ms at either rate); past them the leg is silent. Each repeat starts
   with 2.5 ms blended from the end of that frame read backwards, so the
-  frame edge does not jump.
+  frame edge does not jump. The fade runs on the gain control's ramp
+  (`chappe_mix_dsp:fade/4`).
 - The first frame after the run is cross-faded in over 2.5 ms from where
   the concealment would have gone on.
-- A frame on its tick after one that played goes through as it came,
-  byte for byte; before the leg's first frame, a tick is silence.
+- A wait right after a frame is silence and ends any concealment; inside
+  a run a loss started it is concealed like the loss. Comfort noise or an
+  event ends a concealment at once, and the frame of a talk spurt (marker
+  bit, or after a pause the buffer jumped over) plays as it came.
+- With nothing lost, every frame goes through as it came and every tick
+  without one is silence, byte for byte as before; pauses, comfort noise
+  and events included.
+- A leg the room takes nothing from (muted, sendonly, inactive) conceals
+  nothing.
 - G.711 frames are decoded and encoded back in their law, L16 frames read
   and written as they are. A frame only partly lost (10 ms packets, one
   missing) keeps the buffer's silence in its hole.

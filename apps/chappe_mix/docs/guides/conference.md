@@ -124,11 +124,12 @@ needs no new SDP. The leg's relations are dropped.
 
 ## When a packet goes missing
 
-A leg whose packet is lost or late does not drop to silence. The mixer
-plays its last frame again, fading it out over 60 ms, then silence until
-audio comes back, and fades the returning audio in over 2.5 ms so it does
-not click. It works the same in 8 kHz and 16 kHz rooms and needs no
-option. Read the counters when you judge a call's quality.
+When a packet of a leg is lost, or comes too late to play, the leg does
+not drop to silence. The mixer plays its last frame again, fading it out
+over 60 ms, then silence until audio comes back, and fades the returning
+audio in over 2.5 ms so it does not click. It works the same in 8 kHz and
+16 kHz rooms and needs no option. Read the counters when you judge a
+call's quality.
 
 ```erlang
 [#{lost := Lost, late := Late, concealed := Concealed}] =
@@ -138,14 +139,20 @@ option. Read the counters when you judge a call's quality.
 - `lost`: frames whose audio never came.
 - `late`: packets that came after their time and were dropped.
 - `concealed`: ticks the leg played as concealment instead of silence.
-- The jitter buffer cannot tell a lost packet from a late one when the
-  tick comes, so it waits a tick or two first: `concealed` is often
-  higher than `lost`.
+- Only a frame the jitter buffer knows is lost is concealed, that is once
+  a later packet is there. When the buffer simply runs dry, it cannot
+  tell a late packet from a pause, so the tick stays silent as before:
+  the first loss of a call and bursts of three packets or more are
+  silent, and `concealed` is often lower than `lost`.
 - At most 3 ticks in a row are concealed. A gap longer than that is
   silence past them.
-- A sender that suppresses silence gets the same 60 ms fade when it
-  stops sending.
-- With every packet on time, the room sends the same bytes as without
+- Pauses, comfort noise and keypad events are untouched: a sender that
+  stops talking (silence suppression), sends comfort noise or sends RFC
+  4733 events in place of audio is not concealed, and the first packet of
+  its next talk spurt (the marker bit) plays as it came.
+- A leg the room takes nothing from (muted, `sendonly`, `inactive`)
+  conceals nothing.
+- With no packet lost, the room sends the same bytes as without
   concealment.
 - The cost is in
   [`test/audit/PERF.md`](https://github.com/benoitc/chappe/blob/main/apps/chappe_mix/test/audit/PERF.md)
