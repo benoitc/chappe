@@ -622,8 +622,10 @@ seeded_loss(C, R) ->
         frame => F, width => W
     }),
     Lost = bursts(1000),
-    {Kinds, {Legs, _}} = lists:mapfoldl(
-        fun({T, Gone}, {Legs0, J0}) ->
+    %% read what B sends on every tick: a thousand packets left queued
+    %% overflow the receive buffer a Linux host caps (net.core.rmem_max)
+    {Kinds, {Legs, _, Sent}} = lists:mapfoldl(
+        fun({T, Gone}, {Legs0, J0, Sent0}) ->
             {Legs1, J1} =
                 case Gone of
                     true ->
@@ -637,14 +639,17 @@ seeded_loss(C, R) ->
                 end,
             {Legs2, _, _, _} = chappe_mix_room:mix(Legs1, 0, undefined, F),
             {Out, J2} = chappe_mix_jbuf:pop_why(J1),
-            {kind(Out), {Legs2, J2}}
+            {kind(Out), {Legs2, J2, [Sent0, drain(Rx, 0)]}}
         end,
-        {#{1 => A, 2 => B}, Ref0},
+        {#{1 => A, 2 => B}, Ref0, []},
         lists:enumerate(Lost)
     ),
     Heard = [
         P
-     || {ok, #{payload := P}} <- [chappe_mix_rtp:parse(X) || X <- drain(Rx)]
+     || {ok, #{payload := P}} <- [
+            chappe_mix_rtp:parse(X)
+         || X <- lists:flatten([Sent, drain(Rx)])
+        ]
     ],
     ?assertEqual(length(Lost), length(Heard)),
     Want = model(Kinds),
@@ -713,7 +718,11 @@ rx() ->
     S.
 
 drain(S) ->
-    case gen_udp:recv(S, 0, 200) of
-        {ok, {_, _, Pkt}} -> [Pkt | drain(S)];
+    drain(S, 200).
+
+%% the packets queued on S, waiting Timeout ms for each
+drain(S, Timeout) ->
+    case gen_udp:recv(S, 0, Timeout) of
+        {ok, {_, _, Pkt}} -> [Pkt | drain(S, Timeout)];
         {error, timeout} -> []
     end.

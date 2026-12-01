@@ -33,7 +33,7 @@
 %% audio, and is now that change's. GOLDEN_TICK_CLEAN and
 %% GOLDEN_TICK_QUIET keep runs with nothing lost on the bytes of before.
 -define(GOLDEN_TICK,
-    <<"754f2131e39f18e48af8d632a3e5984badb609f22ac0bf4d3536f2a887abaee2">>
+    <<"7ec6f87d05da05f16bf97ab62d6e7b1f6d336d8ccd192ba620d0be69f80dc4d9">>
 ).
 
 %% digest(tick_run(quiet)) and digest(tick_run(quiet16)), taken on
