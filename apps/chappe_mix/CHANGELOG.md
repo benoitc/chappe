@@ -13,8 +13,10 @@ says how apps are released.
   caller's last 20 ms, fading it out over 60 ms, and fades the audio back
   in when it returns, in 8 kHz and 16 kHz rooms. Pauses in a caller's
   talk, comfort noise and keypad tones are left as they were, and so is
-  a room with no packet lost. Each leg now reports how many of its frames
-  were concealed, next to the ones lost or late.
+  a room with no packet lost. The room only knows a packet is missing
+  once the next one is there, so a call's first lost packet and bursts
+  of three or more still play as silence. Each leg now reports how many
+  of its frames were concealed, next to the ones lost or late.
 - HD rooms: a room can mix at 16 kHz instead of 8 kHz, so callers on
   G.722 or Opus keep the band above 3.4 kHz. The mixer then exchanges
   16-bit linear audio (L16) with rtpengine, which converts each caller's
@@ -40,6 +42,11 @@ says how apps are released.
 
 ### Fixed
 
+- A caller that filled a pause with comfort noise or keypad tones got
+  extra silence after the pause, 20 ms for each of those packets, and
+  could lose the first 20 ms of what it said next. The pause now plays
+  once, the audio after it whole, and those packets no longer count as
+  lost.
 - A room given an `ssrc_draw` function that only returned SSRCs already
   in use hung when a leg joined or an SSRC collided: it asked for another
   one forever. It now asks 16 times, then picks a free SSRC itself.

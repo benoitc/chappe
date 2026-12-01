@@ -139,17 +139,25 @@ call's quality.
 - `lost`: frames whose audio never came.
 - `late`: packets that came after their time and were dropped.
 - `concealed`: ticks the leg played as concealment instead of silence.
-- Only a frame the jitter buffer knows is lost is concealed, that is once
-  a later packet is there. When the buffer simply runs dry, it cannot
-  tell a late packet from a pause, so the tick stays silent as before:
-  the first loss of a call and bursts of three packets or more are
-  silent, and `concealed` is often lower than `lost`.
+- The jitter buffer does not look ahead: a loss is concealed only once
+  the buffer knows the slot is lost, that is when a later packet is
+  already there on the lost packet's tick. When the buffer runs dry
+  instead, it cannot tell a late packet from a pause, so the tick stays
+  silent as before, and `concealed` is often lower than `lost`.
+- What that leaves out, at the default `depth` of 3: a call's first loss
+  (the buffer is one frame deep until its first underrun) and bursts of
+  3 packets or more. At `depth` 4 or more, bursts of 3 are concealed.
+  With `prefill_shrink`, the buffer gives its slack back after a long
+  run without an underrun, and the next loss is silent again.
 - At most 3 ticks in a row are concealed. A gap longer than that is
   silence past them.
 - Pauses, comfort noise and keypad events are untouched: a sender that
   stops talking (silence suppression), sends comfort noise or sends RFC
-  4733 events in place of audio is not concealed, and the first packet of
-  its next talk spurt (the marker bit) plays as it came.
+  4733 events in place of audio is not concealed, a concealment ends
+  when the playout reaches such a packet's slot, and the first packet of
+  the next talk spurt (the marker bit) plays as it came. The time of
+  comfort noise and events is skipped like any pause, never counted as
+  lost.
 - A leg the room takes nothing from (muted, `sendonly`, `inactive`)
   conceals nothing.
 - With no packet lost, the room sends the same bytes as without

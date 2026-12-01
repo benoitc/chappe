@@ -121,7 +121,8 @@ size from 10 to 200 ms; the mixer always plays and sends 20 ms frames.
 - A gap with missing sequence numbers is loss: only the missing time is
   played, as a tick without a frame (see the concealment below). A gap
   with consecutive sequence numbers is a silence suppression pause and is
-  skipped.
+  skipped, and so is the sequence number of a packet that was not audio
+  (comfort noise, an RFC 4733 event): it is not missing audio.
 - When the buffer runs dry inside a frame, that is an underrun: the
   buffer has no frame for the tick and waits, so a late packet still
   plays and a frame is never half silent.
@@ -151,9 +152,16 @@ sender's talk and the start all look alike).
 - The first frame after the run is cross-faded in over 2.5 ms from where
   the concealment would have gone on.
 - A wait right after a frame is silence and ends any concealment; inside
-  a run a loss started it is concealed like the loss. Comfort noise or an
-  event ends a concealment at once, and the frame of a talk spurt (marker
-  bit, or after a pause the buffer jumped over) plays as it came.
+  a run a loss started it is concealed like the loss. A concealment ends
+  when the playout point reaches the slot of comfort noise or an event
+  (pause), and the frame of a talk spurt (marker bit, or after a pause
+  the buffer jumped over) plays as it came.
+- The buffer has no look-ahead, so a loss is concealed only once it is
+  known lost: a later packet is there on its tick. At the default depth
+  of 3, a call's first loss (prefill 1) and bursts of 3 or more start
+  with waits and stay silent; depth 4 or more covers bursts of 3;
+  `prefill_shrink` would take the slack back and make the next loss
+  silent again.
 - With nothing lost, every frame goes through as it came and every tick
   without one is silence, byte for byte as before; pauses, comfort noise
   and events included.

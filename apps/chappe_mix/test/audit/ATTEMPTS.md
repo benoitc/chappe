@@ -1118,3 +1118,42 @@ nothing clips, the unity loops ran as before.
 - Cost, void (PERF.md, "2026-12-01: packet loss concealment"): 3.83 /
   7.81 us a concealed tick at 8 / 16 kHz on the shared ramp, against
   1.97 / 3.39 us for attempt 1's own loops; 0.01 us a tick with its frame.
+
+### Attempt 2, second review: stand-ins at their slot
+
+- Concealment ended when a comfort noise or event packet arrived, but
+  that packet comes up to a prefill ahead of its slot. Loss 21, audio 22,
+  comfort noise 23 left 21's tick silent; loss 20, audio 21 and 22,
+  comfort noise 23 played 21 without the cross-fade, a click. The leg no
+  longer ends anything on arrival: the buffer says pause when the playout
+  point reaches the stand-in's slot (`cn_right_after_a_loss`,
+  `cn_two_frames_after_a_loss`, `stand_in_ends_concealment_at_its_slot`,
+  from the review's simulation).
+- A bug older than concealment: the buffer counted each comfort noise or
+  event sequence number as a lost audio packet. After a pause of 10
+  comfort noise packets it played their time again as silence, counted
+  2 lost and dropped the first audio packet of the next spurt (the
+  buffer past its depth). Stand-ins no longer count as missing audio
+  (`resume_at/4`): their time is skipped like any pause, nothing counts
+  as lost or drops (`stand_in_pause_test`). A pause filled with comfort
+  noise or events now plays the bytes of the same pause left quiet, and
+  the quiet runs keep f0f493f's digests (`tick_quiet_golden_test_`,
+  `tick_pauses_golden_test_`); the lossy tick moved to `754f2131`.
+- A frame lost after a stand-in (comfort noise on 11, audio 12 lost, 13
+  there) is not concealed from the audio before the pause: it plays as
+  a pause and counts as lost (`loss_after_a_stand_in`).
+- The RFC octet cases asserted the whole sequence, which an overrun that
+  makes the buffer drop a frame would break. They now assert exactly one
+  concealed frame where 30 was due, its return right after, nothing else
+  concealed, and the frame counts on each side less what the buffer
+  dropped. Packet 2 is now lost alone, the call's first loss: silent.
+  Packet 31 goes in 30's slot, not with 29, which had made the buffer
+  pass its depth and drop a frame in every run.
+- Limit, counted with the buffer alone: once the prefill has grown,
+  bursts up to depth - 1 packets are known lost on their ticks (depth 3:
+  1 and 2; depth 4: up to 3; depth 5: up to 4, of which 3 concealed);
+  longer ones, and a call's first loss, start with waits.
+- Mutations, each caught: the leg pausing on a stand-in's arrival (the
+  three review cases); stand-ins counted as missing audio (the stand-in
+  and pause cases, the schedules and pauses digests); a loss after a
+  stand-in concealed (`loss_after_a_stand_in`).
