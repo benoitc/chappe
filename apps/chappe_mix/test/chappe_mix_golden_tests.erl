@@ -10,22 +10,34 @@
 %% chappe_mix_room:mix and the taps, and hashes every packet each leg
 %% sends and every tap frame. A change that moves one byte of what an
 %% 8 kHz room sends, one tap sample or one jitter estimate, changes a hash.
+%% The same tick run with a frame from every leg on every tick, so no
+%% tick is concealed, keeps the hash of the mixer before concealment.
 -module(chappe_mix_golden_tests).
 
 -include_lib("eunit/include/eunit.hrl").
 -include_lib("chappe_mix/src/chappe_mix_leg.hrl").
 
--export([run/0, tick_run/0, digest/1]).
+-export([run/0, tick_run/0, tick_run/1, digest/1]).
 
 %% digest(run()), taken on the G.711-only mixer (the parent of this test)
 -define(GOLDEN,
     <<"6310f464955ba51d5e8349d36d5f5803a47c4af8a294f69c0415486867ee463b">>
 ).
 
-%% digest(tick_run()), taken on 374b478, the G.711-only mixer, with the
-%% three calls of tick/3 in their form of then (see there)
+%% digest(tick_run()). Taken on 374b478, the G.711-only mixer, with the
+%% three calls of tick/3 in their form of then (see there), it was
+%% b641b11e...; it moved when legs began to conceal the ticks this run
+%% leaves without a frame (chappe_mix_plc), and is now that commit's.
+%% GOLDEN_TICK_CLEAN keeps a run with no tick missing on the bytes of
+%% before.
 -define(GOLDEN_TICK,
-    <<"b641b11efa208a46508e6c4679ce8c3483b72855d1bb1973b771d1c696d46aa6">>
+    <<"02aaf82d440d3f1290f07b0fb7414b2dd26cb5ed271534822ed67616f628b9fa">>
+).
+
+%% digest(tick_run(clean)), taken on f0f493f, the mixer before
+%% concealment
+-define(GOLDEN_TICK_CLEAN,
+    <<"9bbd51b935de282d180b682ce50f191f926e977dd603d2915d68f139a98fc8fa">>
 ).
 
 golden_test_() ->
@@ -38,6 +50,23 @@ tick_golden_test_() ->
     {timeout, 120, fun() ->
         chappe_mix_g711:init(),
         ?assertEqual(?GOLDEN_TICK, digest(tick_run()))
+    end}.
+
+%% No frame missing, no change: a room where every leg has its frame on
+%% every tick once it has started sends the bytes it sent before
+%% concealment existed.
+tick_clean_golden_test_() ->
+    {timeout, 120, fun() ->
+        chappe_mix_g711:init(),
+        {Out, _} = Run = tick_run(clean),
+        %% every leg the room takes from has its frame on every tick from
+        %% its start (leg I at tick I) on: no tick is concealed
+        Speak = [1, 2, 3, 5, 6, 7, 9],
+        [
+            ?assertEqual([I || I <- Speak, I =< T], maps:keys(Frames))
+         || {T, {_, Frames, _}} <- lists:enumerate(Out)
+        ],
+        ?assertEqual(?GOLDEN_TICK_CLEAN, digest(Run))
     end}.
 
 %% Deterministic: the keys of a map are encoded in sorted order, not in
@@ -271,6 +300,11 @@ jitter(K) ->
 %% Returned: each tick's talker events, frames in the sum and tap frames,
 %% and every packet each far end received.
 tick_run() ->
+    tick_run(lossy).
+
+%% Feed: lossy (see feed/5) or clean, every leg sending 20 ms on every
+%% tick from its start on.
+tick_run(Feed) ->
     rand:seed(exsss, {2026, 11, 25}),
     Dirs = [
         sendrecv,
@@ -309,7 +343,7 @@ tick_run() ->
     {Out, _, _} = lists:foldl(
         fun(T, {Acc, Ls, Ts}) ->
             Fed = maps:map(
-                fun(I, L) -> feed(T, I, maps:get(I, Laws), L) end, Ls
+                fun(I, L) -> feed(Feed, T, I, maps:get(I, Laws), L) end, Ls
             ),
             Missed =
                 case rand:uniform(15) of
@@ -376,7 +410,7 @@ leg(I, Law, Dir, Rx) ->
 %% noise one time in thirty, else 10 to 30 ms of its law, loud for 20
 %% ticks then quiet for 20 (the talker events), out of turn with the
 %% legs of the other parity.
-feed(T, I, Law, L) ->
+feed(lossy, T, I, Law, L) ->
     case rand:uniform(30) of
         N when N =< 3 ->
             L;
@@ -384,12 +418,18 @@ feed(T, I, Law, L) ->
             take(13, T, I, <<0>>, L);
         _ ->
             Dur = lists:nth(rand:uniform(4), [80, 160, 160, 240]),
-            Payload =
-                case (T div 20) rem 2 =:= I rem 2 of
-                    true -> rand:bytes(Dur);
-                    false -> binary:copy(<<(silence(Law))>>, Dur)
-                end,
-            take(static_pt(Law), T, I, Payload, L)
+            take(static_pt(Law), T, I, talk(T, I, Law, Dur), L)
+    end;
+%% leg I starts at tick I, then sends a 20 ms frame on every tick
+feed(clean, T, I, _Law, L) when T < I ->
+    L;
+feed(clean, T, I, Law, L) ->
+    take(static_pt(Law), T, I, talk(T, I, Law, 160), L).
+
+talk(T, I, Law, Dur) ->
+    case (T div 20) rem 2 =:= I rem 2 of
+        true -> rand:bytes(Dur);
+        false -> binary:copy(<<(silence(Law))>>, Dur)
     end.
 
 take(Pt, T, I, Payload, L) ->

@@ -82,6 +82,7 @@ open(Id, Opts, Dfl, Codec, Pt) ->
                         width => chappe_mix_fmt:width(Codec)
                     }
                 ),
+                plc = chappe_mix_plc:new(Codec, chappe_mix_fmt:frame(Rate)),
                 sess = chappe_mix_session:new(
                     Ssrc, erlang:monotonic_time(), Rate
                 ),
@@ -142,7 +143,10 @@ close(L) ->
 info(#leg{} = L) ->
     maps:merge(
         maps:merge(
-            chappe_mix_jbuf:stats(L#leg.jbuf),
+            maps:merge(
+                chappe_mix_jbuf:stats(L#leg.jbuf),
+                chappe_mix_plc:stats(L#leg.plc)
+            ),
             chappe_mix_session:info(L#leg.sess)
         ),
         #{
@@ -318,12 +322,15 @@ latch_source(#leg{source = Source}, From) -> latch(Source, From).
 
 %% This tick's 20 ms frame from the jitter buffer, as its payload (G.711
 %% code words or L16 samples), or none. The buffer makes 20 ms frames out
-%% of packets of any size.
+%% of packets of any size. On a tick it has no frame for, the leg plays
+%% the concealment of the last one (chappe_mix_plc), for three ticks at
+%% most.
 -spec pop(#leg{}) -> {#leg{}, binary() | none}.
-pop(#leg{jbuf = J0} = L) ->
-    case chappe_mix_jbuf:pop(J0) of
-        {silence, J} -> {L#leg{jbuf = J}, none};
-        {Payload, J} -> {L#leg{jbuf = J}, Payload}
+pop(#leg{jbuf = J0, plc = P0} = L) ->
+    {Frame, J} = chappe_mix_jbuf:pop(J0),
+    case chappe_mix_plc:next(Frame, P0) of
+        {silence, P} -> {L#leg{jbuf = J, plc = P}, none};
+        {Payload, P} -> {L#leg{jbuf = J, plc = P}, Payload}
     end.
 
 %% Send a mixed frame, already encoded in the leg's format (none:
