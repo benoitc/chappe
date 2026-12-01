@@ -15,6 +15,8 @@
 #   it: the block stops (exit 5).
 # Every other trial runs, and the block exits 1 if any failed.
 # CLIPS (space separated) replaces the eight clips, for a smoke run.
+# PLAN (space separated ARM:DIR, run in its order for each clip) replaces
+# the four trials of a clip, baseline then candidate in each direction.
 # Usage: RUN_DIR=... CHAPPE_DIR=... DEMO_LOG=... DEMO_SIP_PORT=5080 block.sh REP
 set -euo pipefail
 REP=$1
@@ -22,12 +24,14 @@ RUN1=${RUN1:-${TAQ_DIR:?TAQ_DIR}/scripts/campaign/run1.sh}
 RETRIES=${RETRIES:-4}
 DEMO_LOG=${DEMO_LOG:?DEMO_LOG}
 CLIPS=${CLIPS:-"vctk092-p225-01 vctk092-p226-01 vctk092-p234-01 vctk092-p237-01 vctk092-p245-01 vctk092-p248-01 vctk092-p294-01 vctk092-p326-01"}
+PLAN=${PLAN:-"baseline:g722-to-opus candidate:g722-to-opus baseline:opus-to-g722 candidate:opus-to-g722"}
 FAILED=()
 ng_down() { grep -q 'node demo_rtpe down' "$DEMO_LOG"; }
 past_deadline() { [ -n "${DEADLINE:-}" ] && [ "$(date +%s)" -ge "$DEADLINE" ]; }
 for c in $CLIPS; do
-    for d in g722-to-opus opus-to-g722; do
-        for arm in baseline candidate; do
+    for p in $PLAN; do
+        {
+            arm=${p%%:*}; d=${p#*:}
             id=${arm:0:1}$REP-$d-$c
             if [ -e "$RUN_DIR/$id" ]; then echo "$id: already run"; continue; fi
             if ng_down; then echo "block stopped: the demo lost rtpengine before $id" >&2; exit 4; fi
@@ -59,7 +63,7 @@ for c in $CLIPS; do
                 fi
                 echo "$id refused by the load gate, trying again ($n of $RETRIES)" >&2
             done
-        done
+        }
     done
 done
 if [ "${#FAILED[@]}" -ne 0 ]; then

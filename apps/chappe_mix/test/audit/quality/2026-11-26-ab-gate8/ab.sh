@@ -6,6 +6,14 @@
 # and the block resumes, up to MAXSESS (4) sessions.
 # OUT_DIR (this directory) holds the builds' run directories, the logs and
 # the traces.
+# OLD_SHA and NEW_SHA (default the gate-8 builds) name the two builds.
+# AB_UP_HOOK, when set, is a command run by sh once the demo is up and
+# the traces are on, before the trials (with N, B, S and L, the session's
+# log prefix, in its environment; its output goes to $L.hook.log): a
+# session whose hook fails stops the block. AB_DOWN_HOOK is run the same
+# way after the trials, before the demo stops. BLOCK (default this
+# directory's block.sh) is the script run for the trials, with the same
+# arguments and environment.
 # Usage: WT=... [OUT_DIR=...] ab.sh N BUILD REP   (N 1 to 4; BUILD old or new)
 set -euo pipefail
 N=$1; B=$2; REP=$3
@@ -14,7 +22,7 @@ R=$(cd "$(dirname "$0")" && pwd)
 O=${OUT_DIR:-$R}
 WT=${WT:?WT, the directory holding the ab-<sha> worktrees}
 MAXSESS=${MAXSESS:-4}
-case $B in old) SHA=821870c ;; new) SHA=840bb74 ;; *) exit 2 ;; esac
+case $B in old) SHA=${OLD_SHA:-821870c} ;; new) SHA=${NEW_SHA:-840bb74} ;; *) exit 2 ;; esac
 W=$WT/ab-$SHA
 P=$O/pcap; mkdir -p "$P"
 [ "$(git -C "$W" rev-parse --short HEAD)" = "$SHA" ]
@@ -57,10 +65,21 @@ for S in $(seq "${SESS0:-1}" "$MAXSESS"); do
         tcpdump -i any -n -s 128 -w "/out/block$N-$B-s$S-rtp.pcap" \
         'udp and (portrange 31000-31100 or portrange 40000-40201)' > /dev/null
     sleep 2
+    hook() {
+        N=$N B=$B S=$S L=$L sh -c "$1" >> "$L.hook.log" 2>&1
+    }
+    if [ -n "${AB_UP_HOOK:-}" ] && ! hook "$AB_UP_HOOK"; then
+        echo "$(date -u +%FT%TZ) block $N $B session $S: AB_UP_HOOK failed (see $L.hook.log)" | tee -a "$O/blocks.log"
+        docker stop hd-ab-sip hd-ab-rtp > /dev/null || true
+        kill "$PROBE" 2>/dev/null || true
+        stop_demo
+        exit 1
+    fi
     echo "$(date -u +%FT%TZ) block $N $B session $S: demo up, traces on, trials starting" | tee -a "$O/blocks.log"
     RC=0
     RUN_DIR=$O/$B META_DIR=$O/$B CHAPPE_DIR=$W DEMO_SIP_PORT=5080 TAQ_DIR=$TAQ_DIR \
-        DEMO_LOG=$L.demo.log bash "$R/block.sh" "$REP" > "$L.block.log" 2>&1 || RC=$?
+        DEMO_LOG=$L.demo.log bash "${BLOCK:-$R/block.sh}" "$REP" > "$L.block.log" 2>&1 || RC=$?
+    [ -z "${AB_DOWN_HOOK:-}" ] || hook "$AB_DOWN_HOOK" || true
     docker stop hd-ab-sip hd-ab-rtp > /dev/null || true
     kill "$PROBE" 2>/dev/null || true
     stop_demo
