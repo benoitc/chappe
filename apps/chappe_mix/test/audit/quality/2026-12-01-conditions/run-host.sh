@@ -181,7 +181,11 @@ for b in "${BLOCKS[@]}"; do
     rc=$?
     case $rc in
         0) continue ;;
-        1) say "block $n: a trial failed or a session did not start (see blocks.log)" ;;
+        1) if [ "$COND" = capacity ]; then
+               say "block $n: the ramp measured no capacity (see capacity.txt)"
+           else
+               say "block $n: a trial failed or a session did not start (see blocks.log)"
+           fi ;;
         *) say "block $n stopped (run-runner.sh exit $rc): the blocks after it did not run" ;;
     esac
     LOST=1
