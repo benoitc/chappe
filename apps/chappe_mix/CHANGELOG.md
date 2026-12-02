@@ -12,14 +12,14 @@ says how apps are released.
   silence once the room knows it is missing: the room repeats the
   caller's last 20 ms, fading it out over 60 ms, and fades the audio back
   in when it returns. This covers the callers rtpengine passes through as
-  they came, G.711 callers of an 8 kHz room: a caller rtpengine
-  transcodes, as every caller of a 16 kHz room is, reaches the room with
-  the lost time already filled by rtpengine, and sounds as rtpengine's
-  decoder makes it. Pauses in a caller's talk, comfort noise and keypad
-  tones are left as they were, and so is a room with no packet lost. The
-  room only knows a packet is missing once the next one is there, so a
-  call's first lost packet and bursts of three or more still play as
-  silence. Each leg now reports how many of its frames were concealed,
+  they came, G.711 callers of an 8 kHz room. For a caller rtpengine
+  transcodes, as every caller of a 16 kHz room is, rtpengine's
+  timestamps hide the loss, so the room takes it for a late packet and
+  plays silence as before. Pauses in a caller's talk, comfort noise and
+  keypad tones are left as they were, and so is a room with no packet
+  lost. The room only knows a packet is missing once the next one is
+  there, so a call's first lost packet and bursts of three or more still
+  play as silence. Each leg now reports how many of its frames were concealed,
   next to the ones lost or late.
 - HD rooms: a room can mix at 16 kHz instead of 8 kHz, so callers on
   G.722 or Opus keep the band above 3.4 kHz. The mixer then exchanges

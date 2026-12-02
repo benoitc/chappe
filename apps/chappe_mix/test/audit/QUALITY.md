@@ -147,22 +147,25 @@ median, say) is for the margins of the next runs, declared before them.
 
 The mixer of the new build counted no loss in any block: every sample of
 its probe shows `lost => 0` and `concealed => 0`, and underruns instead.
-The traces show why. Alice's RTP into rtpengine lost 36 packets in 11
-bursts in the first new block; every 16 kHz L16 stream between rtpengine
-and the rooms carries a packet every 20 ms (1800 a trial), with no
-sequence gap and no timestamp jump. rtpengine transcodes each caller's
-codec to L16 for the room and sends a packet for the lost time too, late
-behind the burst, so the mixer sees an underrun, not a loss, and #114's
-concealment never starts. Concealment in the mixer applies to legs
-rtpengine passes through as they came (G.711 callers of an 8 kHz room);
-what a caller of a 16 kHz room hears for a lost packet is what
-rtpengine's decoder makes of it.
+The traces show why (they hold each packet twice, once per interface;
+the counts are of one copy). In a G.722 trial of the first new block,
+rtpengine received 576 of alice's packets, 24 lost in bursts, and sent
+the room 575 L16 packets: nothing for the lost time. The packet after a
+burst of k keeps the gap in its sequence number (k + 1) but carries a
+timestamp one frame (320) after the previous one, and arrives
+(k + 1) x 20 ms after it; the Opus trials do the same. The mixer places
+audio by timestamp, so it takes that packet for a late one, not for the
+one after k lost: the leg runs dry (an underrun), plays silence until it
+comes, counts no loss, and #114's concealment never starts. Concealment
+in the mixer applies to legs whose timestamps keep the gap: those
+rtpengine passes through as they came, G.711 callers of an 8 kHz room.
 
-That is consistent with the two misses, both the old build's too:
+The two misses, both the old build's too:
 
-- NISQA drops in the direction where rtpengine decodes lossy G.722 for
-  the room (-0.17, interval -0.53 to +0.10), not in the direction where
-  it decodes lossy Opus, whose decoder conceals (+0.04).
+- NISQA drops in the G.722 to Opus direction (-0.17, interval -0.53 to
+  +0.10) and not in the other (+0.04). Both arms take the same loss
+  pattern; why one direction and not the other is not settled by these
+  runs.
 - The p99 delay of the room rises by about 25 ms in the Opus to G.722
   direction. At each underrun the jitter buffer starts over and its
   prefill grows by a frame, up to two at the default depth of 3, and
