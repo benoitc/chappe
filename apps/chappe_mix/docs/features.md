@@ -45,9 +45,12 @@ What chappe_mix does today, and what is planned.
   2.5 ms. Pauses, comfort noise and RFC 4733 events are not concealed,
   nor legs the room takes nothing from. Both rates, both G.711 laws and
   L16. Counted per leg (`concealed`, next to `lost` and `late`); with
-  nothing lost the output is the same bytes. A leg rtpengine transcodes
-  (every leg of a 16 kHz room) arrives with the lost time filled, so it
-  conceals nothing: concealment covers the legs rtpengine passes through.
+  nothing lost the output is the same bytes. When a burst runs the buffer
+  dry, the next packet's sequence number tells loss from lateness: the
+  lost time is skipped and adds no delay, and once a leg has lost a
+  packet its dry ticks are concealed, whether the timestamps keep the
+  lost time (a G.711 leg rtpengine passes through) or leave it out (a
+  leg rtpengine transcodes, every leg of a 16 kHz room).
   [Conference guide](guides/conference.md#when-a-packet-goes-missing)
 - Symmetric RTP: the far end is learnt from the first packet unless set.
   Once latched, RTP from any other address is dropped and counted, except

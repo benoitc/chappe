@@ -131,17 +131,6 @@ audio in over 2.5 ms so it does not click. It works the same in 8 kHz and
 16 kHz rooms and needs no option. Read the counters when you judge a
 call's quality.
 
-The mixer conceals what it sees lost, and behind rtpengine it often sees
-nothing. A leg rtpengine transcodes for the room, as every leg of a
-16 kHz room is, reaches the mixer as an unbroken stream: rtpengine sends
-a packet for the lost time too, a little late, so the leg counts no
-loss, conceals nothing, and its caller's loss sounds as rtpengine's
-decoder makes it. Concealment covers the legs rtpengine passes through
-as they came, G.711 callers of an 8 kHz room. The HD conditions runs
-measured it
-([`test/audit/QUALITY.md`](https://github.com/benoitc/chappe/blob/main/apps/chappe_mix/test/audit/QUALITY.md),
-2026-12-01 and 02).
-
 ```erlang
 [#{lost := Lost, late := Late, concealed := Concealed}] =
     [L || #{id := Id} = L <- chappe_mix:legs(Conf), Id =:= Alice].
@@ -150,25 +139,29 @@ measured it
 - `lost`: frames whose audio never came.
 - `late`: packets that came after their time and were dropped.
 - `concealed`: ticks the leg played as concealment instead of silence.
-- The jitter buffer does not look ahead: a loss is concealed only once
-  the buffer knows the slot is lost, that is when a later packet is
-  already there on the lost packet's tick. When the buffer runs dry
-  instead, it cannot tell a late packet from a pause, so the tick stays
-  silent as before, and `concealed` is often lower than `lost`.
-- What that leaves out, at the default `depth` of 3: a call's first loss
-  (the buffer is one frame deep until its first underrun) and bursts of
-  3 packets or more. At `depth` 4 or more, bursts of 3 are concealed.
-  With `prefill_shrink`, the buffer gives its slack back after a long
-  run without an underrun, and the next loss is silent again.
+- The jitter buffer does not look ahead. When a burst runs it dry, the
+  next packet tells a loss from a late packet or a pause by its sequence
+  number: the lost time is counted in `lost`, skipped rather than played
+  again, and adds no delay. This holds for a leg rtpengine transcodes
+  (every leg of a 16 kHz room), whose timestamps leave the lost time
+  out, as for a G.711 leg it passes through.
+- A call's first loss that runs the buffer dry stays silent: nothing yet
+  says the leg loses packets. Once it has lost one, the first tick it
+  runs dry on is concealed as a loss.
 - At most 3 ticks in a row are concealed. A gap longer than that is
   silence past them.
-- Pauses, comfort noise and keypad events are untouched: a sender that
-  stops talking (silence suppression), sends comfort noise or sends RFC
-  4733 events in place of audio is not concealed, a concealment ends
-  when the playout reaches such a packet's slot, and the first packet of
-  the next talk spurt (the marker bit) plays as it came. The time of
-  comfort noise and events is skipped like any pause, never counted as
-  lost.
+- On a leg that has lost a packet, a pause right after the last audio
+  looks like a loss until the next packet comes, and may get up to 60 ms
+  of fade; so may the end of the leg's stream. A late packet there has
+  its tick concealed and is faded in, and the buffer still grows by a
+  frame for it.
+- Pauses, comfort noise and keypad events are otherwise untouched: a
+  sender that stops talking (silence suppression), sends comfort noise
+  or sends RFC 4733 events in place of audio is not concealed, a
+  concealment ends when the playout reaches such a packet's slot, and
+  the first packet of the next talk spurt (the marker bit) plays as it
+  came. The time of comfort noise and events is skipped like any pause,
+  never counted as lost.
 - A leg the room takes nothing from (muted, `sendonly`, `inactive`)
   conceals nothing.
 - With no packet lost, the room sends the same bytes as without

@@ -11,16 +11,14 @@ says how apps are released.
 - A lost packet, or one that comes too late to play, no longer plays as
   silence once the room knows it is missing: the room repeats the
   caller's last 20 ms, fading it out over 60 ms, and fades the audio back
-  in when it returns. This covers the callers rtpengine passes through as
-  they came, G.711 callers of an 8 kHz room: a caller rtpengine
-  transcodes, as every caller of a 16 kHz room is, reaches the room with
-  the lost time already filled by rtpengine, and sounds as rtpengine's
-  decoder makes it. Pauses in a caller's talk, comfort noise and keypad
-  tones are left as they were, and so is a room with no packet lost. The
-  room only knows a packet is missing once the next one is there, so a
-  call's first lost packet and bursts of three or more still play as
-  silence. Each leg now reports how many of its frames were concealed,
-  next to the ones lost or late.
+  in when it returns. This covers callers rtpengine passes through as they
+  came and callers it transcodes, as every caller of a 16 kHz room is.
+  Pauses in a caller's talk, comfort noise and keypad tones are left as
+  they were, and so is a room with no packet lost. A call's first lost
+  packet may still play as silence, and on a caller that has lost
+  packets a pause may start with up to 60 ms of fade. Each leg now
+  reports how many of its frames were concealed, next to the ones lost
+  or late.
 - HD rooms: a room can mix at 16 kHz instead of 8 kHz, so callers on
   G.722 or Opus keep the band above 3.4 kHz. The mixer then exchanges
   16-bit linear audio (L16) with rtpengine, which converts each caller's
@@ -46,6 +44,12 @@ says how apps are released.
 
 ### Fixed
 
+- A burst of lost packets made a caller late for the rest of the call.
+  The room took the packet after the burst for a late one and waited a
+  frame more from then on; on a G.711 caller it also played the lost
+  time again as silence and, after two or more lost, dropped the next
+  20 ms of speech. The lost time is now skipped, counted as lost, and
+  adds no delay.
 - A caller that filled a pause with comfort noise or keypad tones got
   extra silence after the pause, 20 ms for each of those packets, and
   could lose the first 20 ms of what it said next. The pause now plays
