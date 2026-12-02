@@ -141,10 +141,15 @@ call's quality.
 - `concealed`: ticks the leg played as concealment instead of silence.
 - The jitter buffer does not look ahead. When a burst runs it dry, the
   next packet tells a loss from a late packet or a pause by its sequence
-  number: the lost time is counted in `lost`, skipped rather than played
-  again, and adds no delay. This holds for a leg rtpengine transcodes
+  number: the lost time is counted in `lost`, and the time the buffer
+  already waited is skipped rather than played, so a burst of 20 ms
+  packets adds no delay. This holds for a leg rtpengine transcodes
   (every leg of a 16 kHz room), whose timestamps leave the lost time
   out, as for a G.711 leg it passes through.
+- What it still leaves: a call's first loss that runs the buffer dry is
+  silent (below); a packet reordered behind a burst while the buffer is
+  dry is dropped and counts as both `lost` and `late`; with packets of
+  10 or 30 ms, a loss inside a frame leaves that leg up to 20 ms later.
 - A call's first loss that runs the buffer dry stays silent: nothing yet
   says the leg loses packets. Once it has lost one, the first tick it
   runs dry on is concealed as a loss.

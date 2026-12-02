@@ -36,7 +36,7 @@ missed here, never redefined after the numbers arrive.
 | Limiter distortion at 16 kHz, set 2026-11-24 | the 8 kHz row: 8 talkers at -6 dBFS, THD+N <= -26 dB | n/a | -30.50 dB (hard clip -10.27 dB) | met |
 | rtpengine CPU per transcoded leg into a 16 kHz room, set 2026-11-24 | informational, no threshold | 2.0% of a CPU for the same three callers, relayed to the `wideband` room | 39.9% of a CPU for three callers (G.722, Opus, PCMU), about 13% a call, both its legs transcoded; load 12 to 17 | recorded |
 | Packet loss concealment, CPU, set 2026-12-01 | informational, no threshold (the plan set none) | n/a | void, load 6.5 to 8.5, on the shared gain ramp: a tick with its frame 0.01 us at either rate; a concealed tick 3.83 / 7.81 us at 8 / 16 kHz, the mean of a run of three (the first, which builds the repeat, 5.72 / 11.24 us); the frame after the run 1.09 / 1.74 us; a 4-party room with every leg on its first concealed tick 24.13 / 50.67 us, beside `mix_cost` 4 at 14.84 / 24.58 us | recorded |
-| Telling loss from lateness in the jitter buffer, CPU, set 2026-12-02 | informational, no threshold (the plan set none) | n/a | void, load 6.4 to 8.3, against main interleaved: the buffer's pop on a tick with its frame 0.09 / 0.09 us at 8 / 16 kHz (main 0.10 / 0.07), on the first dry tick 0.07 / 0.07 us (main 0.07 / 0.05), on the tick that tells a dry run was loss 0.23 / 0.23 us, once a run (main's gated wait 0.06 / 0.05); concealment unchanged, a dry tick concealed as a lost one | recorded |
+| Telling loss from lateness in the jitter buffer, CPU, set 2026-12-02 | informational, no threshold (the plan set none) | n/a | void, load 6.4 to 8.3, against main interleaved: the buffer's pop on a tick with its frame 0.09 / 0.09 us at 8 / 16 kHz (main 0.10 / 0.07), on the first dry tick 0.07 / 0.07 us (main 0.07 / 0.05), on the tick that tells a dry run was loss 0.23 / 0.23 us, once a run (main's gated wait 0.06 / 0.05); concealment unchanged, a dry tick concealed as a lost one. After the second review (load 7.0 to 7.5): 0.09 / 0.08, 0.10 / 0.09 and 0.25 / 0.23 us | recorded |
 
 The numbers in the table are the quiet-box ones from "2026-10-01: native
 reference" below, minimum of the runs unless that section says otherwise.
@@ -1053,3 +1053,8 @@ the tick after three dry ones where the packet after the burst has come.
   of a lost tick, 2026-12-01's row, for ticks that were silence before.
 - Whether this holds the quality margins is for the lab host's runs of
   this phase (PR C), not this box.
+- After the second review (ATTEMPTS.md), the dry tick keeps the edge of
+  what the buffer holds and the tick that tells the run reads the
+  packets past it: three launches, load 7.0 to 7.5, void, a tick with
+  its frame 0.09 / 0.08 us, the first dry tick 0.10 / 0.09 us, the tick
+  that tells the run 0.25 / 0.23 us at 8 / 16 kHz.

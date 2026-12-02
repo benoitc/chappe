@@ -126,13 +126,17 @@ size from 10 to 200 ms; the mixer always plays and sends 20 ms frames.
 - When the buffer runs dry inside a frame, that is an underrun: the
   buffer has no frame for the tick and waits, so a late packet still
   plays and a frame is never half silent.
-- The next packet tells what a dry run was. Audio packets missing before
-  it whose time starts at the playout point or before make it loss: the
-  time waited dry pays for that much of the missing time, which is
-  skipped instead of played again, and the burst counts as lost. This
-  holds whether the timestamps keep the lost time (G.711 rtpengine passes
-  through) or leave it out (what rtpengine sends when it transcodes).
-  A pause (a stand-in, the marker bit, a timestamp that moved on further)
+- The first packet past what the buffer held when it ran dry tells what
+  the dry run was. Audio packets missing before it, whose time starts
+  where the held audio ends or before, make it loss: the time waited dry
+  pays for that much of the missing time, which is skipped instead of
+  played, the rest plays as lost and counts toward the prefill, so the
+  stream keeps its delay, and the burst counts as lost. This holds
+  whether the timestamps keep the lost time (G.711 rtpengine passes
+  through) or leave it out (what rtpengine sends when it transcodes:
+  `test/audit/QUALITY.md`, "What loss does to a 16 kHz room"). A pause (a
+  stand-in, the marker bit, a timestamp that moved on further, a
+  sequence number that jumped by more than the run's time and the depth)
   or a late packet go on as before.
 - Playout starts after `prefill` frames. The prefill starts at 1 and grows
   by one at each underrun, up to `depth - 1`, except for a dry run that
@@ -172,6 +176,11 @@ a dry run on a stream whose last dry run was loss, until a pause).
   their first dry tick. The price: on a stream that has lost packets, a
   quiet pause, the end of the stream or a late packet also gets up to
   three faded ticks before the next packet tells it apart.
+- What it still leaves: a packet reordered behind a burst while the
+  buffer is dry comes after the playout point moved past it, and counts
+  as lost and late; with packets of 10 or 30 ms, a loss inside a frame
+  leaves the real part of that frame, under 20 ms, played that much
+  later for the rest of the call.
 - With nothing lost, every frame goes through as it came and every tick
   without one is silence, byte for byte as before; pauses, comfort noise
   and events included.

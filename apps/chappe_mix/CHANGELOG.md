@@ -48,8 +48,9 @@ says how apps are released.
   The room took the packet after the burst for a late one and waited a
   frame more from then on; on a G.711 caller it also played the lost
   time again as silence and, after two or more lost, dropped the next
-  20 ms of speech. The lost time is now skipped, counted as lost, and
-  adds no delay.
+  20 ms of speech. The lost time is now skipped and counted as lost, and
+  a burst of 20 ms packets adds no delay. A packet that arrives after the
+  burst it was reordered behind is dropped.
 - A caller that filled a pause with comfort noise or keypad tones got
   extra silence after the pause, 20 ms for each of those packets, and
   could lose the first 20 ms of what it said next. The pause now plays
