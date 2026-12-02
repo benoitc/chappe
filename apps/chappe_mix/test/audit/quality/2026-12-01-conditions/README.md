@@ -78,12 +78,16 @@ ViSQOL image), and `score/`:
 
 - `score/gated/`: the new build's rooms (native against FreeSWITCH) and
   the calls (new against old): its `out/summary.txt`, `out/results.json`
-  and worst pairs; its exit code is the run's;
+  and worst pairs, gated;
 - `score/old/`: the old build's rooms, reported only;
+- `score/native/`: the old build's native room (baseline) against the new
+  build's, gated: what a change to the mixer moves. The old build's
+  native trials are copied as baseline trials into `native-old/`
+  (`conditions.py rearm`), so the originals stay as they were;
 - `score/cap-N/`: capacity, one per count, with `capacity.tsv` and
   `capacity.txt` at the top.
 
-The exit code is taq's: 0 pass, 1 regression, 2 incomplete (a scorer
+The run's exit code is the worse of `gated` and `native`, taq's codes: 0 pass, 1 regression, 2 incomplete (a scorer
 missing, the NISQA weights not fetched, too few clips, a block that ended
 non-zero, a trial taq live-import refused, such as a two-party call whose
 media did not go through rtpengine). Anything not measured makes the run
@@ -141,6 +145,9 @@ trials lost.
 - CI's chappe_mix interop job runs `test_conditions.py` and
   `impair-check.sh` on every pull request; the conditions themselves run
   only on the lab host.
+- `MARGINS` names the margins file a run is scored with, by default this
+  directory's `margins.json`; a later campaign declares its own (for
+  example [`../2026-12-03-plc/`](../2026-12-03-plc/README.md)).
 - `DEMO_IP` is this host's address (the default route's source): the
   demo binds it and its lab advertises it, so that alice on the bridge
   network reaches the demo. Set it when the host has several.

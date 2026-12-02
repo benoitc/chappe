@@ -41,8 +41,13 @@
 #   gated     the new build's rooms (FreeSWITCH against native) and the
 #             calls (old against new): the exit code
 #   old       the old build's rooms, reported only
+#   native    the native room of the old build (baseline, its trials
+#             copied as such: conditions.py rearm) against the new one's,
+#             gated: what a change to the mixer moves
 #   cap-N     capacity, one per count (capacity.sh)
-# Exits with taq compare's code for gated (capacity: capacity.sh's, 0 when
+# MARGINS names the margins file (default this directory's margins.json).
+# Exits with the worse of taq compare's codes for gated and native
+# (capacity: capacity.sh's, 0 when
 # the ramp measured a capacity, else 2), and 2 at least (a regression
 # still wins) when anything was not measured: a block that ended non-zero
 # (a trial failed, a session did not start, the block stopped), or a
@@ -217,10 +222,16 @@ if [ -d "$O" ]; then
     score old "fs:$O/b?-g722-to-opus-*" "fs:$O/b?-opus-to-g722-*" \
         "native:$O/c?-g722-to-opus-*" "native:$O/c?-opus-to-g722-*"
     say "old (old rooms, reported): taq exit $SCORE_RC (score/old)"
+    python3 "$HERE/conditions.py" rearm "$O"/c?-g722-to-opus-* "$O"/c?-opus-to-g722-* \
+        --into "$OUT_DIR/native-old" > /dev/null
+    score native "native:$OUT_DIR/native-old/b?-*" \
+        "native:$N/c?-g722-to-opus-*" "native:$N/c?-opus-to-g722-*"
+    NATIVE=$SCORE_RC
+    say "native (the old build's room against the new one's): taq exit $NATIVE (score/native)"
 fi
-RC=$(python3 "$HERE/conditions.py" worst "$GATED" "$(( LOST * 2 ))" "$(( IMPORT_LOST * 2 ))")
+RC=$(python3 "$HERE/conditions.py" worst "$GATED" "${NATIVE:-0}" "$(( LOST * 2 ))" "$(( IMPORT_LOST * 2 ))")
 WHY=""
 [ "$LOST" -eq 0 ] || WHY="$WHY, blocks or trials lost"
 [ "$IMPORT_LOST" -eq 0 ] || WHY="$WHY, trials not imported"
-say "condition $COND${SMOKE:+ (smoke)}: exit $RC (taq $GATED$WHY) in $(( ($(date +%s) - T0) / 60 )) min"
+say "condition $COND${SMOKE:+ (smoke)}: exit $RC (taq $GATED${NATIVE:+, native $NATIVE}$WHY) in $(( ($(date +%s) - T0) / 60 )) min"
 exit "$RC"

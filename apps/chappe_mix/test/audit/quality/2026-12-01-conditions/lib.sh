@@ -121,7 +121,7 @@ meta_init() {
 }
 
 # score NAME KIND:DIR... : the manifest OUT_DIR/score/NAME/manifest.json
-# from margins.json, each trial directory of DIR (a glob) imported with
+# from MARGINS (default this directory's margins.json), each trial directory of DIR (a glob) imported with
 # the META of KIND (fs, native or call), then taq compare into
 # OUT_DIR/score/NAME/out. Sets SCORE_RC to taq compare's exit code, at
 # least 2 (incomplete; a regression still wins) when a DIR has no trial
@@ -131,7 +131,7 @@ score() {
     local name=$1 s=$OUT_DIR/score/$1 spec kind d dirs rc lost=0
     shift
     mkdir -p "$s"
-    python3 "$LIB_DIR/conditions.py" manifest "$LIB_DIR/margins.json" "$s/manifest.json" \
+    python3 "$LIB_DIR/conditions.py" manifest "${MARGINS:-$LIB_DIR/margins.json}" "$s/manifest.json" \
         --id "$(basename "$OUT_DIR")-$name" --clips "$TAQ_DIR/clips/vctk-0.92.json" \
         --prepared "$AB/clips" ${SMOKE:+--min-clips 1}
     for spec in "$@"; do
