@@ -130,6 +130,14 @@ trials lost.
 
 ## Notes
 
+- `load` and `capacity` widen rtpengine's RTP ports to 31000-32999
+  (`RTPE_PORT_MIN`, `RTPE_PORT_MAX`; the demo's 31000-31100 hold about 25
+  anchored calls). Both builds must read them from
+  `demo/sbc/docker-compose.yml`, and docker's userland proxy must be off
+  (`"userland-proxy": false` in `/etc/docker/daemon.json`): with it on,
+  2000 ports start 4000 proxy processes, about 8 GB. Publishing the range
+  still takes about 3 min per demo session. The traces keep to ports
+  31000-31100.
 - CI's chappe_mix interop job runs `test_conditions.py` and
   `impair-check.sh` on every pull request; the conditions themselves run
   only on the lab host.

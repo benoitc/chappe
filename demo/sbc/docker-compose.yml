@@ -7,8 +7,9 @@
 # cannot make a container's address reachable from the host.
 #
 # rtpengine's NG port is published on 22223/udp and its RTP ports
-# 31000-31100/udp 1:1; it advertises DEMO_IP (default 127.0.0.1) in the
-# SDP it writes and learns where each endpoint really sends from.
+# 31000-31100/udp 1:1 (RTPE_PORT_MIN and RTPE_PORT_MAX move them); it
+# advertises DEMO_IP (default 127.0.0.1) in the SDP it writes and learns
+# where each endpoint really sends from.
 # Kamailio's SIP port is published on 15070/udp; its dispatcher pings the
 # node at host.docker.internal.
 #
@@ -57,7 +58,7 @@ services:
       - "host.docker.internal:host-gateway"
     ports:
       - "22223:22223/udp"
-      - "31000-31100:31000-31100/udp"
+      - "${RTPE_PORT_MIN:-31000}-${RTPE_PORT_MAX:-31100}:${RTPE_PORT_MIN:-31000}-${RTPE_PORT_MAX:-31100}/udp"
     volumes:
       - ../../_build/demo-media:/media
     command: >
@@ -66,7 +67,7 @@ services:
       --interface=host/$$IP!${DEMO_IP:-127.0.0.1}
       --interface=docker/$$IP
       --listen-ng=0.0.0.0:22223
-      --port-min=31000 --port-max=31100
+      --port-min=${RTPE_PORT_MIN:-31000} --port-max=${RTPE_PORT_MAX:-31100}
       --delete-delay=0
       --audio-player=play-media
       --dtmf-no-suppress

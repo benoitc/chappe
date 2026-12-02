@@ -57,6 +57,16 @@ DEMO_SIP_PORT=5080 make demo
 
 The containers keep their ports (rtpengine 22223 and 31000-31100/udp,
 Kamailio 15070/udp, fs1 and fs2 15081, 15082/udp and 18031, 18032/tcp).
+The RTP range holds about 25 anchored calls; for more, widen it:
+
+```sh
+RTPE_PORT_MIN=31000 RTPE_PORT_MAX=32999 make demo
+```
+
+Docker publishes each port of the range; with its userland proxy on (the
+default), that is one process per port and IP version, so turn the proxy
+off (`"userland-proxy": false` in `/etc/docker/daemon.json`) before you
+publish thousands.
 Stop the node with Ctrl-C, then the containers with `make demo-down`.
 
 ## Register two phones

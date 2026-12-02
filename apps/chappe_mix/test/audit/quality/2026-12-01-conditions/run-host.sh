@@ -96,6 +96,12 @@ case $COND in
     capacity)
         export IMPAIR=clean:0 BLOCK=$HERE/capacity.sh MAX_LOAD=${MAX_LOAD:-$(nproc)} ;;
 esac
+# load and capacity: rtpengine's RTP ports, about 25 anchored calls by
+# default, widened for the background rooms (the builds must read
+# RTPE_PORT_MIN and RTPE_PORT_MAX, see demo/sbc/docker-compose.yml)
+case $COND in
+    load | capacity) export RTPE_PORT_MIN=${RTPE_PORT_MIN:-31000} RTPE_PORT_MAX=${RTPE_PORT_MAX:-32999} ;;
+esac
 [ -n "$DEMO_IP" ] || { echo "run-host.sh: no address for DEMO_IP" >&2; exit 2; }
 mkdir -p "$OUT_DIR" "$WT"
 say "condition $COND${SMOKE:+ (smoke)}: old $OLD_SHA, new $NEW_SHA, DEMO_IP $DEMO_IP," \
