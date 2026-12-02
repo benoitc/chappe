@@ -354,6 +354,7 @@ out({Payload, P}, J, L) -> {L#leg{jbuf = J, plc = P}, Payload}.
 plain(lost) -> silence;
 plain(pause) -> silence;
 plain(wait) -> silence;
+plain(dry) -> silence;
 plain({start, Payload}) -> Payload;
 plain(Payload) -> Payload.
 

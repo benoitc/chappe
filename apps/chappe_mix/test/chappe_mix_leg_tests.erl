@@ -146,18 +146,21 @@ silence_after_three_test() ->
      || {C, R} <- fmts()
     ].
 
-%% The first loss of a call, before the prefill has grown: the buffer
-%% runs dry and waits on the lost packet's tick and the next, which a
-%% pause would look like too, and only then knows the frame is lost. All
-%% three ticks stay silent, as before concealment.
+%% The first loss of a call: the buffer, one frame deep, runs dry on the
+%% lost packet's tick, which a pause or a late packet looks like too, and
+%% that tick stays silent, as before concealment. The next packet shows
+%% the loss: it plays on its own tick, as it came, so the loss adds no
+%% delay.
 first_loss_is_silent_test() ->
     [
         begin
             Plan = [[S] || S <- lists:seq(1, 10)] ++ [[], [12], [13], [14]],
             {Outs, L} = ticks(C, R, leg(1, C, R), Plan),
-            ?assertEqual([none, none, none], lists:sublist(Outs, 11, 3)),
-            ?assertEqual(chappe_mix_plc_tests:tone(C, R, 12), lists:last(Outs)),
-            ?assertMatch(#{lost := 1, concealed := 0}, info(L)),
+            ?assertEqual(
+                [none | [tone(C, R, S) || S <- [12, 13, 14]]],
+                lists:sublist(Outs, 11, 4)
+            ),
+            ?assertMatch(#{lost := 1, concealed := 0, prefill := 1}, info(L)),
             chappe_mix_leg:close(L)
         end
      || {C, R} <- fmts()
@@ -177,6 +180,169 @@ counts_test() ->
             chappe_mix_leg:close(L)
         end
      || {C, R} <- fmts()
+    ].
+
+%% ---- a dry spell that was loss ----
+
+shapes() -> [rtpengine, consistent].
+
+tone(C, R, K) -> chappe_mix_plc_tests:tone(C, R, K).
+
+%% chappe_mix_jbuf_tests:sent/3 as packets the leg takes: packet Seq of
+%% the tone, its timestamp and its audio At frames in.
+sent(C, R, N, Lost, Shape) ->
+    [
+        [pkt(C, R, Seq, At) || {Seq, At} <- Pkts]
+     || Pkts <- chappe_mix_jbuf_tests:sent(N, Lost, Shape)
+    ].
+
+%% The frame packet T's timestamp is on.
+stamp(T, Lost, Shape) -> chappe_mix_jbuf_tests:stamp(T, Lost, Shape).
+
+%% A burst of three on a sender in phase with the tick: the buffer runs
+%% dry on the lost packets' ticks, and the packet after them plays on its
+%% own tick, the burst counted lost and the prefill still 1, in
+%% rtpengine's timestamp shape (the burst's time left out) and in the
+%% consistent one. On the call's first loss the dry ticks stay silent and
+%% the packet plays as it came; once packet 5 was lost, they are
+%% concealed and the packet is cross-faded in.
+burst_plays_on_its_tick_test() ->
+    [
+        begin
+            First = [11, 12, 13],
+            {Outs, L} = ticks(C, R, leg(1, C, R), sent(C, R, 20, First, Shape)),
+            chappe_mix_leg:close(L),
+            ?assertEqual(
+                [none, none, none, tone(C, R, stamp(14, First, Shape))],
+                lists:sublist(Outs, 11, 4),
+                Shape
+            ),
+            ?assertMatch(
+                #{lost := 3, concealed := 0, prefill := 1, dropped := 0},
+                info(L),
+                Shape
+            ),
+            Lossy = [5 | First],
+            {Outs1, L1} = ticks(
+                C, R, leg(1, C, R), sent(C, R, 20, Lossy, Shape)
+            ),
+            chappe_mix_leg:close(L1),
+            [C11, C12, C13, P14] = lists:sublist(Outs1, 11, 4),
+            [?assert(is_binary(X), {Shape, X}) || X <- [C11, C12, C13]],
+            crossfaded(C, R, stamp(14, Lossy, Shape), P14),
+            ?assertMatch(
+                #{lost := 4, concealed := 3, prefill := 1, dropped := 0},
+                info(L1),
+                Shape
+            )
+        end
+     || {C, R} <- fmts(), Shape <- shapes()
+    ].
+
+%% A burst of five once the stream has lost a packet: three ticks
+%% concealed, two silent, and the packet after it on its own tick, as it
+%% came, the concealment having run out.
+burst_of_five_test() ->
+    [
+        begin
+            Lost = [5 | lists:seq(11, 15)],
+            {Outs, L} = ticks(C, R, leg(1, C, R), sent(C, R, 20, Lost, Shape)),
+            chappe_mix_leg:close(L),
+            [C1, C2, C3, S4, S5, P16] = lists:sublist(Outs, 11, 6),
+            [?assert(is_binary(X), {Shape, X}) || X <- [C1, C2, C3]],
+            ?assertEqual(
+                [none, none, tone(C, R, stamp(16, Lost, Shape))],
+                [S4, S5, P16],
+                Shape
+            ),
+            ?assertMatch(
+                #{lost := 6, concealed := 3, prefill := 1, dropped := 0},
+                info(L),
+                Shape
+            )
+        end
+     || {C, R} <- fmts(), Shape <- shapes()
+    ].
+
+%% A late packet on a stream that lost one before: its tick is concealed,
+%% as a loss would be until it comes, it is cross-faded in on the next
+%% tick with the one after it, the prefill grows as for any late packet,
+%% and nothing more counts as lost.
+late_after_a_loss_test() ->
+    [
+        begin
+            Lost = [5],
+            Plan = chappe_mix_jbuf_tests:later(11, sent(C, R, 20, Lost, Shape)),
+            {Outs, L} = ticks(C, R, leg(1, C, R), Plan),
+            chappe_mix_leg:close(L),
+            [C11, P11, P12] = lists:sublist(Outs, 11, 3),
+            ?assert(is_binary(C11), {Shape, C11}),
+            crossfaded(C, R, stamp(11, Lost, Shape), P11),
+            ?assertEqual(tone(C, R, stamp(12, Lost, Shape)), P12),
+            ?assertMatch(
+                #{lost := 1, concealed := 1, prefill := 2}, info(L), Shape
+            )
+        end
+     || {C, R} <- fmts(), Shape <- shapes()
+    ].
+
+%% Talk spurts after a loss: packet 5 lost, talk to 20, a quiet pause of
+%% ten ticks, the next spurt from 21 with the marker bit and its
+%% timestamp moved on with the clock, talk to 40, a second pause. The
+%% loss adds no delay. The first pause looks like a loss until 21 comes:
+%% three ticks of it fade out, the rest is silence, and 21 plays as it
+%% came. It showed a pause: the second pause is silent.
+pauses_after_a_loss_test() ->
+    [
+        begin
+            Lost = [5],
+            At = fun(T) -> stamp(T, Lost, Shape) end,
+            Spurt = [
+                [(pkt(C, R, S, At(S) + 10))#{marker => S =:= 21}]
+             || S <- lists:seq(21, 40)
+            ],
+            Plan =
+                sent(C, R, 20, Lost, Shape) ++ lists:duplicate(10, []) ++
+                    Spurt ++ lists:duplicate(10, []),
+            {Outs, L} = ticks(C, R, leg(1, C, R), Plan),
+            chappe_mix_leg:close(L),
+            ?assertEqual(tone(C, R, At(6)), lists:nth(6, Outs), Shape),
+            [?assert(is_binary(X), Shape) || X <- lists:sublist(Outs, 21, 3)],
+            ?assertEqual(lists:duplicate(8, none), lists:sublist(Outs, 24, 8)),
+            %% the pause grew the prefill: 21 plays a tick after it came
+            ?assertEqual(tone(C, R, At(21) + 10), lists:nth(32, Outs)),
+            ?assertEqual(tone(C, R, At(40) + 10), lists:nth(51, Outs)),
+            ?assertEqual(lists:duplicate(9, none), lists:nthtail(51, Outs)),
+            ?assertMatch(#{lost := 1, concealed := 3}, info(L), Shape)
+        end
+     || {C, R} <- fmts(), Shape <- shapes()
+    ].
+
+%% The same pause with a comfort noise packet in its first slot: the
+%% pause shows as one from its first tick, and nothing of it is
+%% concealed.
+cn_pause_after_a_loss_test() ->
+    [
+        begin
+            Lost = [5],
+            At = fun(T) -> stamp(T, Lost, Shape) end,
+            Spurt = [
+                [(pkt(C, R, S, At(S) + 9))#{marker => S =:= 22}]
+             || S <- lists:seq(22, 40)
+            ],
+            Plan =
+                sent(C, R, 20, Lost, Shape) ++
+                    [[cn(C, R, 21)] | lists:duplicate(9, [])] ++ Spurt,
+            {Outs, L} = ticks(C, R, leg(1, C, R), Plan),
+            chappe_mix_leg:close(L),
+            ?assertEqual(tone(C, R, At(6)), lists:nth(6, Outs), Shape),
+            ?assertEqual(
+                lists:duplicate(11, none), lists:sublist(Outs, 21, 11)
+            ),
+            ?assertEqual(tone(C, R, At(22) + 9), lists:nth(32, Outs)),
+            ?assertMatch(#{lost := 1, concealed := 0}, info(L), Shape)
+        end
+     || {C, R} <- fmts(), Shape <- shapes()
     ].
 
 %% ---- pauses ----
@@ -280,14 +446,15 @@ loss_after_a_stand_in_test() ->
      || {C, R} <- fmts()
     ].
 
-%% The review's cases, audio K at tick K from 0 on, packet 5 lost so the
-%% prefill has grown: 21 lost, 22 the last audio, comfort noise 23 at
-%% tick 23. The tick that finds 21 lost is concealed, 22 is cross-faded
-%% in, 23's slot is silence.
+%% The review's cases, audio K at tick K from 0 on, 5 and 6 late, sent
+%% with 7, so the prefill has grown and the buffer plays two frames
+%% behind: 21 lost, 22 the last audio, comfort noise 23 at tick 23. The
+%% tick that finds 21 lost is concealed, 22 is cross-faded in, 23's slot
+%% is silence.
 cn_right_after_a_loss_test() ->
     [
         begin
-            Plan = review(C, R, [5, 21]),
+            Plan = review(C, R, [21]),
             {Outs, L} = ticks(C, R, leg(1, C, R), Plan),
             [C23, P24, S25] = at(Outs, [23, 24, 25]),
             ?assert(is_binary(C23), C23),
@@ -304,7 +471,7 @@ cn_right_after_a_loss_test() ->
 cn_two_frames_after_a_loss_test() ->
     [
         begin
-            Plan = review(C, R, [5, 20]),
+            Plan = review(C, R, [20]),
             {Outs, L} = ticks(C, R, leg(1, C, R), Plan),
             [C22, P23, P24, S25] = at(Outs, [22, 23, 24, 25]),
             ?assert(is_binary(C22), C22),
@@ -317,14 +484,19 @@ cn_two_frames_after_a_loss_test() ->
      || {C, R} <- fmts()
     ].
 
-%% Ticks 0 to 30: audio K at tick K up to 22 but for Lost, comfort noise on
-%% 23 at tick 23, then nothing.
+%% Ticks 0 to 30: audio K at tick K up to 22 but for Lost, 5 and 6 at
+%% tick 7, comfort noise on 23 at tick 23, then nothing. A loss no longer
+%% grows the prefill (chappe_mix_jbuf:pop_why/1), lateness does.
 review(C, R, Lost) ->
     [
-        [S || S <- [K], K =< 22, not lists:member(S, Lost)] ++
+        [S || S <- review_sent(K), S =< 22, not lists:member(S, Lost)] ++
             [cn(C, R, 23) || K =:= 23]
      || K <- lists:seq(0, 30)
     ].
+
+review_sent(K) when K =:= 5; K =:= 6 -> [];
+review_sent(7) -> [5, 6, 7];
+review_sent(K) -> [K].
 
 %% The plays of ticks Ks, counted from tick 0.
 at(Outs, Ks) -> [lists:nth(K + 1, Outs) || K <- Ks].
@@ -597,20 +769,22 @@ plan(F) ->
 
 %% ---- a seeded loss through the room ----
 
-%% Leg A sends a steady tone through seeded burst loss, leg B hears A
-%% alone. A jitter buffer fed what A gets says, tick by tick, whether it
-%% had a frame, knew the frame lost, or waited; from that alone the model
-%% below says which ticks B hears: a lost tick right after audio starts a
-%% concealment of three ticks at most (a wait inside it is concealed
-%% too), a wait right after audio is silence and ends it. B's packets
-%% carry A on exactly those ticks.
+%% Leg A sends a steady tone through seeded burst loss, in phase with the
+%% tick, and leg B hears A alone. A jitter buffer fed what A gets says,
+%% tick by tick, whether it had a frame, knew the frame lost, ran dry on
+%% a stream that has lost packets (dry) or waited; from that alone the
+%% model below says which ticks B hears: a lost or dry tick right after
+%% audio starts a concealment of three ticks at most (a wait inside it is
+%% concealed too), a wait right after audio is silence and ends it. B's
+%% packets carry A on exactly those ticks. Every packet A gets plays on
+%% its own tick and each lost one counts once, in both timestamp shapes.
 seeded_loss_test_() ->
-    {timeout, 60, fun() ->
+    {timeout, 120, fun() ->
         chappe_mix_g711:init(),
-        [seeded_loss(C, R) || {C, R} <- fmts()]
+        [seeded_loss(C, R, Shape) || {C, R} <- fmts(), Shape <- shapes()]
     end}.
 
-seeded_loss(C, R) ->
+seeded_loss(C, R, Shape) ->
     rand:seed(exsss, {2026, 12, 1}),
     F = R div 50,
     W = chappe_mix_fmt:width(C),
@@ -624,24 +798,26 @@ seeded_loss(C, R) ->
     Lost = bursts(1000),
     %% read what B sends on every tick: a thousand packets left queued
     %% overflow the receive buffer a Linux host caps (net.core.rmem_max)
-    {Kinds, {Legs, _, Sent}} = lists:mapfoldl(
-        fun({T, Gone}, {Legs0, J0, Sent0}) ->
-            {Legs1, J1} =
+    {Kinds, {Legs, _, Sent, _}} = lists:mapfoldl(
+        fun({T, Gone}, {Legs0, J0, Sent0, Gaps}) ->
+            {Legs1, J1, Gaps1} =
                 case Gone of
                     true ->
-                        {Legs0, J0};
+                        {Legs0, J0, Gaps + 1};
                     false ->
-                        #{payload := P} = Pkt = pkt(C, R, T),
+                        At = seeded_at(Shape, T, Gaps),
+                        #{payload := P} = Pkt = pkt(C, R, T, At),
                         {
                             Legs0#{1 := take(Pkt, maps:get(1, Legs0))},
-                            chappe_mix_jbuf:push(16#A, T, T * F, P, J0)
+                            chappe_mix_jbuf:push(16#A, T, At * F, P, J0),
+                            Gaps
                         }
                 end,
             {Legs2, _, _, _} = chappe_mix_room:mix(Legs1, 0, undefined, F),
             {Out, J2} = chappe_mix_jbuf:pop_why(J1),
-            {kind(Out), {Legs2, J2, [Sent0, drain(Rx, 0)]}}
+            {kind(Out), {Legs2, J2, [Sent0, drain(Rx, 0)], Gaps1}}
         end,
-        {#{1 => A, 2 => B}, Ref0, []},
+        {#{1 => A, 2 => B}, Ref0, [], 0},
         lists:enumerate(Lost)
     ),
     Heard = [
@@ -655,25 +831,42 @@ seeded_loss(C, R) ->
     Want = model(Kinds),
     Got = [rms(C, P) > 100 || P <- Heard],
     ?assertEqual(Want, Got),
-    %% the pattern exercises both: lost ticks concealed, and lost ticks
-    %% left silent (a burst that ran the buffer dry first)
-    Concealed = maps:get(concealed, info(maps:get(1, Legs))),
-    Silent = length([x || {lost, false} <- lists:zip(Kinds, Want)]),
+    %% every packet that came played on its own tick, and every one lost
+    %% before the last that came counted once
+    ?assertEqual([not G || G <- Lost], [K =:= frame || K <- Kinds], Shape),
+    Info = info(maps:get(1, Legs)),
+    Gone = length([
+        x
+     || true <- lists:dropwhile(fun(G) -> G end, lists:reverse(Lost))
+    ]),
+    ?assertMatch(#{dropped := 0, prefill := 1}, Info, Shape),
+    ?assertEqual(Gone, maps:get(lost, Info), Shape),
+    %% the pattern exercises both: dry ticks concealed, and dry ticks
+    %% left silent (the first burst, and a burst past three)
+    Concealed = maps:get(concealed, Info),
+    Silent = length([x || {K, false} <- lists:zip(Kinds, Want), K =/= frame]),
     ?assertEqual(
         Concealed,
         length([x || {K, true} <- lists:zip(Kinds, Want), K =/= frame])
     ),
-    ?assert(Concealed > 5, {C, Concealed, Silent}),
+    ?assert(Concealed > 5, {C, Shape, Concealed, Silent}),
     ?assert(Silent > 0, Silent),
     [chappe_mix_leg:close(L) || L <- maps:values(Legs)],
     gen_udp:close(Rx).
 
+%% The frame tick T's packet is on: rtpengine leaves the Gaps packets
+%% lost before it out of the timestamps.
+seeded_at(consistent, T, _Gaps) -> T;
+seeded_at(rtpengine, T, Gaps) -> T - Gaps.
+
 kind(lost) -> lost;
 kind(wait) -> wait;
+kind(dry) -> dry;
 kind(_Frame) -> frame.
 
 %% Whether each tick is heard, from what the buffer said: the state is
-%% idle (nothing to conceal) or the ticks since the last frame.
+%% idle (nothing to conceal) or the ticks since the last frame. dry is a
+%% loss right after a frame, a wait anywhere else.
 model(Kinds) ->
     model(Kinds, idle, []).
 
@@ -681,6 +874,10 @@ model([], _Run, Acc) ->
     lists:reverse(Acc);
 model([frame | T], _Run, Acc) ->
     model(T, 0, [true | Acc]);
+model([dry | T], 0, Acc) ->
+    model([lost | T], 0, Acc);
+model([dry | T], Run, Acc) ->
+    model([wait | T], Run, Acc);
 model([lost | T], idle, Acc) ->
     model(T, idle, [false | Acc]);
 model([lost | T], Run, Acc) when Run >= 3 ->

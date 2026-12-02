@@ -21,8 +21,11 @@
 %% suppression, RFC 3551 4.1) or the start of the stream, and the next
 %% packet alone tells them apart: right after a frame that tick is
 %% silence, as it was before concealment, and it ends concealment, so the
-%% frame after it plays as it comes. Inside a concealment that a loss
-%% started, it is concealed like the loss. A pause ends concealment at
+%% frame after it plays as it comes. On a stream whose last dry run was
+%% loss the buffer says dry for that tick instead, and it starts a
+%% concealment like a loss: a pause right after a loss may get up to
+%% three faded ticks. Inside a concealment that a loss started, it is
+%% concealed like the loss. A pause ends concealment at
 %% once: the buffer says pause when its playout point reaches the slot of
 %% a packet the sender sent in place of audio, comfort noise or an RFC
 %% 4733 event. The first frame of a talk spurt (the buffer says {start,
@@ -72,11 +75,16 @@ new(Codec, Frame) ->
 
 %% What the leg plays this tick, given what its jitter buffer popped
 %% (chappe_mix_jbuf:pop_why/1).
--spec next(binary() | {start, binary()} | lost | pause | wait, plc()) ->
+-spec next(binary() | {start, binary()} | lost | pause | wait | dry, plc()) ->
     {binary() | silence, plc()}.
 next(lost, P) ->
     lost(P);
 next(wait, P) ->
+    wait(P);
+next(dry, #plc{run = 0} = P) ->
+    %% right after a frame, on a stream that has lost packets
+    lost(P);
+next(dry, P) ->
     wait(P);
 next(pause, P) ->
     {silence, pause(P)};

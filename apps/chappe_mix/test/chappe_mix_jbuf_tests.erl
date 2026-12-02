@@ -4,6 +4,8 @@
 
 -include_lib("eunit/include/eunit.hrl").
 
+-export([sent/3, stamp/3, later/2]).
+
 push(J, Seqs) ->
     lists:foldl(
         fun(S, Acc) -> chappe_mix_jbuf:push(1, S, <<S>>, Acc) end, J, Seqs
@@ -272,3 +274,176 @@ underrun_count_test() ->
     J = push(chappe_mix_jbuf:new(3), [10]),
     {_, J1} = pops(J, 3),
     ?assertMatch(#{underruns := 2}, chappe_mix_jbuf:stats(J1)).
+
+%% ---- a dry spell that was loss ----
+
+%% A sender in phase with the tick (packet T before tick T) loses a burst
+%% of packets, and the buffer runs dry on their ticks. The packet after
+%% the burst shows the loss by its sequence number, and the time waited
+%% dry is the lost packets' time: it plays on its own tick, the burst
+%% counts as lost and the prefill does not grow. Both timestamp shapes:
+%% rtpengine's, which leaves the lost packets' time out of the timestamps
+%% (the packet after a burst is one frame on), and the consistent one,
+%% where the timestamp jumps with the sequence number. On both laws'
+%% silence at 8 kHz and on L16 at 16 kHz.
+
+dry_fmts() -> [{16#FF, 160, 1}, {16#D5, 160, 1}, {0, 320, 2}].
+
+shapes() -> [rtpengine, consistent].
+
+dry_new({Fill, F, W}) ->
+    chappe_mix_jbuf:new(3, Fill, false, #{frame => F, width => W}).
+
+%% Packet Seq's frame: every sample Seq.
+frame_of({_, F, 1}, Seq) -> binary:copy(<<Seq>>, F);
+frame_of({_, F, 2}, Seq) -> binary:copy(<<Seq:16>>, F).
+
+%% Packets 1 to N as {Seq, At}, packet T sent before tick T but for those
+%% of Lost, never sent; At, the frame its timestamp is on: T
+%% (consistent), or T less the packets lost before it (rtpengine).
+-spec sent(pos_integer(), [pos_integer()], rtpengine | consistent) ->
+    [[{pos_integer(), pos_integer()}]].
+sent(N, Lost, Shape) ->
+    [
+        [{T, stamp(T, Lost, Shape)} || not lists:member(T, Lost)]
+     || T <- lists:seq(1, N)
+    ].
+
+stamp(T, _Lost, consistent) -> T;
+stamp(T, Lost, rtpengine) -> T - length([L || L <- Lost, L < T]).
+
+%% Plan with the packets of tick T sent before tick T + 1 instead.
+later(T, Plan) ->
+    {Before, [Late, Next | After]} = lists:split(T - 1, Plan),
+    Before ++ [[], Late ++ Next | After].
+
+%% pop_why/1 on each tick of Plan, its packets {Seq, At} pushed before it.
+dry_run({_, F, _} = Fmt, Plan) ->
+    lists:mapfoldl(
+        fun(Pkts, J) ->
+            chappe_mix_jbuf:pop_why(
+                lists:foldl(
+                    fun({Seq, At}, Acc) ->
+                        chappe_mix_jbuf:push(
+                            1, Seq, At * F, frame_of(Fmt, Seq), Acc
+                        )
+                    end,
+                    J,
+                    Pkts
+                )
+            )
+        end,
+        dry_new(Fmt),
+        Plan
+    ).
+
+%% A burst of 1 to 5: the packet after it plays on its own tick, nothing
+%% is played again or dropped, the burst counts lost, the prefill stays
+%% 1. The call's first loss: the dry ticks are waits.
+dry_burst_test() ->
+    [
+        begin
+            Lost = lists:seq(11, 10 + K),
+            {Outs, J} = dry_run(Fmt, sent(20, Lost, Shape)),
+            Want =
+                [frame_of(Fmt, T) || T <- lists:seq(1, 10)] ++
+                    lists:duplicate(K, wait) ++
+                    [frame_of(Fmt, T) || T <- lists:seq(11 + K, 20)],
+            ?assertEqual(Want, Outs, {Fmt, Shape, K}),
+            ?assertMatch(
+                #{lost := K, prefill := 1, dropped := 0, late := 0},
+                chappe_mix_jbuf:stats(J),
+                {Fmt, Shape, K}
+            )
+        end
+     || Fmt <- dry_fmts(), Shape <- shapes(), K <- lists:seq(1, 5)
+    ].
+
+%% The same burst with the packet after it a tick late, sent with the
+%% next one: the tick more it waited was lateness, and the prefill grows
+%% as for any late packet. Every frame still plays once, in order.
+dry_burst_then_late_test() ->
+    [
+        begin
+            Lost = lists:seq(11, 10 + K),
+            {Outs, J} = dry_run(Fmt, later(11 + K, sent(24, Lost, Shape))),
+            ?assertEqual(
+                [frame_of(Fmt, T) || T <- lists:seq(1, 10)] ++
+                    [frame_of(Fmt, T) || T <- lists:seq(11 + K, 23)],
+                [O || O <- Outs, is_binary(O)],
+                {Fmt, Shape, K}
+            ),
+            ?assertEqual(
+                frame_of(Fmt, 11 + K), lists:nth(12 + K, Outs), {Fmt, Shape, K}
+            ),
+            ?assertMatch(
+                #{lost := K, prefill := 2, dropped := 0},
+                chappe_mix_jbuf:stats(J),
+                {Fmt, Shape, K}
+            )
+        end
+     || Fmt <- dry_fmts(), Shape <- shapes(), K <- lists:seq(1, 5)
+    ].
+
+%% Once a stream has lost packets, the first tick it runs dry on says
+%% dry, the later ones wait: the concealment takes dry as a loss.
+dry_answer_test() ->
+    [
+        begin
+            Lost = [5 | lists:seq(11, 10 + K)],
+            {Outs, J} = dry_run(Fmt, sent(20, Lost, Shape)),
+            ?assertEqual(wait, lists:nth(5, Outs)),
+            ?assertEqual(
+                [dry | lists:duplicate(K - 1, wait)],
+                lists:sublist(Outs, 11, K),
+                {Fmt, Shape, K}
+            ),
+            ?assertEqual(frame_of(Fmt, 11 + K), lists:nth(11 + K, Outs)),
+            N = 1 + K,
+            ?assertMatch(#{lost := N, prefill := 1}, chappe_mix_jbuf:stats(J)),
+            %% what pop/1 plays for it: silence
+            {_, J10} = dry_run(Fmt, lists:sublist(sent(20, Lost, Shape), 10)),
+            ?assertMatch({silence, _}, chappe_mix_jbuf:pop(J10))
+        end
+     || Fmt <- dry_fmts(), Shape <- shapes(), K <- lists:seq(1, 5)
+    ].
+
+%% A late packet on a stream that has lost packets: the tick it missed
+%% says dry, it plays on the next with the one after it, the prefill
+%% grows and nothing more counts as lost.
+dry_then_late_test() ->
+    [
+        begin
+            {Outs, J} = dry_run(Fmt, later(11, sent(20, [5], Shape))),
+            At = fun(T) -> frame_of(Fmt, T) end,
+            ?assertEqual([dry, At(11), At(12)], lists:sublist(Outs, 11, 3)),
+            ?assertMatch(
+                #{lost := 1, prefill := 2, late := 0}, chappe_mix_jbuf:stats(J)
+            )
+        end
+     || Fmt <- dry_fmts(), Shape <- shapes()
+    ].
+
+%% A pause after a loss: the sender stops after packet 20 and comes back
+%% ten ticks later with packet 21, its timestamp moved on with the clock.
+%% The pause's first tick says dry (a loss, until 21 shows otherwise),
+%% and after it the stream is no longer taken for one that loses: the
+%% next dry tick waits.
+dry_pause_test() ->
+    [
+        begin
+            Talk = sent(20, [5], Shape),
+            Off = stamp(21, [5], Shape) - 21,
+            Back = [[{S, S + 10 + Off}] || S <- lists:seq(21, 30)],
+            {Outs, _} = dry_run(
+                Fmt, Talk ++ lists:duplicate(10, []) ++ Back ++ [[], []]
+            ),
+            ?assertEqual(
+                [dry | lists:duplicate(9, wait)], lists:sublist(Outs, 21, 10)
+            ),
+            %% the pause grew the prefill: 30 plays a tick late, then the
+            %% buffer runs dry again
+            ?assertEqual(wait, lists:nth(42, Outs))
+        end
+     || Fmt <- dry_fmts(), Shape <- shapes()
+    ].

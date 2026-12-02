@@ -99,11 +99,12 @@ end_per_suite(_Config) ->
 %% mu-law negative zero, 0x7F, comes back as 0xFF) or silence, except
 %% around packet 30, which A never sends while 31 is already there: that
 %% tick carries the frame's concealment and the next one its cross-faded
-%% return. Packet 2, the call's first loss, is never sent either, alone:
-%% the buffer only learns it lost after waiting on it, so it stays silent.
-%% Nothing else is concealed. A wrong
-%% payload offset past the extension, a codec table with a wrong sign or
-%% a sample that is not one octet all change the bytes. Every packet is
+%% return. Packet 2, the call's first loss, is never sent either, alone,
+%% and 3 comes a slot late: those ticks stay silent (two_lost/1). After
+%% 50, the last, the stream that lost packets fades out over up to three
+%% ticks (fade/3). Nothing else is concealed. A wrong payload offset past
+%% the extension, a codec table with a wrong sign or a sample that is not
+%% one octet all change the bytes. Every packet is
 %% 160 octets of payload for 20 ms. The extension A sent is not carried
 %% over: every packet the mixer sends has X=0 and its payload right after
 %% the CSRC list.
@@ -178,13 +179,14 @@ octets_through(Law) ->
         Dropped
     ]),
     ?assertEqual([160], lists:usort([byte_size(P) || P <- Heard])),
-    one_concealed(
+    Faded = one_concealed(
         [P || P <- Heard, P =/= Silence],
         Expect,
         [expected(Law, X) || X <- concealed(Law, Frame, 160)],
+        [expected(Law, X) || X <- fade(Law, Frame, 160)],
         Dropped
     ),
-    ?assertEqual(1, Concealed),
+    ?assert(Concealed >= 1 andalso Concealed =< 1 + Faded, {Concealed, Faded}),
     ?assert(Lost =:= 2 orelse Dropped > 0, {Lost, Dropped}),
     [gen_udp:close(S) || S <- [SA, SB]].
 
@@ -209,23 +211,49 @@ concealed(Codec, Frame, Samples) ->
     ),
     [C, R].
 
+%% The fade the concealment plays when a stream that has lost packets
+%% stops after Frame: the buffer takes the first tick without it for a
+%% loss (chappe_mix_jbuf:pop_why/1 says dry) until a packet says
+%% otherwise, so the end of the stream fades out over three ticks.
+fade(Codec, Frame, Samples) ->
+    {[_ | Fade], _} = lists:mapfoldl(
+        fun chappe_mix_plc:next/2,
+        chappe_mix_plc:new(Codec, Samples),
+        [Frame, dry, wait, wait]
+    ),
+    Fade.
+
 %% Packets 1 to 50, one a slot (20 ms), two of them never sent. Packet 2
-%% is the call's first loss, alone: the buffer, one frame deep, runs dry
-%% on its tick and only learns the packet lost after waiting on it.
-%% Packet 30 is lost later, once the buffer has grown a frame of slack;
-%% 31 goes out in 30's slot, so that whatever the timing of the slots the
+%% is the call's first loss, alone, and 3 goes out a slot late, with 4:
+%% the buffer, one frame deep, runs dry on the ticks of 2 and 3, both
+%% silent, and when 3 comes it learns 2 lost and the tick more it waited
+%% late, which grows a frame of slack (a loss alone no longer does, and
+%% without it a slot racing the tick on a loaded box is a late packet,
+%% concealed on a stream that has lost one). Packet 30 is lost later; 31
+%% goes out in 30's slot, so that whatever the timing of the slots the
 %% buffer holds it when 30 is due and knows 30 lost, without holding more
 %% than its depth.
 two_lost(Pkts) ->
-    [P1, _P2 | Rest] = Pkts,
-    {Mid, [_P30, P31 | After]} = lists:split(27, Rest),
-    [[P1], []] ++ [[P] || P <- Mid] ++ [[P31], []] ++ [[P] || P <- After].
+    [P1, _P2, P3, P4 | Rest] = Pkts,
+    {Mid, [_P30, P31 | After]} = lists:split(25, Rest),
+    [[P1], [], [], [P3, P4]] ++ [[P] || P <- Mid] ++ [[P31], []] ++
+        [[P] || P <- After].
 
 %% What B heard of two_lost/1, silence taken out: the sent frame, but for
 %% one concealed frame where 30 was due and the cross-faded return of 31
-%% right after it. Packet 2's tick is silent, never concealed. A mixer
-%% overrun lets packets pile up and the buffer drop the oldest (Dropped
-%% of them): each side of the loss may hold that many frames fewer.
+%% right after it, and after 50, the last, up to three ticks of Fade
+%% (fade/3), how many returned. The ticks of 2 and 3 are silent, never
+%% concealed. A mixer overrun lets packets pile up and the buffer drop
+%% the oldest (Dropped of them): each side of the loss may hold that many
+%% frames fewer.
+one_concealed(Sound, Frame, Conceal, Fade, Dropped) ->
+    {Tail, Body} = lists:splitwith(
+        fun(P) -> P =/= Frame end, lists:reverse(Sound)
+    ),
+    ?assertEqual(lists:sublist(Fade, length(Tail)), lists:reverse(Tail)),
+    one_concealed(lists:reverse(Body), Frame, Conceal, Dropped),
+    length(Tail).
+
 one_concealed(Sound, Frame, [C30, R31], Dropped) ->
     ?assertEqual([], [P || P <- Sound, P =/= Frame, P =/= C30, P =/= R31]),
     ?assertEqual(1, length([x || P <- Sound, P =:= C30])),
@@ -1306,8 +1334,9 @@ signed32(X) ->
 %% octet); leg B, the only listener, hears A alone, so every mixed packet
 %% it gets is that frame octet for octet, most significant octet first,
 %% or silence, but for the concealment and return around packet 30, which
-%% A never sends, as in the G.711 case. Read or written little-endian, a sample would come back
-%% with its octets swapped. Every packet is 640 octets on the leg's
+%% A never sends, and the fade after the last, as in the G.711 case. Read
+%% or written little-endian, a sample would come back with its octets
+%% swapped. Every packet is 640 octets on the leg's
 %% payload type, 20 ms at 16 kHz, its timestamp 320 on from the last.
 %% req: R3551-063 R3551-035 R3551-030
 l16_octets_through_the_mix(_Config) ->
@@ -1352,13 +1381,14 @@ l16_octets_through_the_mix(_Config) ->
     ]),
     ?assertEqual([98], lists:usort([PT || {_, #{pt := PT}} <- Heard])),
     ?assertEqual([640], lists:usort([byte_size(P) || P <- Payloads])),
-    one_concealed(
+    Faded = one_concealed(
         [P || P <- Payloads, P =/= Silence],
         Frame,
         concealed(l16, Frame, 320),
+        fade(l16, Frame, 320),
         Dropped
     ),
-    ?assertEqual(1, Concealed),
+    ?assert(Concealed >= 1 andalso Concealed =< 1 + Faded, {Concealed, Faded}),
     ?assert(Lost =:= 2 orelse Dropped > 0, {Lost, Dropped}),
     Steps = [
         (T1 - T0) band 16#FFFFFFFF
