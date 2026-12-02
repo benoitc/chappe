@@ -300,6 +300,37 @@ def bash(cmd, env, cwd=None, timeout=60):
                           capture_output=True, text=True, timeout=timeout)
 
 
+class Rearm(unittest.TestCase):
+    """conditions.py rearm: the old build's native trials as a baseline."""
+
+    def test_copies_for_the_baseline(self):
+        with tempfile.TemporaryDirectory() as d:
+            old = Path(d) / "old"
+            src = old / "c1-g722-to-opus-A"
+            src.mkdir(parents=True)
+            (src / "trial.json").write_text(json.dumps(
+                {"id": src.name, "arm": "candidate", "rep": 1}))
+            (src / "run.json").write_text("{}\n")
+            (src / "bob.rx.wav").write_bytes(b"RIFF")
+            (old / "c1-not-a-trial").mkdir()
+            into = Path(d) / "native-old"
+            with contextlib.redirect_stdout(io.StringIO()):
+                rc = cond.main(["rearm", str(src), str(old / "c1-not-a-trial"),
+                                str(old / "c?-no-match-*"), "--into", str(into)])
+            self.assertEqual(rc, 0)
+            self.assertEqual([p.name for p in into.iterdir()], ["b1-g722-to-opus-A"])
+            dst = into / "b1-g722-to-opus-A"
+            t = json.loads((dst / "trial.json").read_text())
+            self.assertEqual((t["id"], t["arm"], t["rep"]), (dst.name, "baseline", 1))
+            self.assertTrue((dst / "bob.rx.wav").is_symlink())
+            # what taq live-import writes in the copy stays in the copy
+            self.assertFalse((dst / "run.json").is_symlink())
+            (dst / "run.json").write_text('{"arm": "baseline"}\n')
+            self.assertEqual((src / "run.json").read_text(), "{}\n")
+            self.assertEqual(json.loads((src / "trial.json").read_text())["arm"],
+                             "candidate")
+
+
 class Score(unittest.TestCase):
     """lib.sh score with a stand-in taq: what live-import lost counts."""
 
@@ -318,6 +349,23 @@ esac
         self.assertEqual(r.returncode, 0, r.stderr)
         log = out / "run.log"
         return r.stdout.splitlines()[-1], log.read_text() if log.exists() else ""
+
+    def test_the_margins_of_another_campaign(self):
+        with tempfile.TemporaryDirectory() as d:
+            plc = HERE.parent / "2026-12-03-plc" / "margins.json"
+            out = Path(d) / "run"
+            (out / "new" / "c1-g722-to-opus-A").mkdir(parents=True)
+            (out / "new" / "c1-g722-to-opus-A" / "trial.json").write_text("{}\n")
+            taq = script(Path(d) / "taq", "exit 0\n")
+            env = {"OUT_DIR": str(out), "TAQ": str(taq), "TAQ_DIR": d, "CHAPPE_HD": d,
+                   "MARGINS": str(plc)}
+            r = bash(f'. "{HERE}/lib.sh"; score native '
+                     '"native:$OUT_DIR/new/c?-g722-to-opus-*"', env)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            m = json.loads((out / "score" / "native" / "manifest.json").read_text())
+            src = json.loads(plc.read_text())
+            self.assertEqual(m["margins"]["declared_at"], src["margins"]["declared_at"])
+            self.assertEqual(m["margins"]["default"], src["margins"]["default"])
 
     def test_a_clean_import(self):
         with tempfile.TemporaryDirectory() as d:
@@ -475,8 +523,9 @@ class TaqSchema(unittest.TestCase):
 
     def test_margins_validate(self):
         import jsonschema
-        jsonschema.validate(json.loads((HERE / "margins.json").read_text()),
-                            self.schema("manifest.schema.json"))
+        for f in (HERE / "margins.json", HERE.parent / "2026-12-03-plc" / "margins.json"):
+            jsonschema.validate(json.loads(f.read_text()),
+                                self.schema("manifest.schema.json"))
 
     def test_trial_record_validates(self):
         import jsonschema

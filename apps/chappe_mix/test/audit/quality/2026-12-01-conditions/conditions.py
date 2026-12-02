@@ -38,6 +38,7 @@
 import argparse
 import json
 import re
+import shutil
 import socket
 import struct
 import sys
@@ -200,6 +201,40 @@ def same_pattern(a):
     return 1 if diffs else 0
 
 
+def rearm(dirs, into, arm):
+    """Copies of trial directories under INTO for another arm: trial.json
+    takes ARM and, with it, the arm's prefix (b for the baseline, c for
+    the candidate) in place of the first letter of the id and of the
+    directory's name, so the copies pair with other trials of their clips
+    without sharing an id. The recordings (*.wav) are links; every other
+    file is copied, because taq live-import writes run.json, live.json and
+    the rest in the directory. A directory without trial.json is left out.
+    Returns the copies."""
+    into = Path(into)
+    into.mkdir(parents=True, exist_ok=True)
+    made = []
+    for src in map(Path, dirs):
+        if not (src / "trial.json").is_file():
+            continue
+        t = json.loads((src / "trial.json").read_text())
+        name = ("b" if arm == "baseline" else "c") + src.name[1:]
+        dst = into / name
+        if dst.exists():
+            shutil.rmtree(dst)
+        dst.mkdir()
+        for f in src.iterdir():
+            if f.name == "trial.json" or not f.is_file():
+                continue
+            if f.suffix == ".wav":
+                (dst / f.name).symlink_to(f.resolve())
+            else:
+                shutil.copy2(f, dst / f.name)
+        t["id"], t["arm"] = name, arm
+        (dst / "trial.json").write_text(json.dumps(t, indent=2) + "\n")
+        made.append(dst)
+    return made
+
+
 def main(argv):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -230,6 +265,11 @@ def main(argv):
     p.set_defaults(fn=lambda a: print("".join(f"{t}: {w}\n" for t, w in
                                               lost(a.run_dir, a.rep, a.plan, a.clips)),
                                       end="") or 0)
+    p = sub.add_parser("rearm")
+    p.add_argument("dirs", nargs="+")
+    p.add_argument("--into", required=True)
+    p.add_argument("--arm", default="baseline", choices=["baseline", "candidate"])
+    p.set_defaults(fn=lambda a: print(len(rearm(a.dirs, a.into, a.arm))) or 0)
     p = sub.add_parser("worst")
     p.add_argument("codes", nargs="+")
     p.set_defaults(fn=lambda a: print(worst(a.codes)) or 0)
