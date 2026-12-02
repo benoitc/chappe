@@ -9,6 +9,244 @@ capture; a margin that is missed is recorded as missed, never moved after
 the numbers arrive. `PERF.md` is the performance record, this page the
 quality one.
 
+## 2026-12-01 and 02, HD under jitter, loss and load, on a Linux lab host
+
+The first runs of the conditions runner (`quality/2026-12-01-conditions/`,
+#115) on a Linux lab host (a KVM guest), comparing main before packet loss
+concealment (`f0f493f`, old) with main after it (`92b31f4`, #114, new).
+Each condition runs blocks old, new, old, new; in each block, per clip,
+a FreeSWITCH room trial and a native room trial in both directions
+(G.722 to Opus, Opus to G.722), then an anchored two-party call in G.722
+and one in PCMU. The gated comparison is the new build's native room
+against its FreeSWITCH room, and the new build's calls against the old
+build's. `capacity` ramps background rooms on the new build until a
+probe misses a margin.
+
+| Condition | Verdict | What decided it |
+| --- | --- | --- |
+| clean | pass (exit 0) | every margin held on every path |
+| jitter | regression (exit 1) | the room's level against FreeSWITCH's, on clips where FreeSWITCH's own level swings; the old build misses it the same way |
+| loss | regression (exit 1) | the room's NISQA in the G.722 to Opus direction (interval down to -0.53) and its p99 delay in the Opus to G.722 direction (+25.3 ms); the old build misses both the same way |
+| capacity | at least 80 rooms (exit 0), indicative | the ramp reached its ceiling with every probe passing; the host was saturated at 80 |
+| load | incomplete (exit 2); the gated comparison passes | with 40 background rooms every gated margin held; one trial of the old build's reported-only reference was lost (FreeSWITCH never answered it), and a lost trial makes a run incomplete |
+
+The two-party calls pass every margin in every condition: the change
+touches only the mixer, and a call never goes through it. Under loss the
+native room scores the same before and after #114, because the mixer
+never sees a packet as lost behind rtpengine: see "What loss does to a
+16 kHz room" below.
+
+### Margins
+
+Declared in [`margins.json`](quality/2026-12-01-conditions/margins.json)
+at 2026-12-01T12:00:00Z (taq's margins sha256
+`deca24228beb4114f044db6c44745703d922aef0785ecc3f1e7d6924e69f6daf`), in
+#115, before the first capture at 14:08:42Z. Each run copies it to its
+manifest, and every `results.json` reports it.
+
+- Quality: the lower bound of the 95 % bootstrap interval of the paired
+  difference (candidate minus baseline, per clip, 8 clips) above
+  -0.3 MOS, for ViSQOL and for NISQA separately.
+- Gaps: on clean, no gap over 40 ms in active speech. Under jitter and
+  loss, on every clip, the candidate's total gap time in active speech
+  at most the baseline's plus 100 ms.
+- Level within 1.5 dB of the baseline on every pair, band (4 to 7 kHz)
+  within 6 dB of the reference, clipping under 0.01 % of samples.
+- Delay: the candidate's p99 one-way delay at most the baseline's plus
+  20 ms, over the clips both arms have.
+- The reference variation is the baseline's second block minus its
+  first, reported next to each result.
+
+### Host, caps and the gate
+
+| What | Value |
+| --- | --- |
+| Host | KVM guest, AMD EPYC-Milan, 8 vCPUs, 15 GB, Ubuntu 26.04 LTS, kernel 7.0.0-28-generic, clock source kvm-clock, docker 29.10.1 |
+| Caps | rtpengine 2 CPUs, fs1 and fs2 2 each (`docker update`, both builds alike), each phone 0.5, the BEAM `+S 4` under `nice 10` |
+| Gate | before each trial, the 1 min load at most 4.0 (8, the CPU count, under `capacity` and `load`) for 30 s in a row |
+| Impairment | alice's RTP only, through `tc netem` in her holder's namespace; seed 20261201 plus the clip id's CRC, the same for both arms. `jitter`: 40 ms +- 20 ms, uniform, reordering allowed. `loss`: Gilbert-Elliott, p 0.93 %, r 30 % (about 3 %, bursts of 3.3 packets) |
+
+| Run (UTC) | Trials | 1 min load while it ran | Steal |
+| --- | --- | --- | --- |
+| clean, 1st 14:08 to 17:09 | 192 of 192 | 0.09 to 1.73, median 0.43 | 0.006 % |
+| jitter, 1st 17:14 to 20:14 | 192 of 192 | 0.06 to 2.30, median 0.42 | 0.006 % |
+| loss, 1st 20:20 to 23:20 | 192 of 192 | 0.10 to 2.46, median 0.45 | 0.007 % |
+| capacity, 2nd 01:52 to 06:44 | 12 probe trials a count, 20 counts | 0.43 to 18.13, median 4.84; during the 80-room count median 8.35 | 0.012 % |
+| load, 2nd 06:45 to 09:34 (first) | 144 of 192: block 4 not run | 0.93 to 5.39, median 2.68 | 0.010 % |
+| load, 2nd 09:40 to 13:13 | 191 of 192 | 0.57 to 7.37, median 3.00 | 0.019 % |
+
+Every block of clean, jitter and loss ran in one demo session in about
+45 min, the four of a condition in 179 to 180 min.
+
+### Versions
+
+| What | Version |
+| --- | --- |
+| chappe | old `f0f493f4dd5c8d72b7d22bb36c1cc8f94b267362`, new `92b31f44c62adf6c5f1f765df384edd75e6d3bb3`, each built from a worktree of its commit; for `capacity` and `load` the same two with #116's demo port range on top (`608a44e`, `fff7213`, built on the host from those commits, not pushed); Erlang/OTP 29.1.2 (erts 17.1.1) |
+| rtpengine | 26.3.1.4+0~mr26.3.1.4, `chappe-rtpengine-interop` built on the host (`sha256:888a1872...`) |
+| FreeSWITCH | `drachtio/drachtio-freeswitch-mrf@sha256:2f1583c3...` |
+| pjsua | 2.15.1, `chappe-conf-pjsua` (`sha256:881806a9...`); its holder `chappe-lab-netem` (`sha256:22e44e98...`) |
+| taq | 0.1.0 at `392d068` (`392d068ee0c2ad555bf276a6046d89155ed6ad36`), local |
+| Scorers | ViSQOL 3.3.3 (`taq-visqol:3.3.3`, `sha256:05b440d1...`), verified on its conformance pair; NISQA at the pinned commit and weights, verified on the host against NISQA's human-rated sets (VAL_SIM r 0.903, RMSE 0.475; VAL_LIVE r 0.820, RMSE 0.403; taq's `validation/nisqa-linux-x86_64.json`) |
+
+### Results
+
+Paired difference, candidate minus baseline, mean over 8 clips with its
+95 % interval; each arm has two captures per clip. For the rooms the
+baseline is the FreeSWITCH room of the same build, for the calls the
+old build. A number in bold is a missed margin.
+
+| Condition, path | ViSQOL | NISQA | Level, worst pair | Delay p99, baseline to candidate |
+| --- | --- | --- | --- | --- |
+| clean, room G.722 to Opus | +0.25 [+0.20, +0.32] | -0.11 [-0.21, -0.01] | 0.09 dB | 105.7 to 73.3 ms |
+| clean, room Opus to G.722 | +0.19 [+0.08, +0.29] | -0.08 [-0.17, +0.02] | 0.20 dB | 87.6 to 56.8 ms |
+| clean, call G.722 | -0.00 [-0.02, +0.02] | +0.00 [-0.00, +0.00] | 0.03 dB | 3.5 to 22.4 ms |
+| clean, call PCMU | +0.00 [+0.00, +0.00] | +0.00 [+0.00, +0.00] | 0.00 dB | 5.1 to 4.1 ms |
+| jitter, room G.722 to Opus | +0.62 [+0.42, +0.84] | +1.99 [+1.71, +2.36] | **1.77 dB** | 165.9 to 155.6 ms |
+| jitter, room Opus to G.722 | +0.50 [+0.36, +0.66] | +1.72 [+1.33, +2.10] | **4.78 dB** | 150.9 to 129.5 ms |
+| jitter, call G.722 | -0.02 [-0.06, +0.01] | -0.01 [-0.10, +0.07] | 0.40 dB | 65.5 to 65.5 ms |
+| jitter, call PCMU | +0.01 [-0.01, +0.04] | -0.03 [-0.09, +0.05] | 0.17 dB | 83.9 to 82.9 ms |
+| loss, room G.722 to Opus | -0.01 [-0.09, +0.09] | **-0.17 [-0.53, +0.10]** | 0.14 dB | 102.0 to 107.3 ms |
+| loss, room Opus to G.722 | -0.04 [-0.16, +0.09] | +0.04 [-0.17, +0.25] | 0.22 dB | **68.2 to 93.5 ms** |
+| loss, call G.722 | +0.00 [+0.00, +0.00] | +0.00 [+0.00, +0.00] | 0.00 dB | 3.5 to 4.5 ms |
+| loss, call PCMU | +0.00 [+0.00, +0.00] | -0.00 [-0.00, +0.00] | 0.03 dB | 5.1 to 6.5 ms |
+
+- Band, clipping and gaps held everywhere: band within 3.1 dB of the
+  reference on clean and jitter, 5.8 dB under loss (limit 6); no gap
+  over 40 ms on clean; under jitter no clip's gap total over the
+  baseline's, under loss at most 80 ms more (limit 100).
+- The old build gives the room the same verdicts, within the intervals:
+  on clean ViSQOL +0.23 and +0.19, NISQA -0.17 and -0.06; under jitter
+  the same level misses (1.78 and 4.60 dB); under loss the same NISQA
+  interval in the G.722 direction (down to -0.62) and the same delay
+  (+25.9 ms).
+- The reference variation stays within 0.06 MOS except NISQA on the
+  calls under jitter (-0.08, interval -0.32 to +0.15): two captures of
+  the same build differ that much when the network does.
+- The clean G.722 call's delay, +18.9 ms, is one window's p99: the delay
+  of a capture is good to a frame (each phone's first media update in
+  its log), the call does not pass the mixer, and the same call measures
+  +0.0 and +1.0 ms under jitter and loss.
+
+### Jitter: the level of a FreeSWITCH room that breaks up
+
+Under jitter the FreeSWITCH room's NISQA falls from 4.1 (clean) to 2.0
+and 2.2, while the native room's stays at 4.0 and 3.9: the native room
+is ahead by 1.7 to 2.0 NISQA and 0.5 to 0.6 ViSQOL. The level gate fails
+on FreeSWITCH's side. Against the reference, the native room's level
+change spans 0.45 dB in one direction (-6.45 to -6.00 dB) and 1.3 dB in
+the other (4.69 to 5.96 dB); FreeSWITCH's spans 1.4 dB (-6.08 to
+-4.64 dB) and 5.4 dB (1.15 to 6.50 dB). The pairs over 1.5 dB are 2 of 8
+clips in one direction and 4 of 8 in the other, each against a
+FreeSWITCH capture far from its own median. The gate compares a pair,
+so a baseline that breaks up fails it. The miss stays a miss. A level
+gate that a broken baseline cannot fail (each arm against its own
+median, say) is for the margins of the next runs, declared before them.
+
+### What loss does to a 16 kHz room
+
+The mixer of the new build counted no loss in any block: every sample of
+its probe shows `lost => 0` and `concealed => 0`, and underruns instead.
+The traces show why. Alice's RTP into rtpengine lost 36 packets in 11
+bursts in the first new block; every 16 kHz L16 stream between rtpengine
+and the rooms carries a packet every 20 ms (1800 a trial), with no
+sequence gap and no timestamp jump. rtpengine transcodes each caller's
+codec to L16 for the room and sends a packet for the lost time too, late
+behind the burst, so the mixer sees an underrun, not a loss, and #114's
+concealment never starts. Concealment in the mixer applies to legs
+rtpengine passes through as they came (G.711 callers of an 8 kHz room);
+what a caller of a 16 kHz room hears for a lost packet is what
+rtpengine's decoder makes of it.
+
+That is consistent with the two misses, both the old build's too:
+
+- NISQA drops in the direction where rtpengine decodes lossy G.722 for
+  the room (-0.17, interval -0.53 to +0.10), not in the direction where
+  it decodes lossy Opus, whose decoder conceals (+0.04).
+- The p99 delay of the room rises by about 25 ms in the Opus to G.722
+  direction. At each underrun the jitter buffer starts over and its
+  prefill grows by a frame, up to two at the default depth of 3, and
+  without `prefill_shrink` (opt-in) it keeps the extra 20 ms for the
+  rest of the call.
+
+### Capacity
+
+The first capacity run (2026-12-01 23:25) stopped at 8 rooms on
+rtpengine's "Ran out of ports": the demo's range held about 25 anchored
+calls. #116 made the range settable, the runner widens it to
+31000-32999 for `capacity` and `load`, and docker's userland proxy was
+turned off on the host (with it, 2000 ports start 4000 proxy processes,
+about 8 GB). The second run ramped 4 rooms at a time to its ceiling of 80
+(`CAP_MAX`), with 4 PCMU callers a room, half native and half
+FreeSWITCH, and every probe passed its margins.
+
+| Rooms | rtpengine | fs1 + fs2 | BEAM | Total (cores) | Probe |
+| ---: | ---: | ---: | ---: | ---: | --- |
+| 4 | 0.15 | 0.16 | 0.08 | 0.39 | pass |
+| 20 | 0.41 | 0.33 | 0.36 | 1.10 | pass |
+| 40 | 0.59 | 0.41 | 0.55 | 1.55 | pass |
+| 60 | 0.88 | 0.56 | 1.09 | 2.53 | pass |
+| 80 | 1.16 | 0.70 | 1.60 | 3.46 | pass |
+
+At 80 rooms the measured processes used 3.46 of their 10 capped cores,
+about 23 rooms per core used, 8 per core of the caps. The host was
+nonetheless full: its 1 min load had a median of 8.35 during that count
+and peaked at 18.13, the gate held each probe trial, and the count took
+67 min against 10 for the others. The rest of the load is the test's own: the background callers'
+node (320 calls), the phones, docker's port forwarding and the traces.
+So 80 rooms is a lower bound of this host and generator, not of chappe,
+and it is indicative: a shared virtual host, not the idle dedicated one a
+final figure needs. PERF.md has the full table.
+
+### Load
+
+Clean, with 40 background rooms (half of capacity's 80) through every
+block, half native and half FreeSWITCH, 4 PCMU callers each, on the same
+two builds with #116's port range. The gate allowed a 1 min load of 8.
+
+The first run lost block 4: the demo answered before its FreeSWITCH pool
+was up, the background rooms on FreeSWITCH were refused (503, none up),
+the session's hook failed and the block did not run. The runner now
+waits for both FreeSWITCH in the demo's log before it starts the
+background rooms (`hook.sh`), and the second run ran all four blocks. It
+lost one trial: in block 3 (old), FreeSWITCH never answered alice's call
+to room 1004 (no 200 OK), so the old build's reported-only score has 15
+FreeSWITCH captures of 16 in one direction. The gated comparison lost
+nothing.
+
+| Path (second run) | ViSQOL | NISQA | Level, worst pair | Delay p99, baseline to candidate |
+| --- | --- | --- | --- | --- |
+| room G.722 to Opus | +0.25 [+0.20, +0.32] | -0.14 [-0.24, -0.06] | 0.10 dB | 93.4 to 82.9 ms |
+| room Opus to G.722 | +0.19 [+0.08, +0.29] | -0.06 [-0.17, +0.06] | 0.19 dB | 77.5 to 65.9 ms |
+| call G.722 | -0.00 [-0.01, +0.01] | +0.01 [-0.00, +0.02] | 0.10 dB | 11.5 to 21.5 ms |
+| call PCMU | +0.00 [+0.00, +0.00] | +0.00 [+0.00, +0.00] | 0.00 dB | 4.1 to 3.1 ms |
+
+The room under load scores as on the idle host (pooled ViSQOL +0.22,
+NISQA -0.10, against +0.22 and -0.09 on clean), with no gap over 40 ms
+and band within 3.2 dB. The old build gives the same (+0.21, -0.11).
+Background load of this size changes nothing a listener of the room
+would hear.
+
+### Reproduce
+
+On a host set up by `host-setup.sh` (see its README), from a checkout
+with both commits:
+
+```sh
+cd apps/chappe_mix/test/audit/quality/2026-12-01-conditions
+export OLD_SHA=f0f493f4 NEW_SHA=92b31f44
+./run-host.sh clean
+./run-host.sh jitter
+./run-host.sh loss
+# capacity and load need the demo's port range (#116) in both builds
+NEW_SHA=<92b31f44 with #116> ./run-host.sh capacity
+OLD_SHA=<f0f493f4 with #116> NEW_SHA=<92b31f44 with #116> LOAD_ROOMS=40 ./run-host.sh load
+```
+
+Each run writes `~/chappe-hd/runs/CONDITION-UTC/` with the captures, the
+session logs, the traces and `score/`; taq's summaries are
+`score/gated/out/summary.txt` and `score/old/out/summary.txt`.
+
 ## 2026-11-27, A/B of main against the build before the hardening, on a GitHub runner
 
 The A/B of the next two sections, run again on a GitHub-hosted runner at

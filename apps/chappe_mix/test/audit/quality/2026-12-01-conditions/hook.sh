@@ -3,7 +3,9 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 # ab.sh's session hooks for run-host.sh (AB_UP_HOOK, AB_DOWN_HOOK).
-#   hook.sh up    once the demo is up: the CPU caps of its containers
+#   hook.sh up    once the demo is up and both FreeSWITCH are in its pool
+#                 (its log, $L.demo.log, says so; FS_WAIT, 180 s): the
+#                 CPU caps of its containers
 #                 (docker update --cpus: rtpengine CAP_RTPENGINE, 2; fs1
 #                 and fs2 CAP_FS, 2 each), then, with LOAD_ROOMS set and
 #                 no BLOCK (capacity starts its own), the background
@@ -17,6 +19,14 @@ set -euo pipefail
 . "$(cd "$(dirname "$0")" && pwd)/lib.sh"
 case ${1:-} in
     up)
+        # the demo answers before its FreeSWITCH pool is up; a room on
+        # FreeSWITCH asked for then is refused (503, none up)
+        for i in $(seq 1 "${FS_WAIT:-180}"); do
+            grep -q 'FreeSWITCH fs1 is up' "$L.demo.log" &&
+                grep -q 'FreeSWITCH fs2 is up' "$L.demo.log" && break
+            [ "$i" -lt "${FS_WAIT:-180}" ] || { echo "FreeSWITCH not up after ${FS_WAIT:-180} s" >&2; exit 1; }
+            sleep 1
+        done
         docker update --cpus "${CAP_RTPENGINE:-2}" chappe-demo-rtpengine-1 > /dev/null
         docker update --cpus "${CAP_FS:-2}" chappe-demo-fs1-1 chappe-demo-fs2-1 > /dev/null
         docker inspect -f '{{.Name}} cpus {{.HostConfig.NanoCpus}}' \

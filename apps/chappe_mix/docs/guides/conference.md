@@ -131,6 +131,17 @@ audio in over 2.5 ms so it does not click. It works the same in 8 kHz and
 16 kHz rooms and needs no option. Read the counters when you judge a
 call's quality.
 
+The mixer conceals what it sees lost, and behind rtpengine it often sees
+nothing. A leg rtpengine transcodes for the room, as every leg of a
+16 kHz room is, reaches the mixer as an unbroken stream: rtpengine sends
+a packet for the lost time too, a little late, so the leg counts no
+loss, conceals nothing, and its caller's loss sounds as rtpengine's
+decoder makes it. Concealment covers the legs rtpengine passes through
+as they came, G.711 callers of an 8 kHz room. The HD conditions runs
+measured it
+([`test/audit/QUALITY.md`](https://github.com/benoitc/chappe/blob/main/apps/chappe_mix/test/audit/QUALITY.md),
+2026-12-01 and 02).
+
 ```erlang
 [#{lost := Lost, late := Late, concealed := Concealed}] =
     [L || #{id := Id} = L <- chappe_mix:legs(Conf), Id =:= Alice].

@@ -953,3 +953,68 @@ on `chappe_mix_dsp:fade/4`, the gain control's ramp, and the samples from
   practice, since a burst that runs the buffer dry is not concealed.
 - Whether the concealment holds the quality margins under burst loss is
   for the Mac mini runs of this phase (`hd.sh -I`), not this box.
+
+### 2026-12-02: 16 kHz rooms behind rtpengine on a Linux lab host, indicative
+
+What 16 kHz rooms cost when rtpengine, FreeSWITCH and the BEAM are all
+counted, measured by the conditions runner's `capacity` step
+(`quality/2026-12-01-conditions/capacity.sh`) on main with packet loss
+concealment (`92b31f4`, with #116's demo port range on top). The figure
+is **indicative**, as planned: a shared KVM guest (AMD EPYC-Milan, 8
+vCPUs, kernel 7.0), not the idle dedicated host a final figure needs.
+No threshold is set for it.
+
+Rooms are added 4 at a time, odd ones native and even ones on
+FreeSWITCH, each with 4 PCMU callers sending a tone through the demo's
+anchored B2B. At each count, a probe room of each kind takes 6 clips in
+G.722 to Opus, and taq judges native against FreeSWITCH on the declared
+margins (QUALITY.md, 2026-12-01 and 02). CPU is read over each count
+from the containers' cgroups (rtpengine capped at 2 CPUs, fs1 and fs2 at
+2 each) and from the BEAM's `/proc` (`+S 4`, under `nice 10`): 10 cores
+of caps.
+
+| Rooms | Wall (s) | rtpengine | fs1 | fs2 | BEAM | Total (cores) | Probe (taq) |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| 4 | 632 | 0.15 | 0.05 | 0.11 | 0.08 | 0.39 | pass |
+| 8 | 632 | 0.25 | 0.11 | 0.10 | 0.13 | 0.60 | pass |
+| 12 | 631 | 0.30 | 0.14 | 0.13 | 0.18 | 0.75 | pass |
+| 16 | 632 | 0.37 | 0.15 | 0.14 | 0.32 | 0.99 | pass |
+| 20 | 630 | 0.41 | 0.17 | 0.16 | 0.36 | 1.10 | pass |
+| 24 | 630 | 0.49 | 0.19 | 0.18 | 0.41 | 1.27 | pass |
+| 28 | 630 | 0.49 | 0.19 | 0.18 | 0.36 | 1.22 | pass |
+| 32 | 628 | 0.51 | 0.19 | 0.19 | 0.43 | 1.31 | pass |
+| 36 | 628 | 0.55 | 0.20 | 0.20 | 0.44 | 1.39 | pass |
+| 40 | 628 | 0.59 | 0.21 | 0.20 | 0.55 | 1.55 | pass |
+| 44 | 627 | 0.63 | 0.22 | 0.22 | 0.61 | 1.68 | pass |
+| 48 | 627 | 0.69 | 0.24 | 0.23 | 0.65 | 1.81 | pass |
+| 52 | 627 | 0.75 | 0.25 | 0.24 | 0.83 | 2.08 | pass |
+| 56 | 628 | 0.81 | 0.27 | 0.26 | 1.02 | 2.36 | pass |
+| 60 | 628 | 0.88 | 0.28 | 0.28 | 1.09 | 2.53 | pass |
+| 64 | 628 | 0.93 | 0.30 | 0.30 | 1.10 | 2.63 | pass |
+| 68 | 628 | 0.99 | 0.32 | 0.31 | 1.35 | 2.97 | pass |
+| 72 | 739 | 1.05 | 0.33 | 0.33 | 1.42 | 3.14 | pass |
+| 76 | 684 | 1.11 | 0.35 | 0.34 | 1.51 | 3.31 | pass |
+| 80 | 4001 | 1.16 | 0.35 | 0.35 | 1.60 | 3.46 | pass |
+
+- Every count up to the ramp's ceiling (`CAP_MAX`, 80) passed, so 80
+  rooms (320 callers plus the probes) is a lower bound: 3.46 cores used,
+  about 23 rooms per core used, 8 per core of the caps.
+- The host, not chappe, was full at 80: its 1 min load had a median of
+  8.35 on 8 vCPUs during that count (peak 18.13), the load gate held the
+  probe trials, and the count took 67 min. The other load is the test's
+  own: the background callers' node, the phones, docker's port
+  forwarding and the traces. A higher count needs the callers on another
+  host.
+- The BEAM grows fastest: 0.08 cores at 4 rooms, 1.60 at 80 (about
+  0.02 a room), against rtpengine's 0.15 to 1.16 (transcoding PCMU to
+  L16 and back for every caller) and FreeSWITCH's 0.16 to 0.70 for its
+  half of the rooms.
+- The first run (2026-12-01 23:25) stopped at 8 rooms on rtpengine's
+  "Ran out of ports": the demo's range held about 25 anchored calls.
+  #116 made it settable, and docker's userland proxy was turned off on
+  the host, which otherwise starts a process per published port.
+- The concealment row of 2026-12-01 asked whether concealment holds the
+  quality margins under burst loss: behind rtpengine's transcoding it
+  never runs in a 16 kHz room, because rtpengine sends the mixer a
+  packet for the lost time too (QUALITY.md, "What loss does to a 16 kHz
+  room").
