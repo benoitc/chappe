@@ -73,6 +73,7 @@ plain(Ins) -> [plain1(I) || I <- Ins, I =/= pause].
 
 plain1(lost) -> silence;
 plain1(wait) -> silence;
+plain1(dry) -> silence;
 plain1(P) -> P.
 
 %% Nothing lost: every frame plays as it came, short ones too, every tick
@@ -170,6 +171,35 @@ wait_inside_a_concealment_test() ->
             [?assert(is_binary(X), {C, X}) || X <- [C1, C2, C3]],
             ?assertEqual(silence, S4),
             ?assertEqual(3, concealed(P))
+        end
+     || {C, R} <- fmts()
+    ].
+
+%% dry, the first tick a stream that has lost packets runs dry on, is a
+%% loss right after a frame: concealed, the waits after it too, three
+%% ticks at most. Before any frame, or after a pause, it is silence, and
+%% inside a run it is a wait.
+dry_test() ->
+    [
+        begin
+            Back = tone(C, R, 15),
+            Ins = tones(C, R, lists:seq(0, 9)),
+            {Outs, P} = conceal(C, Ins ++ [dry, wait, wait, wait, Back]),
+            ?assertEqual(
+                conceal(C, Ins ++ [lost, wait, wait, wait, Back]), {Outs, P}
+            ),
+            [C1, C2, C3, S4, Out] = lists:nthtail(10, Outs),
+            [?assert(is_binary(X), {C, X}) || X <- [C1, C2, C3]],
+            ?assertEqual([silence, Back], [S4, Out]),
+            ?assertEqual(3, concealed(P)),
+            ?assertMatch({[silence, silence], _}, conceal(C, [dry, dry])),
+            {Paused, P1} = conceal(C, Ins ++ [pause, dry, wait, Back]),
+            ?assertEqual([silence, silence, Back], lists:nthtail(10, Paused)),
+            ?assertEqual(0, concealed(P1)),
+            ?assertEqual(
+                conceal(C, Ins ++ [lost, wait, lost]),
+                conceal(C, Ins ++ [lost, dry, lost])
+            )
         end
      || {C, R} <- fmts()
     ].

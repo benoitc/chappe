@@ -5,7 +5,8 @@
 %% a tick (the jitter buffer, the sum, the N-1 encode with each
 %% listener's gain carried from frame to frame, the room's PCM, a party's
 %% PCM, the jitter of the reports) is hashed, and the hash is the one the
-%% G.711 mixer gave before the 16 kHz room was added. A second seeded run
+%% G.711 mixer gave before the 16 kHz room was added, but for the jitter
+%% buffer's handling of loss since (see GOLDEN). A second seeded run
 %% drives the tick itself, as chappe_mix_conf does: legs, their packets,
 %% chappe_mix_room:mix and the taps, and hashes every packet each leg
 %% sends and every tap frame. A change that moves one byte of what an
@@ -21,19 +22,32 @@
 
 -export([run/0, tick_run/0, tick_run/1, digest/1]).
 
-%% digest(run()), taken on the G.711-only mixer (the parent of this test)
+%% digest(run()). Taken on the G.711-only mixer (the parent of this test)
+%% it was 6310f464...; it moved when the jitter buffer began to tell a dry
+%% run that was loss from a late packet: the buffer streams of run/0 lose
+%% packets, and after such a run the frames that follow now play a tick
+%% earlier instead of a frame or more of them being dropped past the
+%% depth (5b02f9b2...), and again when a dry run on a frame partly
+%% buffered (packets of 10 to 30 ms) began to be told from the packet past
+%% it, its lost time skipped. Mix, party and jitter parts are unchanged.
 -define(GOLDEN,
-    <<"6310f464955ba51d5e8349d36d5f5803a47c4af8a294f69c0415486867ee463b">>
+    <<"cebc17be073fc5e3462ce5677c8982ebe8746dd7dd01dc9b221d87a4f3acf731">>
 ).
 
 %% digest(tick_run()). Taken on 374b478, the G.711-only mixer, with the
 %% three calls of tick/3 in their form of then (see there), it was
 %% b641b11e...; it moved when legs began to conceal the frames this run
-%% loses (chappe_mix_plc) and when comfort noise stopped counting as lost
-%% audio, and is now that change's. GOLDEN_TICK_CLEAN and
+%% loses (chappe_mix_plc), when comfort noise stopped counting as lost
+%% audio (7ec6f87d...), when a dry run that was loss stopped adding
+%% delay and a stream that has lost packets began to conceal the tick it
+%% runs dry on (d90900b2...), and when a dry run on a frame partly
+%% buffered (this run's 10 and 30 ms packets) began to be told apart and
+%% the lost time still ahead of the packet began to count toward the
+%% prefill (a grown prefill keeps its lag after a loss); it is now those
+%% changes'. GOLDEN_TICK_CLEAN and
 %% GOLDEN_TICK_QUIET keep runs with nothing lost on the bytes of before.
 -define(GOLDEN_TICK,
-    <<"7ec6f87d05da05f16bf97ab62d6e7b1f6d336d8ccd192ba620d0be69f80dc4d9">>
+    <<"034b5b848a873735d4a4faf3f45acecd63ee88393d9dd0105971abf0772f0b92">>
 ).
 
 %% digest(tick_run(quiet)) and digest(tick_run(quiet16)), taken on

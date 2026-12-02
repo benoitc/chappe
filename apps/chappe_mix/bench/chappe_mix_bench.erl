@@ -133,7 +133,9 @@ arm("mix_cost", Args, Load) ->
 %% first concealed tick (it builds the repeat), the second, and the mean
 %% of a run of three; the frame that comes back after the run; and a
 %% 4-party room, every leg with its frame or every leg on its first
-%% concealed tick. Args: [Iterations].
+%% concealed tick. Beside them, the jitter buffer's pop on a tick with its
+%% frame, on the first dry tick, and on the tick the packet after a burst
+%% tells the dry run was loss. Args: [Iterations].
 arm("plc_cost", Args, Load) ->
     chappe_mix_g711:init(),
     Iter = int_arg(Args, 1, 20000),
@@ -543,6 +545,25 @@ plc_cost(Rate, Iter, Load) ->
     Legs = [P0, P0, P0, P0],
     RoomClean = Time(fun() -> _ = [Next(Frame, P) || P <- Legs] end),
     RoomLost = Time(fun() -> _ = [Next(lost, P) || P <- Legs] end),
+    %% the jitter buffer of a sender in phase with the tick, 10 frames
+    %% played: a tick with its frame, the first dry tick, and the tick
+    %% the packet after a burst of three tells the dry run was loss
+    Push = fun(J, Seq, At) ->
+        chappe_mix_jbuf:push(1, Seq, At * N, Frame, J)
+    end,
+    Pop = fun(J) -> element(2, chappe_mix_jbuf:pop_why(J)) end,
+    Played = lists:foldl(
+        fun(S, J) -> Pop(Push(J, S, S)) end,
+        chappe_mix_jbuf:new(3, chappe_mix_fmt:fill(Codec), false, #{
+            frame => N, width => chappe_mix_fmt:width(Codec)
+        }),
+        lists:seq(1, 10)
+    ),
+    WithFrame = Push(Played, 11, 11),
+    Told = Push(Pop(Pop(Pop(Played))), 14, 11),
+    JbufFrame = Time(fun() -> _ = chappe_mix_jbuf:pop_why(WithFrame) end),
+    JbufDry = Time(fun() -> _ = chappe_mix_jbuf:pop_why(Played) end),
+    JbufTold = Time(fun() -> _ = chappe_mix_jbuf:pop_why(Told) end),
     report(plc_cost, Load, [
         {rate, Rate},
         {frame_us, round2(Clean)},
@@ -551,7 +572,10 @@ plc_cost(Rate, Iter, Load) ->
         {concealed_us, round2(Three / 3)},
         {back_us, round2(Back)},
         {room4_clean_us, round2(RoomClean)},
-        {room4_concealing_us, round2(RoomLost)}
+        {room4_concealing_us, round2(RoomLost)},
+        {jbuf_frame_us, round2(JbufFrame)},
+        {jbuf_dry_us, round2(JbufDry)},
+        {jbuf_told_us, round2(JbufTold)}
     ]).
 
 mix_loop(_Tick, _Frames, 0) ->

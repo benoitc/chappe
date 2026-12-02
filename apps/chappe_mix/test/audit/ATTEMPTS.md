@@ -1157,3 +1157,150 @@ nothing clips, the unity loops ran as before.
   three review cases); stand-ins counted as missing audio (the stand-in
   and pause cases, the schedules and pauses digests); a loss after a
   stand-in concealed (`loss_after_a_stand_in`).
+
+## A dry run that was loss: skipped, counted, concealed (kept until the runs)
+
+- Behind rtpengine's transcoding (every leg of a 16 kHz room) the packet
+  after a burst of k lost has a sequence number k + 1 on but a timestamp
+  one frame on, and comes (k + 1) x 20 ms after the last. The buffer ran
+  dry on the burst, took the packet for a late one at the playout point,
+  counted nothing lost, concealed nothing and grew its prefill for the
+  rest of the call. On a G.711 leg passed through (timestamps jump with
+  the sequence number) the lost slots played again as silence after the
+  dry ticks, and for k >= 2 the buffer passed its depth and dropped the
+  first good packet after the burst.
+- The buffer now keeps a dry run (`dry`: ticks, and the prefill and
+  steady count before it) from the tick it runs dry while playing. The
+  first packet past the playout point tells it apart (`told/2`), with G
+  the audio packets missing since the last played (stand-ins aside),
+  Owed = G x its duration and R = Ts - Owed: a stand-in, the marker bit,
+  the next sequence number with a timestamp past the playout point, or
+  R past it, is a pause (as before, and `lossy` is cleared); no audio
+  missing and the packet at or behind the playout point is late (as
+  before); G > 0 and R at or before it is loss. The ticks waited dry pay
+  for up to Owed, skipped; the playout point moves to max(Next, Ts -
+  (Owed - Skip)); `lost` grows by the missing time that will not play;
+  `lossy` is set; and when the run lasted no longer than Owed, the
+  prefill and steady count go back. On a `lossy` stream the first dry
+  tick says `dry`, which the concealment takes as a loss right after a
+  frame and as a wait anywhere else.
+- Where the code departed from the plan:
+  - After a loss the restored prefill goes through the gate instead of
+    playing at once. With prefill 1 it is the same; with a grown prefill
+    and fewer dry ticks than lost packets (rtpengine's shape), playing
+    at once would spend the frame of slack the prefill keeps; the gate
+    waits it out and the packet plays on its own tick.
+  - `lost` grows by (Owed - max(0, Ts - Pos)) div frame, not by all of
+    Owed when R < Next: when the packet's own timestamp is past the new
+    playout point, frame/9 plays that part as lost and counts it.
+  - A restart (new SSRC, large jump) clears `lossy` as well as `dry`: a
+    new stream has lost nothing yet.
+- Tests, seen failing first on `c5b6d215` (13 cases): the jbuf cases
+  (`dry_burst`, `dry_burst_then_late`, `dry_answer`, `dry_then_late`,
+  `dry_pause`: bursts of 1 to 5, both timestamp shapes, both laws' fill
+  and L16), `chappe_mix_plc_tests:dry_test`, and through the leg
+  `first_loss_is_silent` (rewritten: 12 plays on its own tick),
+  `burst_plays_on_its_tick`, `burst_of_five`, `late_after_a_loss`,
+  `pauses_after_a_loss`, `cn_pause_after_a_loss` and the seeded loss,
+  now in both shapes, asserting every packet plays on its own tick and
+  each lost one counts once.
+- Existing cases that leaned on a loss growing the prefill: the two
+  review cases (`cn_right_after_a_loss`, `cn_two_frames_after_a_loss`)
+  need the buffer two frames behind, now from 5 and 6 sent late with 7;
+  `chappe_mix_rfc_SUITE`'s `two_lost/1` sends 3 a slot late so the
+  buffer grows its slack from lateness, and the octet cases accept up to
+  three faded ticks after the last packet: on a stream that has lost
+  one, the end of the stream looks like a loss until a packet says
+  otherwise.
+- Digests: GOLDEN moved (`6310f464` to `5b02f9b2`; the buffer streams
+  that run dry on a loss play the next frames a tick earlier and drop 1
+  to 3 frames fewer), GOLDEN_TICK moved (`7ec6f87d` to `d90900b2`).
+  GOLDEN_TICK_CLEAN, the quiet and pauses digests at both rates,
+  SCHEDULES and both `no_loss_is_unchanged` cases keep their bytes.
+- Mutations, each caught: no prefill restore (12 cases: four jbuf cases,
+  all but `dry_burst_then_late`, which is the run that keeps its
+  prefill; the six new leg cases; the seeded loss; GOLDEN_TICK); no skip
+  (14: all five jbuf cases, the leg cases, the seeded loss, GOLDEN and
+  GOLDEN_TICK); `lossy` always true (16: three jbuf cases, the six leg
+  cases, the two review cases, `stand_in_pause`, `no_loss_schedules`,
+  GOLDEN_TICK and the quiet and pauses digests); `lossy` never set (9:
+  `dry_answer`, `dry_then_late`, `dry_pause`, `burst_plays_on_its_tick`,
+  `burst_of_five`, `late_after_a_loss`, `pauses_after_a_loss`, the
+  seeded loss, GOLDEN_TICK).
+- Limits: a dry run stuck on a packet partly played (10 or 30 ms
+  packets) reads as late, as before; a packet reordered behind a burst
+  while the buffer is dry is dropped late; on a stream that has lost a
+  packet, a late packet costs up to two concealed ticks and is
+  cross-faded in, and a quiet pause or the stream's end up to three
+  faded ticks; a call's first loss that runs the buffer dry stays
+  silent.
+- Cost, void (PERF.md, "2026-12-02: telling loss from lateness in the
+  jitter buffer"): 0.23 us on the tick that tells a run apart, once a
+  run; a tick with its frame unchanged.
+
+### Second review: the delay a grown prefill kept, frames partly held, sequence jumps
+
+- The shape rtpengine sends is from the traces of QUALITY.md (2026-12-01
+  and 02, "What loss does to a 16 kHz room"), as #118 words it: in a
+  G.722 trial of the first new block, rtpengine received 576 of alice's
+  packets, 24 lost in bursts, and sent the room 575 L16 packets, nothing
+  for the lost time; the packet after a burst of k keeps the gap in its
+  sequence number (k + 1) but carries a timestamp one frame (320) after
+  the previous one, and arrives (k + 1) x 20 ms after it; the Opus
+  trials do the same.
+- A grown prefill with consistent timestamps still added delay. A
+  sender a frame ahead (prefill 2) runs dry for one tick fewer than the
+  burst; the skip left the burst's last frame to play as lost, but the
+  restored prefill's gate counted only the packet, so it waited a tick
+  more: 14 played two ticks after it came for the rest of the call, and a
+  second burst at depth 3 trimmed a good packet. The reasoning above for
+  going back through the gate had only looked at rtpengine's shape. The
+  lost time known to play before the packet now counts toward the gate
+  (`gate/2`, the Ahead of `lost_run/3`): both shapes keep their lag
+  (`dry_burst_behind`, `burst_behind`, two bursts at depth 3).
+- With 10 or 30 ms packets a dry run was always taken as late: the
+  packet the frame had partly read stayed in the buffer and was taken
+  for the next one. The dry run now keeps its edge, the end, sequence
+  number and size of the packet the held audio ends with, and the first
+  packet past it decides. The skip is no longer a move of the playout
+  point and of `prev`, which only worked with nothing held: `frame/9`
+  skips the paid lost time at the gap before that packet (`skip_to/4`).
+  The prefill goes back when the run lasted no more whole ticks than the
+  held part and the missing time. The held real part still plays, so
+  the stream is that much later, under a frame, from then on
+  (`dry_partial_frame`, both laws and L16).
+- A sequence number that jumped by 20000 with the timestamps going on
+  counted 20002 lost and marked the stream lossy. A dry run now counts
+  as loss only when the missing time is within the run's time and the
+  depth; past that it is a pause, as before (`seq_jump_is_not_a_burst`:
+  2 lost, as on main). Not changed: in rtpengine's shape, a pause whose
+  comfort noise never reaches the mixer (the audio after it a sequence
+  number on by two, a frame on in time) counts 1 lost and marks the
+  stream lossy, so the next pause may get its faded ticks.
+- The prefill 1 path of the octet cases is back as its own case
+  (`chappe_mix_rfc_SUITE:loss_at_prefill_one`, `two_lost/1`'s input
+  before the change): every packet B hears is the frame, a tick of its
+  fade, or the frame faded back in, all 48 frames come.
+- `lossy` and the skip are one field, `loss` (the last dry run that was
+  loss and what it skipped, none since a pause): they are set and
+  cleared together, and the record stays within elvis's 25 fields. A
+  pause clears it only on a later dry run, after the gap it skips has
+  played.
+- Seen failing first, on `de9f1759`: `dry_burst_behind`,
+  `seq_jump_is_not_a_burst`, `dry_partial_frame` and the leg's
+  `burst_behind`.
+- Mutations, each caught: no prefill restore (13), no skip (17), `lossy`
+  always true (18), `lossy` never set (11), as before with the new cases
+  among them (lossy always true and never set now mutate when the
+  stream says dry); no credit for the lost time ahead (3: `dry_burst_behind`,
+  `burst_behind`, GOLDEN_TICK); deciding from the first packet past the
+  playout point instead of the edge (3: `dry_partial_frame`, GOLDEN,
+  GOLDEN_TICK); no bound on a run's loss (1: `seq_jump_is_not_a_burst`).
+- Digests: GOLDEN `5b02f9b2` to `cebc17be` (three buffer streams with
+  partly held frames: a lost frame skipped, the frames after it a tick
+  earlier), GOLDEN_TICK `d90900b2` to `034b5b84` (its 10 and 30 ms
+  packets). The clean, quiet and pauses digests, SCHEDULES and both
+  `no_loss_is_unchanged` cases keep their bytes.
+- Still left: a call's first loss that runs the buffer dry is silent; a
+  packet reordered behind a burst while the buffer is dry is dropped,
+  counted lost and late.
