@@ -58,12 +58,9 @@
 %% be within 3 dB of that, an absent one 40 dB below it
 -define(PRESENT, -18.0).
 -define(ABSENT, -54.7).
-%% Under loss on one leg, its concealment (a faded repeat whose start is
-%% blended at every frame edge) spreads a little of its tone around it:
-%% 600 Hz away it reads -61 to -55 dB in the windows it conceals, and
-%% -123 dB in the others. A leak of a listener's own audio reads near
-%% -15 dB.
--define(ABSENT_CONCEALED, -50.0).
+%% A listener's own tone may read this much above its mirror (see
+%% assert_own_not_leaked/4)
+-define(OWN_OVER_MIRROR, 10.0).
 -define(LO, {127, 0, 0, 1}).
 
 all() ->
@@ -258,7 +255,7 @@ loss_on_one_leg(Config) ->
     C = join(Conf, 1700, #{loss => 0.05}),
     listen([A, B, C], 2000),
     assert_hears(A, [1100, 1700], [440]),
-    assert_hears(B, [440, 1700], [1100], ?ABSENT_CONCEALED),
+    assert_own_not_leaked(B, [440, 1700], 1100, 2300),
     #{lost := Lost} = leg_stats(Conf, leg(C)),
     ?assert(Lost > 0),
     close(Conf, [A, B, C]).
@@ -1568,12 +1565,9 @@ last_window_ok({P, Present, Absent}) ->
 %% Judged by chappe_mix_test_tone:hears/3: an absent tone must be absent
 %% from every 200 ms window, a present one present in 70% of them. Timing
 %% is measured by the bench arms on a quiet box, not here.
-assert_hears(Ep, Present, Absent) ->
-    assert_hears(Ep, Present, Absent, ?ABSENT).
-
-assert_hears({Pid, _, _}, Present, Absent, AbsentDb) ->
+assert_hears({Pid, _, _}, Present, Absent) ->
     case
-        chappe_mix_test_tone:hears(Pid, {?PRESENT, AbsentDb}, {Present, Absent})
+        chappe_mix_test_tone:hears(Pid, {?PRESENT, ?ABSENT}, {Present, Absent})
     of
         {ok, Windows} ->
             ct:log("hears ~p, per window: ~p", [Present, Windows]);
@@ -1581,6 +1575,39 @@ assert_hears({Pid, _, _}, Present, Absent, AbsentDb) ->
             ct:log("hears ~p, per window: ~p", [Present, Windows]),
             ct:fail(Reason)
     end.
+
+%% The listener hears Present and not its own tone Own, while another
+%% leg's tone is concealed. Concealment (a faded repeat whose start is
+%% blended at every frame edge) spreads a little of the concealed tone
+%% around it, the same on both sides, so Own, below it, can read above
+%% ?ABSENT in the windows it conceals (-61 to -50 dB seen, 2 to 3 dB above Mirror; -123 dB in
+%% the others). Mirror is the frequency as far above the concealed tone
+%% as Own is below it, sent by nobody: in a window where Own reads above
+%% ?ABSENT, it must not read more than ?OWN_OVER_MIRROR dB above Mirror.
+%% A leak of the listener's own audio reads near -15 dB, far above.
+assert_own_not_leaked({Pid, _, _}, Present, Own, Mirror) ->
+    {Ok, Windows} =
+        case
+            chappe_mix_test_tone:hears(
+                Pid, {?PRESENT, 0.0}, {Present, [Own, Mirror]}
+            )
+        of
+            {ok, Ws} -> {ok, Ws};
+            {error, Reason, Ws} -> {Reason, Ws}
+        end,
+    ct:log("hears ~p, own ~p, mirror ~p, per window: ~p", [
+        Present, Own, Mirror, Windows
+    ]),
+    ?assertEqual(ok, Ok),
+    Leaks = [
+        {leaked, Own, O, Mirror, M}
+     || Levels <- Windows,
+        {_, O} <- [lists:keyfind(Own, 1, Levels)],
+        {_, M} <- [lists:keyfind(Mirror, 1, Levels)],
+        O >= ?ABSENT,
+        O - M > ?OWN_OVER_MIRROR
+    ],
+    ?assertEqual([], Leaks).
 
 leg_stats(Conf, Leg) ->
     [S] = [S || #{id := Id} = S <- chappe_mix:legs(Conf), Id =:= Leg],
