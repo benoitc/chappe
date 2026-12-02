@@ -84,6 +84,8 @@ for m in sch_netem sch_prio cls_u32; do
         fail "no $m in Linux $K (hd.sh -I needs it)"
     fi
 done
+grep -qs '"userland-proxy": *false' /etc/docker/daemon.json ||
+    echo "warning: docker's userland proxy is on: load and capacity publish 2000 ports (README)"
 echo "host: ${PRETTY_NAME:-?} $(uname -m), $(nproc) cpus, $(awk '/MemTotal/ { printf "%.0f GB", $2 / 1048576 }' /proc/meminfo), docker $(docker version --format '{{.Server.Version}}')"
 
 step "2. OTP $OTP_VSN"
