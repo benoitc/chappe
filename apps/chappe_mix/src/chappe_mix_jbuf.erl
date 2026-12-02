@@ -29,16 +29,19 @@
 %% that is not audio (comfort noise, an RFC 4733 event: stand_in/3) is not
 %% missing audio: its sequence number is skipped like the pause it is.
 %%
-%% When the buffer runs dry while playing, the next packet tells what the
-%% dry ticks were (told/2). Audio packets missing before it, whose time
-%% starts at the playout point or before it, make them loss: the time
-%% waited dry pays for as much of the missing audio, which is skipped
-%% instead of played again, and the burst counts as lost. This holds
-%% whether the timestamps keep the lost packets' time (a G.711 leg
-%% rtpengine passes through) or leave it out (what rtpengine sends when
-%% it transcodes). Otherwise the dry ticks were a late packet or a pause.
-%% Once a dry run was loss, the first tick of the next one says dry
-%% (pop_why/1), until a pause comes.
+%% When the buffer runs dry while playing, the first packet past what it
+%% held then tells what the dry ticks were (told/2). Audio packets
+%% missing before it, whose time starts where the held audio ends or
+%% before, make them loss: the time waited dry pays for as much of the
+%% missing audio, which is skipped instead of played, the rest plays as
+%% lost and counts toward the prefill, so the stream keeps its delay; the
+%% burst counts as lost. This holds whether the timestamps keep the lost
+%% packets' time (a G.711 leg rtpengine passes through) or leave it out
+%% (what rtpengine sends when it transcodes: QUALITY.md, "What loss does
+%% to a 16 kHz room"). Otherwise the dry ticks were a late packet or a
+%% pause, and so is a sequence number that jumped by more than the run's
+%% time and the depth. Once a dry run was loss, the first tick of the
+%% next one says dry (pop_why/1), until a pause comes.
 %%
 %% Playout starts once `prefill' frames' worth of samples are buffered,
 %% and again after an underrun. The prefill starts at one frame and grows
@@ -113,12 +116,22 @@
     stood = [] :: [integer()],
     starts = [] :: [integer()],
     %% the buffer ran dry while playing: {ticks without a frame since,
-    %% the prefill and the steady count before}, until a packet tells
-    %% what the run was (told/2)
-    dry = none :: none | {pos_integer(), pos_integer(), non_neg_integer()},
-    %% a dry run of this stream was loss, and no pause came since
-    lossy = false :: boolean()
+    %% the prefill and the steady count before, the edge: what was
+    %% buffered then}, until a packet past the edge tells what the run
+    %% was (told/2)
+    dry = none ::
+        none
+        | {pos_integer(), pos_integer(), non_neg_integer(), edge()},
+    %% the last dry run that was loss, none before one and since a pause:
+    %% {Seq, Samples}, the lost time before packet Seq it paid for,
+    %% skipped instead of played (frame/9). While it is set, the stream
+    %% says dry on the first tick it runs dry on.
+    loss = none :: none | {integer(), non_neg_integer()}
 }).
+
+%% The end of the audio buffered when a dry run began, and the extended
+%% sequence number and samples of the packet it ends with.
+-type edge() :: {integer(), integer(), non_neg_integer()}.
 
 -opaque jbuf() :: #jbuf{}.
 
@@ -260,17 +273,19 @@ pop(J0) ->
     {binary() | {start, binary()} | lost | pause | wait | dry, jbuf()}.
 pop_why(#jbuf{next = undefined} = J) ->
     {wait, J};
-pop_why(#jbuf{playing = false, dry = {_, _, _}, prev = {_, _}} = J) ->
-    gate(told(next_chunk(J), J));
+pop_why(#jbuf{playing = false, dry = {_, _, _, {_, ESeq, _}}} = J) ->
+    {Ahead, J1} = told(past(ESeq, J), J),
+    gate(Ahead, J1);
 pop_why(#jbuf{playing = false} = J) ->
-    gate(J);
+    gate(0, J);
 pop_why(J) ->
     steady(play(J)).
 
-%% Playout starts, or resumes, once the prefill is buffered; a tick short
-%% of it waits, and counts toward a dry run.
-gate(#jbuf{prefill = Prefill, frame = F} = J) ->
-    case buffered(J) < Prefill * F of
+%% Playout starts, or resumes, once the prefill is buffered, Ahead being
+%% lost time known to play before the buffered packets (lost_run/3); a
+%% tick short of it waits, and counts toward a dry run.
+gate(Ahead, #jbuf{prefill = Prefill, frame = F} = J) ->
+    case buffered(J) + Ahead < Prefill * F of
         true -> {waits(J), dry_tick(underrun_tick(J))};
         false -> steady(play(J#jbuf{dry = none}))
     end.
@@ -330,9 +345,10 @@ next_frame(#jbuf{next = Next, chunks = Chunks, prev = Prev} = J) ->
     Sorted = lists:keysort(1, maps:to_list(Chunks)),
     frame(Sorted, Next, J#jbuf.frame, Prev, fmt(J), [], false, false, false).
 
-%% {fill octet, octets per sample, stand-ins}, what frame/9 fills with.
+%% {fill octet, octets per sample, stand-ins, loss}, what frame/9 fills
+%% and skips with.
 fmt(J) ->
-    {J#jbuf.fill, J#jbuf.width, J#jbuf.stood}.
+    {J#jbuf.fill, J#jbuf.width, J#jbuf.stood, J#jbuf.loss}.
 
 assemble(#jbuf{chunks = Chunks} = J) ->
     case next_frame(J) of
@@ -359,7 +375,7 @@ assemble(#jbuf{chunks = Chunks} = J) ->
 
 %% The tick the buffer runs dry on waits, as on a pause or a late packet,
 %% unless the stream's last dry run was loss: then it says dry.
-first_dry(wait, #jbuf{lossy = true}) -> dry;
+first_dry(wait, #jbuf{loss = {_, _}}) -> dry;
 first_dry(Why, _J) -> Why.
 
 %% A lost frame plays as a pause when a packet that was not audio comes
@@ -469,8 +485,9 @@ frame(
     [{Ts, {Seq, _, _}} | _] = Chunks, Pos0, Need, Prev, Fill, Acc, Taken, F, Jm
 ) ->
     %% a gap: a pause in the sender's talk is skipped, lost packets are
-    %% filled for their own time only
-    Pos = max(Pos0, resume_at(Ts, Seq, Prev, Fill)),
+    %% filled for their own time only, less what a dry run paid for
+    Resume = resume_at(Ts, Seq, Prev, Fill),
+    Pos = max(Pos0, skip_to(Ts, Seq, Resume, Fill)),
     N = min(Need, Ts - Pos),
     Gap = gap(N, Fill),
     frame(
@@ -482,7 +499,7 @@ frame(
         [Gap | Acc],
         Taken,
         F orelse N > 0,
-        Jm orelse Pos > Pos0
+        Jm orelse Resume > Pos0
     ).
 
 %% Where the stream picks up again before the packet at Ts: its own
@@ -491,16 +508,22 @@ frame(
 %% audio: its time is a pause, skipped like one.
 resume_at(Ts, _Seq, undefined, _Fmt) ->
     Ts;
-resume_at(Ts, Seq, {PSeq, PDur}, {_Fill, _W, Stood}) ->
+resume_at(Ts, Seq, {PSeq, PDur}, {_Fill, _W, Stood, _Skip}) ->
     Pause = length(stood(PSeq, Seq, Stood)),
     Ts - max(0, Seq - PSeq - 1 - Pause) * PDur.
 
-%% N samples from sample Off of a payload, Fmt being {fill octet, octets
-%% per sample, stand-ins}; a payload shorter than its duration (push/4)
-%% is silence past its end.
-samples(Bin, Off, N, {_Fill, W, _}) when (Off + N) * W =< byte_size(Bin) ->
+%% Past the lost time before the packet Seq at Ts that a dry run paid for
+%% (lost_run/3), from Resume, where that lost time starts.
+skip_to(Ts, Seq, Resume, {_Fill, _W, _Stood, {Seq, Paid}}) ->
+    min(Ts, Resume + Paid);
+skip_to(_Ts, _Seq, Resume, _Fmt) ->
+    Resume.
+
+%% N samples from sample Off of a payload, Fmt being fmt/1's; a payload
+%% shorter than its duration (push/4) is silence past its end.
+samples(Bin, Off, N, {_Fill, W, _, _}) when (Off + N) * W =< byte_size(Bin) ->
     binary:part(Bin, Off * W, N * W);
-samples(Bin, Off, N, {Fill, W, _}) when Off * W < byte_size(Bin) ->
+samples(Bin, Off, N, {Fill, W, _, _}) when Off * W < byte_size(Bin) ->
     Have = byte_size(Bin) - Off * W,
     <<
         (binary:part(Bin, Off * W, Have))/binary,
@@ -510,7 +533,7 @@ samples(_Bin, _Off, N, Fmt) ->
     gap(N, Fmt).
 
 %% N samples of silence
-gap(N, {Fill, W, _}) ->
+gap(N, {Fill, W, _, _}) ->
     binary:copy(<<Fill>>, N * W).
 
 played(Pos, Prev, Chunks, J) ->
@@ -525,83 +548,135 @@ played(Pos, Prev, Chunks, J) ->
     }.
 
 %% The buffer ran dry while playing: the prefill grows, and a dry run
-%% starts that the next packet tells apart (told/2).
+%% starts that the first packet past what is buffered tells apart
+%% (told/2).
 underrun(#jbuf{prefill = Prefill0, steady = Steady0} = J) ->
     Prefill = min(Prefill0 + 1, max(1, J#jbuf.depth - 1)),
     underrun_tick(J#jbuf{
         playing = false,
         prefill = Prefill,
         steady = 0,
-        dry = {1, Prefill0, Steady0}
+        dry = dry_run(edge(J), Prefill0, Steady0)
     }).
 
+dry_run(none, _Prefill0, _Steady0) -> none;
+dry_run(Edge, Prefill0, Steady0) -> {1, Prefill0, Steady0, Edge}.
+
+%% The edge of what is buffered: {end, sequence number, samples} of the
+%% packet the buffered audio ends with, the one last played when nothing
+%% is (it ends at the playout point); none when there is neither.
+edge(#jbuf{next = Next, chunks = Chunks, prev = Prev}) ->
+    From =
+        case Prev of
+            {PSeq, PDur} -> {Next, PSeq, PDur};
+            undefined -> none
+        end,
+    maps:fold(
+        fun
+            (Ts, {Seq, _, Dur}, Acc) when Ts + Dur > Next ->
+                max_edge({Ts + Dur, Seq, Dur}, Acc);
+            (_Ts, _Chunk, Acc) ->
+                Acc
+        end,
+        From,
+        Chunks
+    ).
+
+max_edge(E, none) -> E;
+max_edge(E, Acc) -> max(E, Acc).
+
+%% The timestamp and sequence number of the first packet past the edge's,
+%% ESeq, {infinity, infinity} when none has come.
+past(ESeq, #jbuf{chunks = Chunks}) ->
+    maps:fold(
+        fun
+            (Ts, {Seq, _, _}, Min) when Seq > ESeq -> min({Ts, Seq}, Min);
+            (_Ts, _Chunk, Min) -> Min
+        end,
+        {infinity, infinity},
+        Chunks
+    ).
+
 %% A tick waited out after the buffer ran dry counts toward the run.
-dry_tick(#jbuf{dry = {Ticks, Prefill0, Steady0}} = J) ->
-    J#jbuf{dry = {Ticks + 1, Prefill0, Steady0}};
+dry_tick(#jbuf{dry = {Ticks, Prefill0, Steady0, Edge}} = J) ->
+    J#jbuf{dry = {Ticks + 1, Prefill0, Steady0, Edge}};
 dry_tick(J) ->
     J.
 
 %% ---- telling a dry run apart ----
 
-%% The first packet past the playout point after the buffer ran dry, at
-%% Ts with sequence number Seq (next_chunk/1), tells what the dry ticks
-%% were. Owed is the time of the audio packets missing between the last
-%% one played and it, stand-ins not counted (resume_at/4); Ts - Owed is
-%% where its audio would resume had they come.
+%% The first packet past the edge of what was buffered when the buffer
+%% ran dry (past/2), at Ts with sequence number Seq, tells what the dry
+%% ticks were. Owed is the time of the audio packets missing between the
+%% edge's packet and it, stand-ins not counted (resume_at/4); Ts - Owed
+%% is where its audio would resume had they come. Returns the lost time
+%% known to play before it (lost_run/3), 0 when none.
 %%
-%%   - a pause: a packet that was not audio came after the last one
-%%     played, the packet has the marker bit, its timestamp moved on with
-%%     the next sequence number, or it moved on by more than Owed. The
-%%     buffer goes on as before, and the stream no longer says dry;
-%%   - late: no audio missing, the packet at the playout point or behind
-%%     it. The buffer goes on as before;
-%%   - loss: audio missing, and its time starts at the playout point or
-%%     before it (lost_run/3).
+%%   - a pause: a packet that was not audio came after the edge's, the
+%%     packet has the marker bit, its timestamp moved on past the edge
+%%     with the next sequence number, it moved on by more than Owed, or
+%%     Owed is more than the run's time and the depth: a sequence number
+%%     that jumped, not a burst. The buffer goes on as before, and the
+%%     stream no longer says dry;
+%%   - late: no audio missing, the packet at the edge or behind it. The
+%%     buffer goes on as before;
+%%   - loss: audio missing, and its time starts at the edge or before
+%%     it (lost_run/3).
 told({infinity, _}, J) ->
-    J;
-told({Ts, Seq}, #jbuf{prev = {PSeq, _} = Prev} = J) ->
+    {0, J};
+told({Ts, Seq}, #jbuf{dry = {_, _, _, {_, ESeq, EDur}}} = J) ->
     Paused =
-        stood(PSeq, Seq, J#jbuf.stood) =/= [] orelse
+        stood(ESeq, Seq, J#jbuf.stood) =/= [] orelse
             lists:member(Seq, J#jbuf.starts),
-    dry_was(Paused, Ts, Ts - resume_at(Ts, Seq, Prev, fmt(J)), J).
+    Owed = Ts - resume_at(Ts, Seq, {ESeq, EDur}, fmt(J)),
+    dry_was(Paused, {Ts, Seq}, Owed, J).
 
-dry_was(true, _Ts, _Owed, J) ->
-    J#jbuf{dry = none, lossy = false};
-dry_was(false, Ts, Owed, #jbuf{next = Next} = J) when
-    Owed > 0, Ts - Owed =< Next
+dry_was(true, _At, _Owed, J) ->
+    {0, J#jbuf{dry = none, loss = none}};
+dry_was(
+    false, {Ts, _} = At, Owed, #jbuf{dry = {Ticks, _, _, {End, _, _}}} = J
+) when
+    Owed > 0, Ts - Owed =< End, Owed =< (Ticks + J#jbuf.depth) * J#jbuf.frame
 ->
-    lost_run(Ts, Owed, J);
-dry_was(false, Ts, 0, #jbuf{next = Next} = J) when Ts =< Next ->
-    J#jbuf{dry = none};
-dry_was(false, _Ts, _Owed, J) ->
-    J#jbuf{dry = none, lossy = false}.
+    lost_run(At, Owed, J);
+dry_was(false, {Ts, _}, 0, #jbuf{dry = {_, _, _, {End, _, _}}} = J) when
+    Ts =< End
+->
+    {0, J#jbuf{dry = none}};
+dry_was(false, _At, _Owed, J) ->
+    {0, J#jbuf{dry = none, loss = none}}.
 
-%% A dry run that was loss. The ticks waited dry paid for up to Owed of
-%% the missing time: that much is skipped instead of played again, and
-%% the playout point moves to where the rest of it starts, never back
-%% (rtpengine leaves a lost packet's time out of the timestamps: the
-%% packet after a burst sits at the playout point, nothing missing before
-%% it in time). The missing time that will not play counts as lost, the
-%% rest counts as it plays. When the dry ticks paid no more than the loss,
-%% the prefill and the steady count go back to what they were: a loss is
-%% not lateness and adds no delay. A longer run was lateness too, and
-%% keeps the grown prefill.
-lost_run(Ts, Owed, #jbuf{dry = {Ticks, Prefill0, Steady0}} = J) ->
-    #jbuf{next = Next, prev = {PSeq, PDur}, frame = F} = J,
+%% A dry run that was loss, Owed of audio missing before the packet Seq
+%% at Ts. The ticks waited dry paid for up to Owed of it: that much is
+%% skipped instead of played (skip_to/4), so the loss adds no delay; the
+%% rest, the Ahead returned, plays as lost before the packet and counts
+%% toward the prefill (gate/2), so the stream keeps the lag it had.
+%% rtpengine leaves a lost packet's time out of the timestamps: the
+%% packet after a burst then starts at the edge, nothing missing before
+%% it in time, and Ahead is 0. The missing time that will not play counts
+%% as lost, the rest counts as it plays. When the run lasted no longer
+%% than the audio it waited on (the edge's packet past the playout point
+%% and the missing time, in whole ticks), the prefill and the steady
+%% count go back to what they were: a loss is not lateness. A longer run
+%% was lateness too, and keeps the grown prefill.
+lost_run({Ts, Seq}, Owed, #jbuf{dry = {Ticks, Prefill0, Steady0, Edge}} = J) ->
+    #jbuf{next = Next, frame = F} = J,
+    {End, _, _} = Edge,
     Paid = Ticks * F,
     Skip = min(Owed, Paid),
-    Pos = max(Next, Ts - (Owed - Skip)),
+    Ahead = max(0, Ts - max(End, Ts - Owed + Skip)),
     J1 = J#jbuf{
-        next = Pos,
-        prev = {PSeq + Skip div PDur, PDur},
-        lost = J#jbuf.lost + (Owed - max(0, Ts - Pos)) div F,
-        lossy = true,
+        loss = {Seq, Skip},
+        lost = J#jbuf.lost + ceil_div(Owed - Ahead, F),
         dry = none
     },
-    case Paid =< Owed of
-        true -> J1#jbuf{prefill = Prefill0, steady = Steady0};
-        false -> J1
+    case Paid =< ceil_div(End - Next + Owed, F) * F of
+        true -> {Ahead, J1#jbuf{prefill = Prefill0, steady = Steady0}};
+        false -> {Ahead, J1}
     end.
+
+ceil_div(A, B) ->
+    (A + B - 1) div B.
 
 %% An empty tick counts once the stream has played.
 underrun_tick(#jbuf{started = true} = J) ->
@@ -647,7 +722,7 @@ restart(Ssrc, Seq, Ts, Payload, Dur, J) ->
         stood = [],
         starts = [],
         dry = none,
-        lossy = false,
+        loss = none,
         received = J#jbuf.received + 1
     }.
 
@@ -665,6 +740,7 @@ trim(Dur, #jbuf{depth = Depth, chunks = Chunks, frame = F} = J) ->
                 chunks = Rest,
                 next = lists:min(maps:keys(Rest)),
                 prev = undefined,
+                dry = none,
                 dropped = J#jbuf.dropped + 1
             });
         false ->

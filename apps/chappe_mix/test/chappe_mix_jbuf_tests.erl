@@ -447,3 +447,152 @@ dry_pause_test() ->
         end
      || Fmt <- dry_fmts(), Shape <- shapes()
     ].
+
+%% A sender a frame ahead of the playout (5 comes with 6, so the prefill
+%% grows to 2 and every packet plays a tick after it comes) loses 11 to
+%% 13, then 31 to 33. Each burst runs the buffer dry for one tick fewer
+%% than it lost. In both shapes every packet that came still plays a
+%% tick after it came: the bursts add no delay and nothing is dropped,
+%% at the depth of 3.
+dry_burst_behind_test() ->
+    [
+        begin
+            Lost = [11, 12, 13, 31, 32, 33],
+            {Outs, J} = dry_run(Fmt, later(5, sent(45, Lost, Shape))),
+            [
+                ?assertEqual(
+                    frame_of(Fmt, T), lists:nth(T + 1, Outs), {Fmt, Shape, T}
+                )
+             || T <- lists:seq(5, 44), not lists:member(T, Lost)
+            ],
+            ?assertMatch(
+                #{lost := 6, dropped := 0, prefill := 2, late := 0},
+                chappe_mix_jbuf:stats(J),
+                {Fmt, Shape}
+            )
+        end
+     || Fmt <- dry_fmts(), Shape <- shapes()
+    ].
+
+%% A sequence number that jumps far while the timestamps go on is not a
+%% burst: what a dry run counts is bounded by the time it lasted. The
+%% sender renumbers its packets by 20000 after a two tick gap: two frames
+%% count as lost, as before, and the stream is not taken for one that
+%% loses packets: when it runs dry at its end, it waits.
+seq_jump_is_not_a_burst_test() ->
+    [
+        begin
+            Jump = [[{S + 20000, S}] || S <- lists:seq(13, 20)],
+            Plan =
+                sent(10, [], consistent) ++ [[], []] ++ Jump ++
+                    lists:duplicate(5, []),
+            {Outs, J} = dry_run(Fmt, Plan),
+            ?assertMatch(#{lost := 2}, chappe_mix_jbuf:stats(J), Fmt),
+            ?assertEqual(wait, lists:last(Outs), Fmt),
+            ?assertNot(lists:member(dry, Outs), Fmt)
+        end
+     || Fmt <- dry_fmts()
+    ].
+
+%% ---- packets of 10 and 30 ms ----
+
+%% Packets 1 to N of Dur samples, packet I at timestamp (I - 1) x Dur,
+%% each pushed before the tick whose frame first needs it, so the buffer
+%% is one frame deep, then four ticks without one; those of Lost never
+%% sent. Every sample of packet I is I. pop_why/1 on each tick, the
+%% buffer at the tick the last packet came, and at the end.
+in_phase_run({_, F, _} = Fmt, N, Dur, Lost) ->
+    Last = (N - 1) * Dur div F,
+    Plan = [
+        [
+            I
+         || I <- lists:seq(1, N),
+            not lists:member(I, Lost),
+            (I - 1) * Dur div F =:= K
+        ]
+     || K <- lists:seq(0, Last + 4)
+    ],
+    {Ticks, J} = lists:mapfoldl(
+        fun(Seqs, J0) ->
+            {Out, J1} = chappe_mix_jbuf:pop_why(
+                lists:foldl(
+                    fun(I, Acc) ->
+                        chappe_mix_jbuf:push(
+                            1, I, (I - 1) * Dur, samples_of(Fmt, I, Dur), Acc
+                        )
+                    end,
+                    J0,
+                    Seqs
+                )
+            ),
+            {{Out, J1}, J1}
+        end,
+        dry_new(Fmt),
+        Plan
+    ),
+    {[Out || {Out, _} <- Ticks], element(2, lists:nth(Last + 1, Ticks)), J}.
+
+samples_of({_, _, 1}, I, Dur) -> binary:copy(<<I>>, Dur);
+samples_of({_, _, 2}, I, Dur) -> binary:copy(<<I:16>>, Dur).
+
+%% The samples a run played, frame after frame, as packet numbers, a
+%% sample of fill as fill; ticks without a frame left out.
+played_samples(Fmt, Outs) ->
+    lists:append([labels(Fmt, P) || O <- Outs, P <- frame_bytes(O)]).
+
+frame_bytes({start, P}) -> [P];
+frame_bytes(P) when is_binary(P) -> [P];
+frame_bytes(_Why) -> [].
+
+labels({Fill, _, 1}, P) -> [label(Fill, S) || <<S>> <= P];
+labels({Fill, _, 2}, P) -> [label(Fill, S) || <<S:16>> <= P].
+
+label(Fill, Fill) -> fill;
+label(_Fill, S) -> S.
+
+%% A sender of 10 or 30 ms packets, one frame deep, loses one: the
+%% second half of a frame (10 ms), or one that starts inside a frame or
+%% on its edge (30 ms). The buffer runs dry on a frame it has part of, or
+%% none of, and the packet after the loss tells it, as with 20 ms
+%% packets: the prefill does not grow, the lost time is not all played,
+%% every sample of every packet that came plays once and in order, and
+%% the stream says dry when it runs dry at its end. The real part of the
+%% frame it ran dry on still plays: it is late by that much, under a
+%% frame, and the buffer holds it from then on, so the stream ends
+%% inside a frame.
+dry_partial_frame_test() ->
+    [
+        begin
+            {_, F, _} = Fmt,
+            Dur = Halves * F div 2,
+            Case = {Fmt, Dur, Lost},
+            {_, CleanAtLast, _} = in_phase_run(Fmt, N, Dur, []),
+            {Outs, AtLast, J} = in_phase_run(Fmt, N, Dur, Lost),
+            Sent = lists:append([
+                lists:duplicate(Dur, I)
+             || I <- lists:seq(1, N), not lists:member(I, Lost)
+            ]),
+            Played = played_samples(Fmt, Outs),
+            Real = [S || S <- Played, S =/= fill],
+            %% the stream ends inside a frame, which never plays half
+            %% silent: less than a frame stays in the buffer
+            ?assert(lists:prefix(Real, Sent), Case),
+            ?assert(length(Sent) - length(Real) < F, Case),
+            ?assert(length([x || fill <- Played]) < Dur, Case),
+            ?assertMatch(
+                #{prefill := 1}, chappe_mix_jbuf:stats(CleanAtLast), Case
+            ),
+            ?assertMatch(
+                #{prefill := 1}, chappe_mix_jbuf:stats(AtLast), Case
+            ),
+            ?assertMatch(
+                #{dropped := 0, late := 0}, chappe_mix_jbuf:stats(J), Case
+            ),
+            #{lost := Gone} = chappe_mix_jbuf:stats(J),
+            ?assert(Gone >= 1 andalso Gone =< 2, {Case, Gone}),
+            ?assert(lists:member(dry, Outs), Case)
+        end
+     || Fmt <- dry_fmts(),
+        %% packets of Halves half frames
+        {N, Halves, Lost} <- [{60, 1, [42]}, {30, 3, [22]}, {30, 3, [21]}]
+    ].

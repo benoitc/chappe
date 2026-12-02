@@ -15,6 +15,7 @@
 -export([all/0, groups/0, init_per_suite/1, end_per_suite/1]).
 -export([
     g711_octets_through_the_mix/1,
+    loss_at_prefill_one/1,
     unknown_pt_not_mixed/1,
     silence_suppression_resume/1,
     rtcp_on_the_wire/1,
@@ -47,6 +48,7 @@
 all() ->
     [
         g711_octets_through_the_mix,
+        loss_at_prefill_one,
         unknown_pt_not_mixed,
         silence_suppression_resume,
         rtcp_on_the_wire,
@@ -189,6 +191,94 @@ octets_through(Law) ->
     ?assert(Concealed >= 1 andalso Concealed =< 1 + Faded, {Concealed, Faded}),
     ?assert(Lost =:= 2 orelse Dropped > 0, {Lost, Dropped}),
     [gen_udp:close(S) || S <- [SA, SB]].
+
+%% two_lost/1's input as it was before the buffer told a loss from a
+%% late packet: packet 2 lost alone, 3 on its own slot, so after the
+%% call's first loss the buffer stays one frame deep, on a stream that
+%% has lost a packet. Its slots race the mixer's tick, and on a loaded
+%% box a packet that comes just after its tick is late: its tick is
+%% concealed, the packet faded back in and the prefill grown. Every
+%% packet B hears is then the frame, one of the three ticks of its fade
+%% (around 30, after a late packet, after 50), or the frame faded back in
+%% after one to three of them; the 48 frames A sent all come, as they
+%% came or faded in, and 2 and 30 count as lost.
+%% req: R3551-060
+loss_at_prefill_one(_Config) ->
+    [one_deep(Law) || Law <- [ulaw, alaw]].
+
+one_deep(Law) ->
+    {ok, Conf} = chappe_mix:start(#{law => Law}),
+    {SA, PA} = open(),
+    {SB, PB} = open(),
+    {ok, LA, #{port := MA}} = chappe_mix:add_leg(
+        Conf, #{remote => {?LO, PA}}
+    ),
+    {ok, _, _} = chappe_mix:add_leg(Conf, #{remote => {?LO, PB}}),
+    Frame = frame(Law),
+    Pkts = [
+        rtp(#{
+            pt => law_pt(Law),
+            seq => N,
+            ts => N * 160,
+            ssrc => 16#A,
+            payload => Frame
+        })
+     || N <- lists:seq(1, 50)
+    ],
+    [P1, _P2 | Rest] = Pkts,
+    {Mid, [_P30, P31 | After]} = lists:split(27, Rest),
+    stream_slots(
+        SA,
+        {?LO, MA},
+        [[P1], []] ++ [[P] || P <- Mid] ++ [[P31], []] ++ [[P] || P <- After]
+    ),
+    timer:sleep(100),
+    [#{lost := Lost, concealed := Concealed, dropped := Dropped}] = [
+        L
+     || #{id := Id} = L <- chappe_mix:legs(Conf), Id =:= LA
+    ],
+    ok = chappe_mix:stop(Conf),
+    Heard = [P || {_, #{payload := P}} <- rtp_in(drain(SB))],
+    [gen_udp:close(S) || S <- [SA, SB]],
+    Expect = expected(Law, Frame),
+    Silence = binary:copy(silence(Law), 160),
+    Fade = [expected(Law, X) || X <- fade(Law, Frame, 160)],
+    Back = [expected(Law, X) || X <- returns(Law, Frame, 160)],
+    Sound = [P || P <- Heard, P =/= Silence],
+    ct:log("~p: ~p packets, ~p the frame, lost ~p, concealed ~p, dropped ~p", [
+        Law,
+        length(Heard),
+        length([P || P <- Heard, P =:= Expect]),
+        Lost,
+        Concealed,
+        Dropped
+    ]),
+    ?assertEqual([], [
+        P
+     || P <- Sound, not lists:member(P, [Expect | Fade ++ Back])
+    ]),
+    ?assertEqual(
+        48 - Dropped,
+        length([P || P <- Sound, lists:member(P, [Expect | Back])])
+    ),
+    ?assert(Concealed >= 1, Concealed),
+    ?assert(Lost =:= 2 orelse Dropped > 0, {Lost, Dropped}).
+
+%% The frame faded back in after one, two and three concealed ticks.
+returns(Codec, Frame, Samples) ->
+    [
+        lists:last(
+            element(
+                1,
+                lists:mapfoldl(
+                    fun chappe_mix_plc:next/2,
+                    chappe_mix_plc:new(Codec, Samples),
+                    [Frame, lost | lists:duplicate(K - 1, wait)] ++ [Frame]
+                )
+            )
+        )
+     || K <- [1, 2, 3]
+    ].
 
 %% 160 codes over both signs: mu-law 0x00..0x9F, A-law 0x60..0xFF.
 frame(ulaw) -> list_to_binary(lists:seq(0, 159));

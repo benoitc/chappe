@@ -264,6 +264,38 @@ burst_of_five_test() ->
      || {C, R} <- fmts(), Shape <- shapes()
     ].
 
+%% A sender a frame ahead of the playout (5 comes with 6, the prefill
+%% grows to 2) loses 11 to 13, then 31 to 33. In both shapes every
+%% packet that came plays a tick after it came and nothing is dropped.
+%% The first burst is silent; the second, on a stream that has lost
+%% packets, is concealed for three ticks and 34 is cross-faded in.
+burst_behind_test() ->
+    [
+        begin
+            Lost = [11, 12, 13, 31, 32, 33],
+            Plan = chappe_mix_jbuf_tests:later(5, sent(C, R, 45, Lost, Shape)),
+            {Outs, L} = ticks(C, R, leg(1, C, R), Plan),
+            chappe_mix_leg:close(L),
+            [
+                ?assertEqual(
+                    tone(C, R, stamp(T, Lost, Shape)),
+                    lists:nth(T + 1, Outs),
+                    {Shape, T}
+                )
+             || T <- lists:seq(5, 44), not lists:member(T, Lost), T =/= 34
+            ],
+            ?assertEqual([none, none, none], lists:sublist(Outs, 12, 3)),
+            [?assert(is_binary(X), Shape) || X <- lists:sublist(Outs, 32, 3)],
+            crossfaded(C, R, stamp(34, Lost, Shape), lists:nth(35, Outs)),
+            ?assertMatch(
+                #{lost := 6, concealed := 3, dropped := 0, prefill := 2},
+                info(L),
+                Shape
+            )
+        end
+     || {C, R} <- fmts(), Shape <- shapes()
+    ].
+
 %% A late packet on a stream that lost one before: its tick is concealed,
 %% as a loss would be until it comes, it is cross-faded in on the next
 %% tick with the one after it, the prefill grows as for any late packet,

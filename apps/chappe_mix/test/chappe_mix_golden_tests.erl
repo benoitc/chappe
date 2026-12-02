@@ -27,21 +27,25 @@
 %% run that was loss from a late packet: the buffer streams of run/0 lose
 %% packets, and after such a run the frames that follow now play a tick
 %% earlier instead of a frame or more of them being dropped past the
-%% depth. Mix, party and jitter parts are unchanged.
+%% depth (5b02f9b2...), and again when a dry run on a frame partly
+%% buffered (packets of 10 to 30 ms) began to be told from the packet past
+%% it, its lost time skipped. Mix, party and jitter parts are unchanged.
 -define(GOLDEN,
-    <<"5b02f9b2455be94d88174fe838bc8aae603807ff35ff030d88cd09f273824669">>
+    <<"cebc17be073fc5e3462ce5677c8982ebe8746dd7dd01dc9b221d87a4f3acf731">>
 ).
 
 %% digest(tick_run()). Taken on 374b478, the G.711-only mixer, with the
 %% three calls of tick/3 in their form of then (see there), it was
 %% b641b11e...; it moved when legs began to conceal the frames this run
 %% loses (chappe_mix_plc), when comfort noise stopped counting as lost
-%% audio (7ec6f87d...), and when a dry run that was loss stopped adding
+%% audio (7ec6f87d...), when a dry run that was loss stopped adding
 %% delay and a stream that has lost packets began to conceal the tick it
-%% runs dry on; it is now that change's. GOLDEN_TICK_CLEAN and
+%% runs dry on (d90900b2...), and when a dry run on a frame partly
+%% buffered (this run's 10 and 30 ms packets) began to be told apart; it
+%% is now that change's. GOLDEN_TICK_CLEAN and
 %% GOLDEN_TICK_QUIET keep runs with nothing lost on the bytes of before.
 -define(GOLDEN_TICK,
-    <<"d90900b2467e764cf5304a3126baf542f94bc27bd874d8dc534dcc9289b44a99">>
+    <<"034b5b848a873735d4a4faf3f45acecd63ee88393d9dd0105971abf0772f0b92">>
 ).
 
 %% digest(tick_run(quiet)) and digest(tick_run(quiet16)), taken on
