@@ -41,8 +41,10 @@
 %% audio (7ec6f87d...), when a dry run that was loss stopped adding
 %% delay and a stream that has lost packets began to conceal the tick it
 %% runs dry on (d90900b2...), and when a dry run on a frame partly
-%% buffered (this run's 10 and 30 ms packets) began to be told apart; it
-%% is now that change's. GOLDEN_TICK_CLEAN and
+%% buffered (this run's 10 and 30 ms packets) began to be told apart and
+%% the lost time still ahead of the packet began to count toward the
+%% prefill (a grown prefill keeps its lag after a loss); it is now those
+%% changes'. GOLDEN_TICK_CLEAN and
 %% GOLDEN_TICK_QUIET keep runs with nothing lost on the bytes of before.
 -define(GOLDEN_TICK,
     <<"034b5b848a873735d4a4faf3f45acecd63ee88393d9dd0105971abf0772f0b92">>

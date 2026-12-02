@@ -1016,9 +1016,9 @@ of caps.
   the host, which otherwise starts a process per published port.
 - The concealment row of 2026-12-01 asked whether concealment holds the
   quality margins under burst loss: behind rtpengine's transcoding it
-  never runs in a 16 kHz room, because rtpengine sends the mixer a
-  packet for the lost time too (QUALITY.md, "What loss does to a 16 kHz
-  room").
+  never runs in a 16 kHz room: rtpengine's timestamps skip the lost
+  time, so the mixer takes the next packet for a late one (QUALITY.md,
+  "What loss does to a 16 kHz room").
 
 ### 2026-12-02: telling loss from lateness in the jitter buffer, void
 
