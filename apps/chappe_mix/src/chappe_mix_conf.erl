@@ -60,8 +60,9 @@
     rate = 8000 :: chappe_mix_fmt:rate(),
     frame = 160 :: pos_integer(),
     depth :: pos_integer(),
-    %% the tick armed at the millisecond ceiling, and a grown prefill
-    %% giving back a frame that went unused (by default in a 16 kHz room)
+    %% the tick armed at the millisecond ceiling, and a frame of
+    %% jitter-buffer delay that went unused given back (by default in a
+    %% 16 kHz room)
     tick_ceiling :: boolean(),
     prefill_shrink :: boolean(),
     cname :: binary(),

@@ -52,16 +52,20 @@
 %% gives no slack, because the late frame is consumed by the very next
 %% tick.
 %%
-%% When the buffer is made asking for it (new/3, new/4), a prefill that
-%% grew gives a frame back once that frame went unused for 10 s: in a
-%% window of 500 frames played without an underrun, every packet placed
-%% while playing started a frame or more past the playout point (its
-%% lead). The prefill then shrinks by one and the frame is skipped. One
-%% packet with less lead in the window keeps the frame. Either way the
-%% next window starts. A packet placed while the buffer is dry does not
-%% count: the packet after a burst comes at the playout point whatever
-%% the slack. A dry run that was loss keeps the window, as it keeps the
-%% prefill; an underrun that was not starts it over.
+%% When the buffer is made asking for it (new/3, new/4), it gives back a
+%% frame of delay once that frame went unused for 10 s: in a window of
+%% 500 frames played without an underrun, every packet placed while
+%% playing started a frame or more past the playout point (its lead).
+%% The next frame is then skipped, when a whole one is buffered, and a
+%% prefill that grew shrinks by one; so a frame held at a prefill of 1,
+%% by a stream that came a frame earlier, goes too. One packet with less
+%% lead in the window keeps the frame. Either way the next window
+%% starts. A packet placed while the buffer is dry does not count: the
+%% packet after a burst comes at the playout point whatever the slack. A
+%% dry run that was loss keeps the window, as it keeps the prefill; an
+%% underrun that was not, and a new stream, start it over. A stream late
+%% less often than once a window gives the frame back and takes it again
+%% each time: a tick without a frame, then a skipped one.
 %%
 %% push/5 drops a packet that ends before the playout point (late) and,
 %% past the depth (in frames' worth of samples, plus what a packet longer
@@ -80,7 +84,8 @@
 -define(FRAME8, 160).
 %% a jump of more than this many frames restarts the buffer: 60 s
 -define(RESYNC, 3000).
-%% frames played without an underrun before a grown prefill shrinks: 10 s
+%% frames played without an underrun in a window, after which a frame of
+%% delay that went unused is given back: 10 s
 -define(SHRINK, 500).
 %% a shrink window that starts: no frame played, no packet placed
 -define(WINDOW, {0, infinity}).
@@ -116,11 +121,11 @@
     late = 0 :: non_neg_integer(),
     dropped = 0 :: non_neg_integer(),
     underruns = 0 :: non_neg_integer(),
-    %% the window a grown prefill shrinks after (steady/1), and the
-    %% shrinks so far
+    %% the window after which a frame of delay that went unused is given
+    %% back (steady/1), and the frames given back so far
     window = ?WINDOW :: window(),
     shrunk = 0 :: non_neg_integer(),
-    %% whether a grown prefill gives back a frame that went unused
+    %% whether a frame of delay that went unused is given back
     shrink = false :: boolean(),
     %% extended sequence numbers of the stream's packets that were not
     %% audio (stand_in/3), and of those that start a talk spurt
@@ -145,10 +150,10 @@
 %% sequence number and samples of the packet it ends with.
 -type edge() :: {integer(), integer(), non_neg_integer()}.
 
-%% The window a grown prefill shrinks after: the frames played in it, and
-%% the least lead of a packet placed while playing in it, in samples: how
-%% far past the playout point the packet starts (place/6); infinity
-%% before one.
+%% The window after which a frame that went unused is given back: the
+%% frames played in it, and the least lead of a packet placed while
+%% playing in it, in samples: how far past the playout point the packet
+%% starts (place/6); infinity before one.
 -type window() :: {non_neg_integer(), integer() | infinity}.
 
 -opaque jbuf() :: #jbuf{}.
@@ -163,8 +168,8 @@ new(Depth) ->
 new(Depth, Fill) ->
     new(Depth, Fill, false).
 
-%% Shrink: whether a prefill that grew gives a frame back once the frame
-%% went unused for 10 s (steady/1).
+%% Shrink: whether a frame of delay is given back once it went unused for
+%% 10 s (steady/1).
 -spec new(pos_integer(), byte(), boolean()) -> jbuf().
 new(Depth, Fill, Shrink) ->
     new(Depth, Fill, Shrink, #{frame => ?FRAME8, width => 1}).
@@ -308,6 +313,8 @@ gate(Ahead, #jbuf{prefill = Prefill, frame = F} = J) ->
         false -> steady(play(J#jbuf{dry = none}))
     end.
 
+%% prefill_shrunk counts the frames of delay given back (steady/1),
+%% whether the prefill shrank with them or was 1 already.
 -spec stats(jbuf()) -> #{atom() => non_neg_integer()}.
 stats(#jbuf{} = J) ->
     #{
@@ -323,39 +330,42 @@ stats(#jbuf{} = J) ->
 
 %% ---- playing ----
 
-%% A tick that played (not an underrun) counts toward the window a
-%% prefill that grew shrinks after. When the window holds 500 frames
-%% (10 s) and every packet placed while playing in it came a frame or
-%% more ahead, the frame of slack went unused: the prefill is taken back
-%% by one and the frame is skipped, so a burst long gone, or the 20 ms
-%% rtpengine shifts a stream by after a loss, stops costing a frame of
-%% latency for the rest of the call. A packet with less lead used the
-%% frame, which stays. Either way a new window starts.
+%% A tick that played (not an underrun) counts toward the window after
+%% which a frame of delay that went unused is given back. When the window
+%% holds 500 frames (10 s) and every packet placed while playing in it
+%% came a frame or more ahead, the frame went unused and is given back
+%% (give_back/1), so a burst long gone, or the 20 ms rtpengine shifts a
+%% stream by after a loss, stops costing a frame of latency for the rest
+%% of the call. A packet with less lead used the frame, which stays.
+%% Either way a new window starts.
 steady({_, #jbuf{playing = false}} = Underrun) ->
     Underrun;
-steady(
-    {Frame,
-        #jbuf{window = {N, Lead}, prefill = P, frame = F, shrink = true} = J}
-) when
-    N + 1 >= ?SHRINK, P > 1, Lead >= F
+steady({Frame, #jbuf{window = {N, Lead}, frame = F, shrink = true} = J}) when
+    N + 1 >= ?SHRINK, Lead >= F
 ->
-    {Frame,
-        skip(J#jbuf{
-            window = ?WINDOW, prefill = P - 1, shrunk = J#jbuf.shrunk + 1
-        })};
-steady({Frame, #jbuf{window = {N, _}, prefill = P, shrink = true} = J}) when
-    N + 1 >= ?SHRINK, P > 1
+    {Frame, give_back(J#jbuf{window = ?WINDOW})};
+steady({Frame, #jbuf{window = {N, _}, shrink = true} = J}) when
+    N + 1 >= ?SHRINK
 ->
     {Frame, J#jbuf{window = ?WINDOW}};
 steady({Frame, #jbuf{window = {N, Lead}} = J}) ->
     {Frame, J#jbuf{window = {N + 1, Lead}}}.
 
-%% Drop the next frame's worth of samples, if a whole one is buffered.
-skip(#jbuf{chunks = Chunks, frame = F} = J) ->
-    case buffered(J) >= F andalso next_frame(J) of
-        {done, _, Pos, Prev1, _, _, _} -> played(Pos, Prev1, Chunks, J);
-        _ -> J
-    end.
+%% A frame of delay given back: the next frame's worth of samples
+%% dropped, when a whole one is buffered, and a prefill that grew taken
+%% back by one. At a prefill of 1 with no whole frame to drop, nothing is
+%% given back.
+give_back(#jbuf{frame = F} = J) ->
+    given_back(buffered(J) >= F andalso next_frame(J), J).
+
+given_back({done, _, Pos, Prev1, _, _, _}, #jbuf{prefill = P} = J) ->
+    (played(Pos, Prev1, J#jbuf.chunks, J))#jbuf{
+        prefill = max(1, P - 1), shrunk = J#jbuf.shrunk + 1
+    };
+given_back(_Short, #jbuf{prefill = P} = J) when P > 1 ->
+    J#jbuf{prefill = P - 1, shrunk = J#jbuf.shrunk + 1};
+given_back(_Short, J) ->
+    J.
 
 %% A 20 ms packet right at the playout point is the frame as it came.
 play(#jbuf{next = Next, chunks = Chunks, frame = F} = J) ->
@@ -751,9 +761,9 @@ lead(Ts, #jbuf{playing = true, next = Next, window = {N, Lead}}) ->
 lead(_Ts, #jbuf{window = Window}) ->
     Window.
 
-%% A new stream: the leads the old one's packets came with say nothing of
-%% it.
-restart(Ssrc, Seq, Ts, Payload, Dur, #jbuf{window = {N, _}} = J) ->
+%% A new stream starts a new window: what the old one played says
+%% nothing of the new one's lead.
+restart(Ssrc, Seq, Ts, Payload, Dur, J) ->
     J#jbuf{
         ssrc = Ssrc,
         next = Ts,
@@ -766,7 +776,7 @@ restart(Ssrc, Seq, Ts, Payload, Dur, #jbuf{window = {N, _}} = J) ->
         starts = [],
         dry = none,
         loss = none,
-        window = {N, infinity},
+        window = ?WINDOW,
         received = J#jbuf.received + 1
     }.
 

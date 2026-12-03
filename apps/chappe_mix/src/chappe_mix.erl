@@ -94,11 +94,14 @@
 %% tick_ceiling (default true) arms the tick at the millisecond at or
 %% after it is due, so it never fires early; false truncates, and most
 %% ticks fire up to 1 ms early. prefill_shrink (default true in a 16 kHz
-%% room, false at 8000) gives back a frame of a jitter-buffer prefill
-%% that grew once the frame went unused for 10 s: 500 frames without an
-%% underrun, every packet in them a frame or more ahead of its time. After
-%% most single lost packets rtpengine sends a 16 kHz room's stream 20 ms
-%% later, and the prefill grows for it (test/audit/QUALITY.md).
+%% room, false at 8000) gives back a frame of a leg's jitter-buffer delay
+%% once the frame went unused for 10 s: 500 frames without an underrun,
+%% every packet in them a frame or more ahead of its time. The frame is
+%% skipped, and a prefill that grew shrinks by one. After most single
+%% lost packets rtpengine sends a 16 kHz room's stream 20 ms later, and
+%% the prefill grows for it (test/audit/QUALITY.md). A leg late less
+%% often than once in 10 s gives the frame back and takes it again, each
+%% time a tick without a frame and a skipped one.
 -type conf_opts() :: #{
     owner => pid(),
     tick_ceiling => boolean(),
@@ -327,7 +330,9 @@ taps(Conf) ->
 %% rtcp_sent, rtcp_received, rtcp_invalid, and what its jitter buffer
 %% met: lost (frames whose audio never came), late (packets that came
 %% after their time and were dropped), concealed (ticks played as the
-%% concealment of a lost frame).
+%% concealment of a lost frame), prefill (frames it holds before it
+%% plays), prefill_shrunk (frames of delay it gave back, see
+%% prefill_shrink in conf_opts()).
 -spec legs(conf()) -> [map()].
 legs(Conf) ->
     gen_server:call(Conf, legs).
