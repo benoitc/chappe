@@ -155,7 +155,10 @@ call's quality.
   of the stream 20 ms late, and the buffer grows by a frame for that
   lateness, as for any late packet
   ([`test/audit/QUALITY.md`](https://github.com/benoitc/chappe/blob/main/apps/chappe_mix/test/audit/QUALITY.md),
-  "Why the delay stays").
+  "Why the delay stays"). A 16 kHz room gives that frame back once the
+  stream has not needed it for 10 s, every packet in that time coming a
+  frame or more before it plays; 20 ms of audio is skipped then. To keep
+  the frame, start the room with `prefill_shrink => false`.
 - A call's first loss that runs the buffer dry stays silent: nothing yet
   says the leg loses packets. Once it has lost one, the first tick it
   runs dry on is concealed as a loss.

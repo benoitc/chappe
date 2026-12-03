@@ -1304,3 +1304,59 @@ nothing clips, the unity loops ran as before.
 - Still left: a call's first loss that runs the buffer dry is silent; a
   packet reordered behind a burst while the buffer is dry is dropped,
   counted lost and late.
+
+## A grown prefill given back once its frame went unused (kept until the runs)
+
+- After most single lost packets rtpengine sends a 16 kHz leg's stream
+  20 ms late (QUALITY.md, "Why the delay stays"): the buffer grows its
+  prefill for the late packet and keeps the frame for the rest of the
+  call. `prefill_shrink` would give it back after 10 s without an
+  underrun, but its 2026-10 A/B doubled the underruns under loss (26 to
+  58): the frame was often still in use.
+- The rule: a window of 500 frames played without an underrun keeps the
+  least lead (timestamp less playout point) of the packets placed while
+  playing. When it fills, a lead of a frame or more shrinks and skips as
+  before, less keeps the frame; either way a new window starts. Packets
+  placed while dry do not count. An underrun that was lateness starts
+  the window over; a dry run that was loss restores it, frames and lead,
+  as it restores the prefill. A restart forgets the lead. A room's
+  `prefill_shrink` defaults to true at 16000, an explicit value wins.
+- Where the code departed from the plan:
+  - The window is one field, `{frames, least lead}`, in place of
+    `steady`, not a new field next to it: the record is at elvis's 25
+    fields. The dry tuple keeps it whole where it kept the steady count,
+    so `lost_run/3` restores both with one match.
+  - Test 3 runs test 2's stream for exactly one window, its last tick
+    bringing a late packet, then a clean window: windows follow each
+    other, so 500 clean frames after test 2's 600 would end inside one.
+  - Test 4's single loss comes with rtpengine's step. On time, a single
+    loss at prefill 2 does not run the buffer dry: the spare frame plays
+    on the lost packet's tick, and every packet after it comes with no
+    lead, so the frame is used and stays.
+  - A test the plan did not list, `unused_frame_loss_keeps_lead`: a late
+    packet before the bursts. Test 4 alone cannot catch a lead that is
+    not restored. Test 5 also checks an 8 kHz room that asks for it.
+- Tests, seen failing first on `37c8b0aa` (4): `unused_frame_spare_used`,
+  `unused_frame_new_window`, `unused_frame_loss_keeps_lead`, and
+  `chappe_mix_SUITE:prefill_shrink_by_rate` (a 16 kHz room's leg did not
+  shrink). `unused_frame_step` and `unused_frame_loss` pass there, as
+  the plan expected: they hold what must still shrink.
+- Digests: all keep their bytes, by construction. No golden run reaches
+  a window: its buffer streams pop 400 times, its tick runs last 200 and
+  300 ticks, and the tick runs' legs are opened without a room, the
+  shrink off. `prefill_shrinks`, `prefill_stays_by_default` and
+  `prefill_floor` pass unchanged.
+- Mutations, each caught (eunit on the jbuf, leg, golden and plc
+  modules, and the CT case): the lead never checked (3:
+  `unused_frame_spare_used`, `unused_frame_new_window`,
+  `unused_frame_loss_keeps_lead`); packets placed while dry counted (4:
+  `prefill_shrinks`, `unused_frame_step`, `unused_frame_loss`,
+  `prefill_shrink_by_rate`); a failed window not reset (1:
+  `unused_frame_new_window`), nor its lead alone (1: the same), nor its
+  frames alone (3: as the lead never checked); the lead not restored
+  after a loss (1: `unused_frame_loss_keeps_lead`); the default false at
+  16000 or true at 8000 (1 each: `prefill_shrink_by_rate`).
+- Limits: a stream with pauses grows its prefill at each one and rarely
+  talks 10 s on end, so it rarely gives the frame back, as before; the
+  shrink skips 20 ms at once, no cross-fade; the trials of the lab last
+  about 20 s, so their p99 delay keeps the time before the shrink.

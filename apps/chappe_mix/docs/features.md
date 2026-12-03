@@ -37,8 +37,10 @@ What chappe_mix does today, and what is planned.
   time only, a silence-suppression pause skipped rather than played
   out, late packets dropped, bounded depth, adaptive prefill after an
   underrun (a frame is never played half silent while its rest is on the
-  way), restart on a new SSRC or a large jump. The mixer always sends 20 ms;
-  the `ptime` leg option records what the far end sends.
+  way) that gives a frame back once the frame went unused for 10 s (on
+  by default in a 16 kHz room), restart on a new SSRC or a large jump.
+  The mixer always sends 20 ms; the `ptime` leg option records what the
+  far end sends.
 - Packet loss concealment: a frame the jitter buffer knows is lost (or
   will come too late) plays the leg's last frame again, faded out over
   60 ms, then silence; the audio that comes back is faded in over
@@ -120,7 +122,6 @@ What chappe_mix does today, and what is planned.
 - A room whose rate changes while it runs, and 48 kHz rooms (decision
   [0017](https://github.com/benoitc/chappe/blob/main/docs/decisions/0017-chappe-mix-16khz-l16.md)).
 - The SDES (CNAME, NAME) of the sources behind a cascaded mixer's CSRCs.
-- A prefill that shrinks back after a burst without costing underruns.
-  `prefill_shrink` (off by default) takes a grown prefill back after 10 s
-  without an underrun; its A/B showed more underruns under loss, so it
-  stays off.
+- A grown prefill given back by default in an 8 kHz room.
+  `prefill_shrink` is on by default at 16 kHz only; at 8 kHz it stays off
+  until loss and jitter runs there show it costs no underruns.
