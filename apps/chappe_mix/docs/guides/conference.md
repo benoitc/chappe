@@ -150,6 +150,12 @@ call's quality.
   silent (below); a packet reordered behind a burst while the buffer is
   dry is dropped and counts as both `lost` and `late`; with packets of
   10 or 30 ms, a loss inside a frame leaves that leg up to 20 ms later.
+- Behind rtpengine's conversion to L16 the room can still be 20 ms later
+  after a loss: after most single lost packets rtpengine sends the rest
+  of the stream 20 ms late, and the buffer grows by a frame for that
+  lateness, as for any late packet
+  ([`test/audit/QUALITY.md`](https://github.com/benoitc/chappe/blob/main/apps/chappe_mix/test/audit/QUALITY.md),
+  "Why the delay stays").
 - A call's first loss that runs the buffer dry stays silent: nothing yet
   says the leg loses packets. Once it has lost one, the first tick it
   runs dry on is concealed as a loss.
