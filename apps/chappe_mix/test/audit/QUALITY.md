@@ -9,6 +9,159 @@ capture; a margin that is missed is recorded as missed, never moved after
 the numbers arrive. `PERF.md` is the performance record, this page the
 quality one.
 
+## 2026-12-03, telling loss from lateness in the jitter buffer
+
+The runs of #120, which makes the jitter buffer tell a dry spell that was
+loss from a late packet, count it and conceal it. Main before it
+(`3c65cbf`, old) against main with it (`49cbb69`, new), on the lab host
+and with the runner of 2026-12-01 below, under seeded loss and jitter.
+The gated question is the score `native`: the old build's native room
+(baseline) against the new build's (candidate), per direction. `gated`,
+the new build's native room against its FreeSWITCH room and the calls
+old against new, gates as in 6b; `old`, the old build's native room
+against its FreeSWITCH room, is reported. Clean was not run: with no
+packet lost the room sends the same bytes as before (the golden digests
+of #120), and under jitter, where nothing was lost, the two builds score
+the same.
+
+| Condition | Verdict | What decided it |
+| --- | --- | --- |
+| loss | `native` pass; the run a regression (exit 1) | every `native` margin held. `gated`: one G.722 to Opus clip has 120 ms more gap time in the native room than in FreeSWITCH's (limit 100) |
+| jitter | `native` pass; the run a regression (exit 1) | every `native` margin held. `gated`: the room's level against FreeSWITCH's, as in 6b |
+
+Under loss the new build's mixer counts and conceals what is lost, and
+the room's gap time falls. Its delay does not, and the mixer is not why:
+rtpengine sends the stream after a lost packet 20 ms late (see "Why the
+delay stays" below).
+
+### Margins
+
+Declared in [`margins.json`](quality/2026-12-03-plc/margins.json) at
+2026-12-02T19:45:00Z (taq's margins sha256
+`0ce6ce664f0405e70f3d96a8537b9f95c80ce3a8b3b77c0ac839fcfc63e36b5b`), in
+#119, before the first capture at 2026-12-02T23:54:36Z. They are the 6b
+values unchanged (see "Margins" of 2026-12-01 and 02).
+
+### Host and versions
+
+The host, caps, gate and impairment of 2026-12-01 and 02, with the same
+seeds.
+
+| Run (UTC) | Trials | 1 min load while it ran | Steal |
+| --- | --- | --- | --- |
+| loss, 2nd 23:52 to 3rd 03:02 | 192 of 192 | 0.07 to 2.33, median 0.43 | 0.008 % |
+| jitter, 3rd 03:02 to 06:10 | 192 of 192 | 0.07 to 2.27, median 0.34 | 0.008 % |
+
+chappe old `3c65cbfcb74c11ac74b0d2c4b239491d6f7e5c2e`, new
+`49cbb6969b6c17db60f3e7584b1f15d8f2f06cf5`. rtpengine, FreeSWITCH, pjsua,
+taq and the scorers are the images and commits of 2026-12-01 and 02.
+
+### Results
+
+`native`, the old build's native room to the new build's: paired
+difference, mean over 8 clips with its 95 % interval. Gap time is the
+total silent time in active speech per clip, new minus old.
+
+| Condition, direction | ViSQOL | NISQA | Level, worst pair | Gap time per clip | Delay p99, old to new |
+| --- | --- | --- | --- | --- | --- |
+| loss, G.722 to Opus | +0.05 [-0.01, +0.11] | -0.03 [-0.18, +0.16] | 0.09 dB | -17.5 ms [-48.1, +9.4], worst clip +40 | 111.9 to 111.9 ms |
+| loss, Opus to G.722 | +0.05 [-0.01, +0.10] | +0.14 [+0.01, +0.27] | 0.18 dB | -39.4 ms [-71.9, -12.5], worst clip 0 | 91.4 to 95.1 ms |
+| jitter, G.722 to Opus | +0.02 [-0.01, +0.05] | +0.02 [-0.03, +0.08] | 0.09 dB | 0 on every clip | 157.3 to 145.1 ms |
+| jitter, Opus to G.722 | -0.02 [-0.05, -0.00] | -0.06 [-0.15, -0.00] | 0.02 dB | 0 on every clip | 133.0 to 132.1 ms |
+
+`gated`, as in 6b: for the rooms the baseline is the new build's
+FreeSWITCH room, for the calls the old build. A number in bold is a
+missed margin.
+
+| Condition, path | ViSQOL | NISQA | Level, worst pair | Gap time, worst clip | Delay p99, baseline to candidate |
+| --- | --- | --- | --- | --- | --- |
+| loss, room G.722 to Opus | +0.05 [-0.02, +0.14] | -0.08 [-0.28, +0.08] | 0.13 dB | **+120 ms** (mean -68.8) | 93.8 to 111.9 ms |
+| loss, room Opus to G.722 | +0.01 [-0.08, +0.11] | +0.16 [-0.05, +0.37] | 0.18 dB | +40 ms | 75.1 to 95.1 ms |
+| loss, call G.722 | +0.00 [-0.00, +0.01] | +0.00 [-0.01, +0.02] | 0.02 dB | 0 | 12.4 to 23.4 ms |
+| loss, call PCMU | +0.00 [+0.00, +0.00] | +0.00 [+0.00, +0.00] | 0.00 dB | 0 | 7.1 to 4.1 ms |
+| jitter, room G.722 to Opus | +0.64 [+0.44, +0.86] | +2.04 [+1.75, +2.40] | **1.78 dB** | 0 | 148.9 to 145.1 ms |
+| jitter, room Opus to G.722 | +0.50 [+0.42, +0.58] | +1.68 [+1.30, +2.07] | **4.77 dB** | 0 | 144.2 to 132.1 ms |
+| jitter, call G.722 | +0.02 [-0.02, +0.06] | +0.06 [+0.01, +0.13] | 0.30 dB | 0 | 65.8 to 65.4 ms |
+| jitter, call PCMU | +0.03 [-0.00, +0.06] | +0.05 [-0.03, +0.10] | 0.15 dB | 0 | 82.9 to 82.1 ms |
+
+- Band and clipping held everywhere (band within 6.0 dB of the reference
+  under loss, 3.2 dB under jitter).
+- 6b's two loss misses hold now: NISQA in the G.722 to Opus direction
+  (interval down to -0.28, against -0.53) and the delay in the Opus to
+  G.722 direction (+19.9 ms, limit 20). The delay holds by 0.06 ms and
+  not because the room got faster: `native` shows its p99 unchanged, and
+  FreeSWITCH's was 75.1 ms against 68.2 in 6b.
+- The gap time miss is one clip of eight; on the mean the native room has
+  69 ms less gap time a clip than FreeSWITCH's. In the same run the old
+  build's reported score misses the same gate on one Opus to G.722 clip
+  (125 ms) and NISQA in the G.722 to Opus direction (interval down to
+  -0.45).
+- Under jitter the only `native` interval below zero is the Opus to
+  G.722 direction (ViSQOL -0.02, NISQA -0.06), with the upper bound at
+  zero and far inside the margin. The mixer logged no loss and no
+  concealment in any jitter block, so the new rule never acted there;
+  the level misses against FreeSWITCH are 6b's, with its worst pairs
+  (1.78 and 4.77 dB, against 1.77 and 4.78).
+
+### What the mixer counted
+
+The last probe sample of each leg, per block (32 legs a block: alice,
+who takes the impairment, and bob, in 16 native room trials).
+
+| Run, block | `lost` | `concealed` | Underrun ticks | Legs ending at prefill 2 |
+| --- | ---: | ---: | ---: | --- |
+| loss, 1 old | 0 | 0 | 288 | 17 |
+| loss, 2 new | 239 | 156 | 285 | 17, of which 15 of the 16 that lost packets |
+| loss, 3 old | 0 | 0 | 286 | 18 |
+| loss, 4 new | 243 | 161 | 285 | 17, of which 15 of the 16 that lost packets |
+| jitter, 1 to 4 | 0 | 0 | 26, 34, 29, 30 | 13, 18, 15, 15 |
+
+No packet was dropped as late or past the depth in any block.
+
+### Why the delay stays
+
+#120 expected a room under loss to keep its delay, the buffer no longer
+growing for a dry spell that was loss. The room's p99 did not move, and
+15 of the 16 legs that lost packets still end at prefill 2. The traces of
+the first old block and the first new block say why (each packet counted
+once): the arrival of each of rtpengine's L16 packets to the mixer,
+measured against a 20 ms grid by sequence number, median over 0.5 s
+before and after each gap.
+
+- After a single lost packet, rtpengine sends the rest of the leg's
+  stream 20 ms later: 22 of 36 single losses moved it by +20 ms, 2 by
+  -20 ms, for G.722 and Opus callers alike.
+- Some later bursts of 2 or more take it back: 15 of 60 moved it by
+  -20 ms, 2 by +20 ms.
+- Into rtpengine, the packet after a gap comes on time. The FreeSWITCH
+  room's streams, which rtpengine does not convert to L16, show no
+  shift. The old and the new block give the same counts: the loss
+  pattern is seeded, and the mixer does not change what rtpengine sends.
+
+A packet that comes 20 ms late is late, so the buffer grows its prefill
+by a frame, as it should. When a later burst takes the 20 ms back, the
+buffer keeps the frame: `prefill_shrink` would give it back after 10 s,
+and it stays off (PERF.md, "Prefill"). So the room's extra 20 ms under
+loss, most of 6b's +25 ms against FreeSWITCH, is rtpengine's 20 ms kept
+by the buffer. What #120 changes under loss is what a listener hears in the
+gap: concealment instead of silence, and less gap time.
+
+### Reproduce
+
+```sh
+cd apps/chappe_mix/test/audit/quality/2026-12-01-conditions
+export MARGINS=$PWD/../2026-12-03-plc/margins.json
+export OLD_SHA=3c65cbfc NEW_SHA=49cbb696
+./run-host.sh loss
+./run-host.sh jitter
+```
+
+taq's summaries are `score/native/out/summary.txt` and, as in 6b,
+`score/gated/` and `score/old/`. The mixer's counters are in each
+block's `blockN-*-s1.mix.log`, a probe a second. The traces are
+`pcap/blockN-*-rtp.pcap`: rtpengine's L16 packets to the mixer leave a
+port in its range (the demo's 31000 to 31100) for one above 32767.
+
 ## 2026-12-01 and 02, HD under jitter, loss and load, on a Linux lab host
 
 The first runs of the conditions runner (`quality/2026-12-01-conditions/`,
@@ -157,8 +310,9 @@ timestamp one frame (320) after the previous one, and arrives
 audio by timestamp, so it takes that packet for a late one, not for the
 one after k lost: the leg runs dry (an underrun), plays silence until it
 comes, counts no loss, and #114's concealment never starts. Concealment
-in the mixer applies to legs whose timestamps keep the gap: those
+in the mixer applied to legs whose timestamps keep the gap: those
 rtpengine passes through as they came, G.711 callers of an 8 kHz room.
+#120 has the mixer tell this loss apart (2026-12-03, above).
 
 The two misses, both the old build's too:
 
@@ -170,7 +324,9 @@ The two misses, both the old build's too:
   direction. At each underrun the jitter buffer starts over and its
   prefill grows by a frame, up to two at the default depth of 3, and
   without `prefill_shrink` (opt-in) it keeps the extra 20 ms for the
-  rest of the call.
+  rest of the call. The runs of 2026-12-03 show what runs it dry: after
+  most single lost packets rtpengine sends the rest of the stream 20 ms
+  late ("Why the delay stays").
 
 ### Capacity
 

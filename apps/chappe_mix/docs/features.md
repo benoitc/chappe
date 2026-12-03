@@ -55,7 +55,9 @@ What chappe_mix does today, and what is planned.
   a packet reordered behind such a burst is dropped as late. On a leg
   rtpengine transcodes, a burst shorter than the buffer's spare frames
   never runs it dry: it is neither counted nor concealed, and it uses up
-  a spare frame.
+  a spare frame. After most single lost packets rtpengine sends the rest
+  of such a leg's stream 20 ms late, and the buffer grows by a frame for
+  it (`test/audit/QUALITY.md`, "Why the delay stays").
   [Conference guide](guides/conference.md#when-a-packet-goes-missing)
 - Symmetric RTP: the far end is learnt from the first packet unless set.
   Once latched, RTP from any other address is dropped and counted, except
