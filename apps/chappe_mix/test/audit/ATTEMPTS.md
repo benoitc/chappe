@@ -1315,12 +1315,14 @@ nothing clips, the unity loops ran as before.
   58): the frame was often still in use.
 - The rule: a window of 500 frames played without an underrun keeps the
   least lead (timestamp less playout point) of the packets placed while
-  playing. When it fills, a lead of a frame or more shrinks and skips as
-  before, less keeps the frame; either way a new window starts. Packets
-  placed while dry do not count. An underrun that was lateness starts
-  the window over; a dry run that was loss restores it, frames and lead,
-  as it restores the prefill. A restart forgets the lead. A room's
-  `prefill_shrink` defaults to true at 16000, an explicit value wins.
+  playing. When it fills, a lead of a frame or more gives a frame back
+  (the next frame skipped when a whole one is buffered, a prefill above
+  1 taken back by one: see the review below), less keeps the frame;
+  either way a new window starts. Packets placed while dry do not count.
+  An underrun that was lateness starts the window over; a dry run that
+  was loss restores it, frames and lead, as it restores the prefill. A
+  new stream (a restart) starts a new window. A room's `prefill_shrink`
+  defaults to true at 16000, an explicit value wins.
 - Where the code departed from the plan:
   - The window is one field, `{frames, least lead}`, in place of
     `steady`, not a new field next to it: the record is at elvis's 25
@@ -1360,3 +1362,46 @@ nothing clips, the unity loops ran as before.
   talks 10 s on end, so it rarely gives the frame back, as before; the
   shrink skips 20 ms at once, no cross-fade; the trials of the lab last
   about 20 s, so their p99 delay keeps the time before the shrink.
+
+### Review: a new stream, the frame threshold, a frame held at a prefill of 1
+
+- A restart kept the window's frame count and forgot only its lead. A
+  new SSRC near the end of a window that had used its frame closed it
+  on the new stream's first frame, with no lead counted, and skipped its
+  second packet. A restart now starts a new window
+  (`unused_frame_new_stream`).
+- The frame threshold went untested: with every test stream of 20 ms
+  packets, a lead is 0 or a whole frame, and `Lead > 0` passed them
+  all. 30 ms and 10 ms senders, regular and a quarter of a frame before
+  their time, have half their packets start half a frame early: the
+  window ends with half a frame of lead and gives nothing back
+  (`unused_frame_thirty_ms`; `unused_frame_ten_ms`, after rtpengine's
+  step at a grown prefill).
+- A frame held at a prefill of 1 stayed for the call: when rtpengine
+  takes its 20 ms back, or a shrink leaves a stream still a frame ahead,
+  the buffer holds a frame the prefill does not ask for, and the rule
+  acted only above 1. A window whose packets all came a frame early now
+  gives a frame back at any prefill: the next frame is skipped when a
+  whole one is buffered, and a prefill above 1 is taken back by one.
+  At a prefill of 1 with no whole frame to skip nothing is given back.
+  `prefill_shrunk` counts every frame given back
+  (`unused_frame_at_prefill_one`). `prefill_floor` now runs with and
+  without the shrink: a stream just in time at a prefill of 1 is never
+  skipped.
+- Limit, now in the guide and the features: a stream late less often
+  than once a window gives the frame back and takes it again, each time
+  a tick without a frame and a skipped one.
+- Seen failing first, on `c1d56fce` (2): `unused_frame_new_stream` and
+  `unused_frame_at_prefill_one`. The 30 and 10 ms cases pass there:
+  they hold the threshold, which only a mutation breaks.
+- Mutations on `9ab15bc0`, each caught (eunit on the jbuf, leg, golden
+  and plc modules, 79 cases, and the CT case): the lead above 0 instead
+  of a frame (2: `unused_frame_thirty_ms`, `unused_frame_ten_ms`); the
+  skip only when the prefill is above 1 (1:
+  `unused_frame_at_prefill_one`); a restart keeping the frame count (1:
+  `unused_frame_new_stream`); and those of the first round again: the
+  lead never checked (6), packets placed while dry counted (4), a failed
+  window not reset (2), nor its lead alone (2), nor its frames alone
+  (5), the lead not restored after a loss (1), the default false at
+  16000 or true at 8000 (1 each, the CT case). Every digest keeps its
+  bytes.

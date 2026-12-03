@@ -37,8 +37,10 @@ What chappe_mix does today, and what is planned.
   time only, a silence-suppression pause skipped rather than played
   out, late packets dropped, bounded depth, adaptive prefill after an
   underrun (a frame is never played half silent while its rest is on the
-  way) that gives a frame back once the frame went unused for 10 s (on
-  by default in a 16 kHz room), restart on a new SSRC or a large jump.
+  way), a frame of delay given back once it went unused for 10 s (on by
+  default in a 16 kHz room; a stream late less often than once in 10 s
+  gives it back and takes it again, each time a 20 ms gap and a skipped
+  frame), restart on a new SSRC or a large jump.
   The mixer always sends 20 ms; the `ptime` leg option records what the
   far end sends.
 - Packet loss concealment: a frame the jitter buffer knows is lost (or
@@ -106,7 +108,8 @@ What chappe_mix does today, and what is planned.
 - Legs and rooms carry an opaque `ref` (the call's reference) and return it
   in their events.
 - Counters per leg (received, lost, late, dropped, underruns, sent,
-  prefill, filtered, collisions, loops, RTCP sent, received and invalid)
+  prefill, frames of delay given back (`prefill_shrunk`), filtered,
+  collisions, loops, RTCP sent, received and invalid)
   and per conference
   (ticks, overruns, tick lateness histogram, and the leg counters summed).
 - An optional tick trace (`trace => Pid`): one message per tick with when it
@@ -122,6 +125,6 @@ What chappe_mix does today, and what is planned.
 - A room whose rate changes while it runs, and 48 kHz rooms (decision
   [0017](https://github.com/benoitc/chappe/blob/main/docs/decisions/0017-chappe-mix-16khz-l16.md)).
 - The SDES (CNAME, NAME) of the sources behind a cascaded mixer's CSRCs.
-- A grown prefill given back by default in an 8 kHz room.
+- A frame of jitter-buffer delay given back by default in an 8 kHz room.
   `prefill_shrink` is on by default at 16 kHz only; at 8 kHz it stays off
   until loss and jitter runs there show it costs no underruns.

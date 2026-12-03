@@ -33,14 +33,17 @@ says how apps are released.
 - A room's rate is fixed when it starts: a leg cannot move to a room of
   another rate, and a G.711 leg cannot join a 16 kHz room directly
   (rtpengine converts it). An 8 kHz room mixes exactly as before.
-- A 16 kHz room no longer keeps a caller 20 ms later for the rest of the
-  call after a lost packet. After most single lost packets rtpengine
-  sends the rest of the caller's audio 20 ms late, and the room buffers
-  20 ms more for it. Once that extra 20 ms has gone unused for 10 s, the
-  room gives it back, skipping 20 ms of audio once. A caller whose audio
-  still comes unevenly keeps it. An 8 kHz room keeps its delay as
-  before unless it asks for this, and then gives it back under the same
-  rule.
+- A 16 kHz room gives back 20 ms of a caller's delay that the caller's
+  audio no longer needs. After most single lost packets rtpengine sends
+  the rest of the caller's audio 20 ms late, and the room kept 20 ms
+  more of it buffered for the rest of the call. Now, when for 10 s every
+  packet of a caller has come at least 20 ms before it plays, the room
+  skips 20 ms of that caller's audio, once, and plays it 20 ms sooner
+  from then on. A caller whose audio still comes unevenly keeps the
+  20 ms. One that is late less often than once in 10 s gets it back and
+  loses it again, each time with a 20 ms gap and 20 ms skipped. An 8 kHz
+  room keeps its delay as before unless it asks for this, and then
+  follows the same rule.
 
 ### Breaking
 

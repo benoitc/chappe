@@ -141,14 +141,19 @@ size from 10 to 200 ms; the mixer always plays and sends 20 ms frames.
 - Playout starts after `prefill` frames. The prefill starts at 1 and grows
   by one at each underrun, up to `depth - 1`, except for a dry run that
   was loss and lasted no longer than it. With `prefill_shrink`, on by
-  default in a 16 kHz room, a prefill that grew gives a frame back once
+  default in a 16 kHz room, the buffer gives back a frame of delay once
   the frame went unused for 10 s: in a window of 500 frames without an
   underrun, every packet placed while playing came a frame or more
-  before the playout point reached it. One packet with less lead keeps
-  the frame, and a new window starts. Packets placed while the buffer
-  is dry do not count, and a dry run that was loss keeps the window.
-  The first version, which shrank after 10 s without an underrun alone,
-  raised underruns under loss (PERF.md, "Prefill").
+  before the playout point reached it. The next frame is skipped, and a
+  prefill that grew shrinks by one, so a frame held at a prefill of 1
+  goes too; `prefill_shrunk` counts the frames given back. One packet
+  with less lead keeps the frame, and a new window starts. Packets
+  placed while the buffer is dry do not count, a dry run that was loss
+  keeps the window, and a new stream starts one. A stream late less
+  often than once a window gives the frame back and takes it again,
+  each time a tick without a frame and a skipped one. The first
+  version, which shrank after 10 s without an underrun alone, raised
+  underruns under loss (PERF.md, "Prefill").
 - Past `depth` frames (default 3), the oldest packets are dropped, so a
   sender running fast cannot grow the latency without bound.
 - A new SSRC, or a jump too large to be loss, restarts the buffer.

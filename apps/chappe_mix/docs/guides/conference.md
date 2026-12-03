@@ -157,8 +157,11 @@ call's quality.
   ([`test/audit/QUALITY.md`](https://github.com/benoitc/chappe/blob/main/apps/chappe_mix/test/audit/QUALITY.md),
   "Why the delay stays"). A 16 kHz room gives that frame back once the
   stream has not needed it for 10 s, every packet in that time coming a
-  frame or more before it plays; 20 ms of audio is skipped then. To keep
-  the frame, start the room with `prefill_shrink => false`.
+  frame or more before it plays; 20 ms of audio is skipped then, and
+  `prefill_shrunk` counts it. A leg late less often than once in 10 s
+  gives the frame back and takes it again each time: a 20 ms gap when
+  the late packet comes, a skipped 20 ms 10 s later. To keep the frame,
+  start the room with `prefill_shrink => false`.
 - A call's first loss that runs the buffer dry stays silent: nothing yet
   says the leg loses packets. Once it has lost one, the first tick it
   runs dry on is concealed as a loss.
