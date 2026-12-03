@@ -1,0 +1,52 @@
+{
+  "schema": "taq.manifest/1",
+  "manifest_id": "chappe-hd-shrink-2026-12-03",
+  "description": "HD phase 6d: a 16 kHz leg's jitter buffer gives back a grown frame of prefill once, for 10 s, every packet came at least a frame before it was needed (prefill_shrink on by default in 16 kHz rooms). The runner of 2026-12-01 (../2026-12-01-conditions/run-host.sh, MARGINS set to this file) runs loss and jitter, old (main before the change) against new (the change's PR head); each run copies this file to the manifest of each score.",
+  "created_at": "2026-12-03T09:05:00Z",
+  "margins": {
+    "declared_at": "2026-12-03T09:05:00Z",
+    "declared_by": "chappe HD phase 6d plan, before any code of the change",
+    "note": "Declared before any code or capture of the change. Question: is the native 16 kHz room (chappe_mix behind rtpengine) of the new build no worse than the old build's, under seeded jitter and seeded burst loss, on the same host and hour? That comparison is the gated score `native` (the old build's native trials copied as the baseline arm: conditions.py rearm), and the change merges only if it passes. The score `gated` (the new build's native room against its FreeSWITCH room, and the two-party calls old against new) runs as in 6b and is reported: its misses against FreeSWITCH under loss and jitter (QUALITY.md 2026-12-03) are not this change's. Reported too, not gated: the mean of each arm's per-capture median one-way delay, and the mixer probe's prefill_shrunk. Expected: under loss prefill_shrunk above 0 and the median delay lower; under jitter prefill_shrunk near 0; the p99 delay barely moves, the trials lasting about 20 s and the shrink needing 10 s. Clean is not run: a clean link rarely grows the prefill. Design, seeds, paths, caps and the gate as in ../2026-12-01-conditions/margins.json. Margins, the 6b values unchanged: for ViSQOL and NISQA separately, the lower bound of the 95% bootstrap interval of the paired difference (candidate minus baseline, mean per clip over its reps) above -0.3 MOS; under jitter or loss each clip's total silent time in active speech at most the baseline's plus 100 ms; level within 1.5 dB of the baseline on every pair; 4-7 kHz share within 6 dB of the reference (not on PCMU calls); clipping at most 1e-4 of the samples; the candidate's p99 one-way delay at most the baseline's plus 20 ms. A missed margin is recorded as missed, never retuned after the run.",
+    "default": {
+      "visqol_drop_max": 0.3,
+      "nisqa_drop_max": 0.3,
+      "high_band_min_db": -6.0,
+      "level_change_max_db": null,
+      "level_vs_baseline_max_db": 1.5,
+      "clipping_max_fraction": 0.0001,
+      "dropout_max_ms": 40,
+      "delay_max_ms": null,
+      "delay_p99_ms_max_diff": 20,
+      "dropout_total_ms_per_clip_max_diff": null,
+      "confidence": 0.95,
+      "min_clips": 6,
+      "bootstrap_resamples": 10000,
+      "bootstrap_seed": 0
+    },
+    "impairments": {
+      "jitter": {
+        "dropout_max_ms": null,
+        "dropout_total_ms_per_clip_max_diff": 100
+      },
+      "loss": {
+        "dropout_max_ms": null,
+        "dropout_total_ms_per_clip_max_diff": 100
+      }
+    },
+    "conditions": {
+      "hd-call/pcmu/idle/clean": {
+        "high_band_min_db": null
+      },
+      "hd-call/pcmu/idle/jitter": {
+        "high_band_min_db": null
+      },
+      "hd-call/pcmu/idle/loss": {
+        "high_band_min_db": null
+      },
+      "hd-call/pcmu/load/clean": {
+        "high_band_min_db": null
+      }
+    }
+  },
+  "trials": []
+}

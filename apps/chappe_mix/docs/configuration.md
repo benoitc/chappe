@@ -22,7 +22,7 @@ Passed to `chappe_mix:start/1`.
 | `talk_start_ms` | `60` | Talk this long before `true`. |
 | `talk_stop_ms` | `300` | Silence this long before `false`. |
 | `tick_ceiling` | `true` | Arm the tick at the millisecond at or after it is due, so it never fires early. |
-| `prefill_shrink` | `false` | Take back a grown jitter buffer prefill after 10 s without an underrun. Off: its A/B raised underruns. |
+| `prefill_shrink` | `true` at 16000, `false` at 8000 | Give back a frame of a leg's jitter buffer delay once the frame went unused for 10 s: 500 frames without an underrun, every packet in them a frame or more ahead of its time. The frame is skipped, and a prefill that grew shrinks by one. One packet that needed the frame keeps it. A leg late less often than once in 10 s gives the frame back and takes it again, each time a 20 ms gap and a skipped frame. |
 | `trace` | none | Process that gets `{chappe_mix_tick, Conf, #{due, start, done, legs}}` after every tick. For measurement. |
 | `cname` | 96 random bits, base64 | RTCP CNAME the mixer uses on every leg (RFC 7022). |
 | `ssrc_draw` | cryptographic random | Fun that draws a candidate SSRC. A candidate in use is drawn again, 16 times at most, then the mixer draws its own. Set it in tests to script the draws. |

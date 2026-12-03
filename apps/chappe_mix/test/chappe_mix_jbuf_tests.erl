@@ -4,7 +4,7 @@
 
 -include_lib("eunit/include/eunit.hrl").
 
--export([sent/3, stamp/3, later/2]).
+-export([sent/3, stamp/3, later/2, step/2]).
 
 push(J, Seqs) ->
     lists:foldl(
@@ -254,20 +254,31 @@ prefill_stays_by_default_test() ->
         #{prefill := 2, prefill_shrunk := 0}, chappe_mix_jbuf:stats(J2)
     ).
 
-%% A prefill of 1 does not shrink, and nothing is skipped.
+%% A prefill of 1 does not shrink, and a stream that comes just in time
+%% has no frame to give back: nothing is skipped, whether the buffer asks
+%% for the shrink or not.
 prefill_floor_test() ->
-    {J, Out} = lists:foldl(
-        fun(N, {J0, Acc}) ->
-            {F, J1} = chappe_mix_jbuf:pop(
-                chappe_mix_jbuf:push(1, N, <<N:16>>, J0)
+    [
+        begin
+            {J, Out} = lists:foldl(
+                fun(N, {J0, Acc}) ->
+                    {F, J1} = chappe_mix_jbuf:pop(
+                        chappe_mix_jbuf:push(1, N, <<N:16>>, J0)
+                    ),
+                    {J1, [F | Acc]}
+                end,
+                {chappe_mix_jbuf:new(3, 16#FF, Shrink), []},
+                lists:seq(1, 600)
             ),
-            {J1, [F | Acc]}
-        end,
-        {chappe_mix_jbuf:new(3), []},
-        lists:seq(1, 600)
-    ),
-    ?assertEqual([<<N:16>> || N <- lists:seq(1, 600)], lists:reverse(Out)),
-    ?assertMatch(#{prefill := 1}, chappe_mix_jbuf:stats(J)).
+            ?assertEqual(
+                [<<N:16>> || N <- lists:seq(1, 600)], lists:reverse(Out)
+            ),
+            ?assertMatch(
+                #{prefill := 1, prefill_shrunk := 0}, chappe_mix_jbuf:stats(J)
+            )
+        end
+     || Shrink <- [false, true]
+    ].
 
 %% Empty ticks once playout has started are counted as underruns.
 underrun_count_test() ->
@@ -318,22 +329,30 @@ later(T, Plan) ->
     Before ++ [[], Late ++ Next | After].
 
 %% pop_why/1 on each tick of Plan, its packets {Seq, At} pushed before it.
-dry_run({_, F, _} = Fmt, Plan) ->
+dry_run(Fmt, Plan) ->
+    {Ticks, J} = ticks(Fmt, dry_new(Fmt), Plan),
+    {[Out || {Out, _} <- Ticks], J}.
+
+%% pop_why/1 on each tick of Plan from J0, its packets {Seq, At} pushed
+%% before it, with the stats after each tick.
+ticks(Fmt, J0, Plan) ->
+    run(frames(Fmt, 1), J0, Plan).
+
+%% Pushes packet {Seq, At} of stream Ssrc: a frame at At frames.
+frames({_, F, _} = Fmt, Ssrc) ->
+    fun({Seq, At}, J) ->
+        chappe_mix_jbuf:push(Ssrc, Seq, At * F, frame_of(Fmt, Seq), J)
+    end.
+
+%% pop_why/1 on each tick of Plan from J0, its packets pushed before it
+%% by Push, with the stats after each tick.
+run(Push, J0, Plan) ->
     lists:mapfoldl(
         fun(Pkts, J) ->
-            chappe_mix_jbuf:pop_why(
-                lists:foldl(
-                    fun({Seq, At}, Acc) ->
-                        chappe_mix_jbuf:push(
-                            1, Seq, At * F, frame_of(Fmt, Seq), Acc
-                        )
-                    end,
-                    J,
-                    Pkts
-                )
-            )
+            {Out, J1} = chappe_mix_jbuf:pop_why(lists:foldl(Push, J, Pkts)),
+            {{Out, chappe_mix_jbuf:stats(J1)}, J1}
         end,
-        dry_new(Fmt),
+        J0,
         Plan
     ).
 
@@ -494,6 +513,222 @@ seq_jump_is_not_a_burst_test() ->
      || Fmt <- dry_fmts()
     ].
 
+%% ---- giving back a frame that went unused ----
+
+%% A grown prefill gives a frame back once the frame went unused for a
+%% window of 500 frames: every packet placed while playing came a frame
+%% or more before the playout point reached it. A 16 kHz leg, as a
+%% 16 kHz room's legs are, which ask for the shrink.
+
+shrink_fmt() -> {0, 320, 2}.
+
+shrink_new() ->
+    chappe_mix_jbuf:new(3, 0, true, #{frame => 320, width => 2}).
+
+%% Plan with the packets of every tick from T on sent a tick later.
+shifted(T, Plan) ->
+    {Before, After} = lists:split(T - 1, Plan),
+    Before ++ [[] | After].
+
+%% The step rtpengine takes after a single lost packet (QUALITY.md, "Why
+%% the delay stays"), on a sender in phase with the tick: packet 10 is
+%% lost, 11 is a frame after 9 in time and comes a tick late, and so does
+%% every packet after it; N packets.
+rtpengine_step(N) ->
+    shifted(11, sent(N, [10], rtpengine)).
+
+%% The buffer J0 of format Fmt after rtpengine's step and 520 packets.
+-spec step({byte(), pos_integer(), pos_integer()}, chappe_mix_jbuf:jbuf()) ->
+    chappe_mix_jbuf:jbuf().
+step(Fmt, J0) ->
+    element(2, ticks(Fmt, J0, rtpengine_step(520))).
+
+%% At a prefill of 1 the late packet grows the prefill to 2, and every
+%% packet then comes a frame before it plays. At the 500th frame after
+%% it (tick 512, which plays 510) the frame went unused: the prefill is
+%% 1 again, the frame of slack (511) is skipped, and 512 plays on the
+%% tick it came, a tick closer.
+unused_frame_step_test() ->
+    Fmt = shrink_fmt(),
+    At = fun(T) -> frame_of(Fmt, T) end,
+    {Ticks, J} = ticks(Fmt, shrink_new(), rtpengine_step(520)),
+    ?assertEqual(
+        [At(T) || T <- lists:seq(1, 9)] ++ [wait, wait, wait] ++
+            [At(T) || T <- lists:seq(11, 510)] ++
+            [At(T) || T <- lists:seq(512, 520)],
+        [Out || {Out, _} <- Ticks]
+    ),
+    ?assertEqual(
+        lists:duplicate(9, 1) ++ lists:duplicate(502, 2) ++
+            lists:duplicate(10, 1),
+        [P || {_, #{prefill := P}} <- Ticks]
+    ),
+    ?assertMatch(
+        #{prefill_shrunk := 1, lost := 1, dropped := 0, late := 0},
+        chappe_mix_jbuf:stats(J)
+    ).
+
+%% A sender a frame ahead of the playout from packet 5 on, N ticks
+%% (behind/2).
+ahead(N, Used) ->
+    behind(sent(N, [], consistent), Used).
+
+%% Plan with packet 5 sent with 6: the prefill grows to 2 and every
+%% packet then plays a tick after it comes. The packets of Used come a
+%% tick late too, with the next one, at the playout point: the spare
+%% frame is what plays them on their tick.
+behind(Plan, Used) ->
+    lists:foldl(fun later/2, Plan, [5 | Used]).
+
+%% A stream that uses its spare frame keeps it: one packet in 50 comes a
+%% tick late and still plays on its tick. After 600 frames the prefill
+%% is still 2, nothing was skipped and no tick ran dry but the first.
+unused_frame_spare_used_test() ->
+    Fmt = shrink_fmt(),
+    At = fun(T) -> frame_of(Fmt, T) end,
+    {Ticks, J} = ticks(Fmt, shrink_new(), ahead(606, lists:seq(50, 600, 50))),
+    ?assertEqual(
+        [At(T) || T <- lists:seq(1, 4)] ++ [wait] ++
+            [At(T) || T <- lists:seq(5, 605)],
+        [Out || {Out, _} <- Ticks]
+    ),
+    ?assertMatch(
+        #{prefill := 2, prefill_shrunk := 0, underruns := 1},
+        chappe_mix_jbuf:stats(J)
+    ).
+
+%% A window whose frame was used starts over: the same stream for one
+%% window (ticks 6 to 505, its last tick bringing a late packet too),
+%% then every packet a frame ahead. The prefill shrinks at the end of
+%% the second window, its 500th frame (tick 1005, which plays 1004 and
+%% skips 1005), and not before.
+unused_frame_new_window_test() ->
+    Fmt = shrink_fmt(),
+    At = fun(T) -> frame_of(Fmt, T) end,
+    Used = lists:seq(50, 500, 50) ++ [504],
+    {Ticks, J} = ticks(Fmt, shrink_new(), ahead(1010, Used)),
+    ?assertEqual(
+        lists:duplicate(4, 1) ++ lists:duplicate(1000, 2) ++
+            lists:duplicate(6, 1),
+        [P || {_, #{prefill := P}} <- Ticks]
+    ),
+    ?assertEqual(
+        [At(T) || T <- lists:seq(1, 4)] ++ [wait] ++
+            [At(T) || T <- lists:seq(5, 1004)] ++
+            [At(T) || T <- lists:seq(1006, 1010)],
+        [Out || {Out, _} <- Ticks]
+    ),
+    ?assertMatch(
+        #{prefill_shrunk := 1, underruns := 1}, chappe_mix_jbuf:stats(J)
+    ).
+
+%% Bursts of 1, 2 and 3 in rtpengine's shape (the packet after a burst a
+%% frame on in time) inside the first window: after the single loss the
+%% stream comes a tick late from then on, rtpengine's step; the bursts of
+%% 2 and 3 come on time. Each runs the buffer dry and is loss.
+bursts() -> [100, 200, 201, 300, 301, 302].
+
+lossy_ahead(N, Used) ->
+    shifted(101, behind(sent(N, bursts(), rtpengine), Used)).
+
+%% The ticks of a run up to the one that plays packet Seq, and that one.
+upto(Fmt, Seq, Ticks) ->
+    {Before, [At | _]} = lists:splitwith(
+        fun({Out, _}) -> Out =/= frame_of(Fmt, Seq) end, Ticks
+    ),
+    {Before, At}.
+
+%% Packets after a burst come while the buffer is dry, at the playout
+%% point, and do not count; the loss does not end the window. The
+%% prefill shrinks at the window's 500th frame, packet 510 (packets 5 to
+%% 510 less the 6 lost), and skips 511.
+unused_frame_loss_test() ->
+    Fmt = shrink_fmt(),
+    {Ticks, J} = ticks(Fmt, shrink_new(), lossy_ahead(520, [])),
+    ?assertEqual(
+        [frame_of(Fmt, T) || T <- lists:seq(1, 520) -- [511 | bursts()]],
+        [Out || {Out, _} <- Ticks, is_binary(Out)]
+    ),
+    {Before, {_, AtShrink}} = upto(Fmt, 510, Ticks),
+    {_, Last} = lists:last(Before),
+    ?assertMatch(#{prefill := 2, prefill_shrunk := 0, lost := 6}, Last),
+    ?assertMatch(#{prefill := 1, prefill_shrunk := 1}, AtShrink),
+    ?assertMatch(
+        #{prefill_shrunk := 1, dropped := 0, late := 0},
+        chappe_mix_jbuf:stats(J)
+    ).
+
+%% The window a loss goes on with keeps what it saw before: packet 50
+%% comes a tick late and plays on its tick only because the buffer held
+%% a frame, then come the bursts. The frame was used: no shrink at the
+%% window's 500th frame.
+unused_frame_loss_keeps_lead_test() ->
+    Fmt = shrink_fmt(),
+    {Ticks, J} = ticks(Fmt, shrink_new(), lossy_ahead(520, [50])),
+    ?assertEqual(
+        [frame_of(Fmt, T) || T <- lists:seq(1, 519) -- bursts()],
+        [Out || {Out, _} <- Ticks, is_binary(Out)]
+    ),
+    ?assertMatch(
+        #{prefill := 2, prefill_shrunk := 0, lost := 6},
+        chappe_mix_jbuf:stats(J)
+    ).
+
+%% A new stream starts a new window: what the old one played says
+%% nothing of the new one's lead. Packet 100 of the old stream comes with
+%% no lead, so the first window keeps its frame; at its 499th frame a new
+%% SSRC comes, a frame ahead too. Its frames play in order and nothing
+%% is given back before it has played a window of its own.
+unused_frame_new_stream_test() ->
+    Fmt = shrink_fmt(),
+    {_, J1} = ticks(Fmt, shrink_new(), ahead(504, [100])),
+    ?assertMatch(
+        #{prefill := 2, prefill_shrunk := 0}, chappe_mix_jbuf:stats(J1)
+    ),
+    New = [[{1000 + K, 2000 + K}] || K <- lists:seq(0, 519)],
+    {Ticks, J} = run(frames(Fmt, 2), J1, New),
+    ?assertEqual(
+        [wait] ++ [frame_of(Fmt, 1000 + K) || K <- lists:seq(0, 499)] ++
+            [frame_of(Fmt, 1000 + K) || K <- lists:seq(501, 519)],
+        [Out || {Out, _} <- Ticks]
+    ),
+    ?assertMatch(
+        #{prefill := 1, prefill_shrunk := 1}, chappe_mix_jbuf:stats(J)
+    ),
+    %% the shrink on the new stream's 500th frame, not before
+    {_, Before} = lists:nth(500, Ticks),
+    {_, At} = lists:nth(501, Ticks),
+    ?assertMatch(#{prefill_shrunk := 0}, Before),
+    ?assertMatch(#{prefill_shrunk := 1}, At).
+
+%% A stream that comes a frame early at a prefill of 1 holds a frame it
+%% does not need, as when rtpengine takes back its 20 ms or a stream two
+%% frames ahead shrinks once. In phase with the tick (packet T before
+%% tick T) until 11 comes with 10, a tick early, and so does every packet
+%% after it. The first window saw packets come just in time; at the end
+%% of the second, every one a frame early, the frame is given back: 1001
+%% is skipped and 1002 plays on the tick it came. The prefill stays 1.
+unused_frame_at_prefill_one_test() ->
+    Fmt = shrink_fmt(),
+    At = fun(T) -> frame_of(Fmt, T) end,
+    {Ticks, J} = ticks(
+        Fmt, shrink_new(), earlier(11, sent(1010, [], consistent))
+    ),
+    ?assertEqual(
+        [At(T) || T <- lists:seq(1, 1000)] ++
+            [At(T) || T <- lists:seq(1002, 1010)],
+        [Out || {Out, _} <- Ticks]
+    ),
+    ?assertEqual(lists:duplicate(1009, 1), [P || {_, #{prefill := P}} <- Ticks]),
+    ?assertMatch(
+        #{prefill_shrunk := 1, underruns := 0}, chappe_mix_jbuf:stats(J)
+    ).
+
+%% Plan with the packets of every tick from T on sent a tick earlier.
+earlier(T, Plan) ->
+    {Before, [Prev, Pkts | After]} = lists:split(T - 2, Plan),
+    Before ++ [Prev ++ Pkts | After].
+
 %% ---- packets of 10 and 30 ms ----
 
 %% Packets 1 to N of Dur samples, packet I at timestamp (I - 1) x Dur,
@@ -596,3 +831,71 @@ dry_partial_frame_test() ->
         %% packets of Halves half frames
         {N, Halves, Lost} <- [{60, 1, [42]}, {30, 3, [22]}, {30, 3, [21]}]
     ].
+
+%% ---- the frame of lead, with packets of 10 and 30 ms ----
+
+%% A regular sender of packets of Dur samples, packet I (from 0) at
+%% timestamp I x Dur, each sent a quarter of a frame before its time:
+%% packet I comes before the first tick at or after I x Dur - F / 4.
+%% Half of its packets then start between two frames of the playout.
+regular(F, N, Dur) ->
+    At = fun(I) -> tick_at(I * Dur - F div 4, F) end,
+    ByTick = lists:foldl(
+        fun(I, M) ->
+            maps:update_with(At(I), fun(L) -> L ++ [I] end, [I], M)
+        end,
+        #{},
+        lists:seq(0, N - 1)
+    ),
+    [maps:get(K, ByTick, []) || K <- lists:seq(1, At(N - 1))].
+
+%% The first tick at or after time X, in samples from the first tick.
+tick_at(X, _F) when X =< 0 -> 1;
+tick_at(X, F) -> (X + F - 1) div F + 1.
+
+%% Pushes packet I of regular/3: Dur samples, every one I + 1.
+of_dur(Fmt, Dur) ->
+    fun(I, J) ->
+        chappe_mix_jbuf:push(1, I + 1, I * Dur, samples_of(Fmt, I + 1, Dur), J)
+    end.
+
+%% Every sample of the N packets that came played once, in order, none
+%% as fill, and no tick ran dry after the start (tick 10); what is left
+%% is still buffered.
+played_in_order(Fmt, Dur, N, Ticks) ->
+    Played = played_samples(Fmt, [Out || {Out, _} <- Ticks]),
+    Sent = lists:append([lists:duplicate(Dur, I) || I <- lists:seq(1, N)]),
+    ?assert(lists:prefix(Played, Sent)),
+    ?assert(length(Sent) - length(Played) =< 4 * 320),
+    {_, #{underruns := U}} = lists:nth(10, Ticks),
+    {_, Last} = lists:last(Ticks),
+    ?assertMatch(#{underruns := U, dropped := 0, late := 0}, Last).
+
+%% 30 ms packets: the first runs the buffer dry, the prefill grows to 2,
+%% and from then on half the packets come a frame early, the other half
+%% half a frame early. That half frame is the slack the stream uses: a
+%% frame less would play them late. After 600 frames nothing was given
+%% back.
+unused_frame_thirty_ms_test() ->
+    Fmt = shrink_fmt(),
+    {Ticks, J} = run(of_dur(Fmt, 480), shrink_new(), regular(320, 420, 480)),
+    played_in_order(Fmt, 480, 420, Ticks),
+    ?assertMatch(
+        #{prefill := 2, prefill_shrunk := 0}, chappe_mix_jbuf:stats(J)
+    ).
+
+%% 10 ms packets, the first two together: the stream runs dry on its
+%% second tick and the prefill grows to 2, with a frame and a half of
+%% lead. At tick 50 rtpengine's step sends every packet a tick later:
+%% half come a frame early, half half a frame early, as above. The
+%% window ends at its 500th frame with half a frame of lead: nothing is
+%% given back.
+unused_frame_ten_ms_test() ->
+    Fmt = shrink_fmt(),
+    [[0], [1, 2] | Rest] = regular(320, 1120, 160),
+    Plan = shifted(50, [[0, 1], [2] | Rest]),
+    {Ticks, J} = run(of_dur(Fmt, 160), shrink_new(), Plan),
+    played_in_order(Fmt, 160, 1120, Ticks),
+    ?assertMatch(
+        #{prefill := 2, prefill_shrunk := 0}, chappe_mix_jbuf:stats(J)
+    ).

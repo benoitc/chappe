@@ -23,7 +23,7 @@ missed here, never redefined after the numbers arrive.
 | Limiter, distortion, set 2026-10-03 | 8 talkers at -6 dBFS each (distinct tones): THD+N at a receiver <= -26 dB (5%); the hard clip it replaces is measured first, as the baseline | n/a | -29.22 dB with the per-listener gain control (hard clip -10.04 dB; the static curve it replaced, -10.67 dB) | met |
 | Limiter, cost, set 2026-10-03 | `mix_cost` at 4 and 64 legs rises by no more than 10% | n/a | runner, against `c9f377d`: -1.1% at 4 legs, +157% at 64 legs (the arm's 64-leg room clips, so every listener takes the scaled encode); a room that fits: +0.2% / -1.3% | missed |
 | Tick timer, set 2026-10-03 | ticks that fire more than 100 us early: none at p99 (under 1% of traced ticks), in the `jitter idle` and `jitter capacity` arms, with p99 lateness inside the tick jitter row | n/a | runner: with `tick_ceiling`, 0 early ticks in 10 of 10 launches (truncated: 345 to 1500 of 1500), p99 lateness <= 1.0 ms idle, <= 1.2 ms at 100 conferences; now the default | met |
-| Prefill, set 2026-10-03 | `latency` arm: p99 within one frame (20 ms) of p50 in 5 of 5 launches; `loss` arm: the underrun count does not rise | n/a | runner: p99 within 0.13 ms of p50 in 5 of 5 launches either way; with the shrink the `loss` arm's underruns rose from 26 to 58 over 5 launches; stays off | missed |
+| Prefill, set 2026-10-03 | `latency` arm: p99 within one frame (20 ms) of p50 in 5 of 5 launches; `loss` arm: the underrun count does not rise | n/a | runner: p99 within 0.13 ms of p50 in 5 of 5 launches either way; with the shrink the `loss` arm's underruns rose from 26 to 58 over 5 launches; stays off (in 16 kHz rooms on since #122, with a stricter rule: QUALITY.md 2026-12-03) | missed |
 | DTMF forwarding (RFC 4733), set 2026-10-03 | a forwarded event keeps its event code, duration and E bit, and leaves within one tick (20 ms) of arriving | n/a | runner: 600 event packets, none changed, forwarded within 147 us | met |
 | Per-pair relations, cost, set 2026-10-03 | `mix_cost` at 4 and 64 legs with no relation set rises by no more than 5%; the cost of each exclusion is measured and recorded | n/a | runner, against `c9f377d`: -1.1% at 4 legs; at 64 legs the arm rises +157%, the gain control's (a room that fits: -1.3%); each listener kept from one leg: 71.9 / 2307 us (+43 / +1312 us), from four: 104.8 / 3214 us | met |
 | Talker events, latency, set 2026-10-03 | `{talking, Leg, true}` within 100 ms of the first loud frame entering the mix (60 ms hysteresis plus up to two ticks), `false` within 340 ms of the last one (300 ms plus two ticks), at the defaults | n/a | runner: true after 59 ms and false after 299 ms of the tone, in all 100 rounds | met |
@@ -728,6 +728,11 @@ to 9 to 15 (26 to 58 in all), with more frames trimmed: each frame of slack
 given back was soon needed again.
 
 **Decision:** underruns rise, so `prefill_shrink` stays off.
+
+Since #122 (2026-12-03) the shrink is on by default in 16 kHz rooms with a
+stricter rule: a frame is given back only once, for 10 s, every packet came
+at least a frame before it was needed. Its lab runs are in QUALITY.md
+(2026-12-03, "giving back a frame"); 8 kHz rooms keep it off.
 
 **Latency and loss rows**, from the same launches with the shrink off:
 `latency` 5.04 / 5.09 ms minimum, every launch inside 5.7 / 5.8 ms; `loss`
