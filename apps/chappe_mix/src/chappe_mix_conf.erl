@@ -60,8 +60,8 @@
     rate = 8000 :: chappe_mix_fmt:rate(),
     frame = 160 :: pos_integer(),
     depth :: pos_integer(),
-    %% opt-in until measured (test/audit/PERF.md): the tick armed at the
-    %% millisecond ceiling, and a grown prefill shrinking
+    %% the tick armed at the millisecond ceiling, and a grown prefill
+    %% giving back a frame that went unused (by default in a 16 kHz room)
     tick_ceiling :: boolean(),
     prefill_shrink :: boolean(),
     cname :: binary(),
@@ -116,7 +116,7 @@ init(#{owner := Owner} = Opts) ->
         frame = chappe_mix_fmt:frame(Rate),
         depth = maps:get(depth, Opts, 3),
         tick_ceiling = maps:get(tick_ceiling, Opts, true),
-        prefill_shrink = maps:get(prefill_shrink, Opts, false),
+        prefill_shrink = maps:get(prefill_shrink, Opts, Rate =:= 16000),
         cname = maps:get(cname, Opts, chappe_mix_rtcp:cname()),
         draw = maps:get(ssrc_draw, Opts, fun chappe_mix_session:random_ssrc/0),
         next_tick = Next,

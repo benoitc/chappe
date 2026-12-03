@@ -93,9 +93,12 @@
 %% legs/1. Events keep their {chappe_mix, Conf, Event} shape either way.
 %% tick_ceiling (default true) arms the tick at the millisecond at or
 %% after it is due, so it never fires early; false truncates, and most
-%% ticks fire up to 1 ms early. prefill_shrink (default false) takes back
-%% a jitter-buffer prefill that grew, after 10 s without an underrun; its
-%% A/B showed more underruns, so it stays off (test/audit/PERF.md).
+%% ticks fire up to 1 ms early. prefill_shrink (default true in a 16 kHz
+%% room, false at 8000) gives back a frame of a jitter-buffer prefill
+%% that grew once the frame went unused for 10 s: 500 frames without an
+%% underrun, every packet in them a frame or more ahead of its time. After
+%% most single lost packets rtpengine sends a 16 kHz room's stream 20 ms
+%% later, and the prefill grows for it (test/audit/QUALITY.md).
 -type conf_opts() :: #{
     owner => pid(),
     tick_ceiling => boolean(),

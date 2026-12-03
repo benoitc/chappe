@@ -9,6 +9,7 @@
 
 -include_lib("common_test/include/ct.hrl").
 -include_lib("stdlib/include/assert.hrl").
+-include_lib("chappe_mix/src/chappe_mix_leg.hrl").
 
 -export([all/0, groups/0, init_per_suite/1, end_per_suite/1]).
 -export([init_per_group/2, end_per_group/2]).
@@ -29,6 +30,7 @@
     stop_closes/1,
     tick_trace/1,
     tick_never_early/1,
+    prefill_shrink_by_rate/1,
     directions/1,
     mute_is_a_direction/1,
     relate_pairs/1,
@@ -80,6 +82,7 @@ all() ->
         stop_closes,
         tick_trace,
         tick_never_early,
+        prefill_shrink_by_rate,
         directions,
         mute_is_a_direction,
         relate_pairs,
@@ -528,6 +531,38 @@ flush_ticks() ->
         {chappe_mix_tick, _, _} -> flush_ticks()
     after 0 -> ok
     end.
+
+%% A 16 kHz room's legs give back a frame of prefill once it went unused
+%% for 10 s; an 8 kHz room's keep it; the room's prefill_shrink wins
+%% either way. Each leg's jitter buffer, taken from its room, runs
+%% rtpengine's step after a lost packet (chappe_mix_jbuf_tests:step/2):
+%% the prefill grows, then the frame goes unused for 500 frames.
+prefill_shrink_by_rate(_Config) ->
+    [
+        begin
+            {ok, Conf} = chappe_mix:start(Opts),
+            {ok, Id, _} = chappe_mix:add_leg(Conf, #{}),
+            {ok, Leg} = gen_server:call(Conf, {detach_leg, Id, self()}),
+            ok = chappe_mix_leg:close(Leg),
+            ok = chappe_mix:stop(Conf),
+            Fmt = jbuf_fmt(maps:get(rate, Opts, 8000)),
+            J = chappe_mix_jbuf_tests:step(Fmt, Leg#leg.jbuf),
+            ?assertMatch(
+                #{prefill_shrunk := Shrunk}, chappe_mix_jbuf:stats(J), Opts
+            )
+        end
+     || {Opts, Shrunk} <- [
+            {#{rate => 16000}, 1},
+            {#{}, 0},
+            {#{rate => 16000, prefill_shrink => false}, 0},
+            {#{prefill_shrink => true}, 1}
+        ]
+    ].
+
+%% The silence octet, samples in a frame and octets in a sample of a
+%% leg's jitter buffer, in a room of the rate.
+jbuf_fmt(8000) -> {16#FF, 160, 1};
+jbuf_fmt(16000) -> {0, 320, 2}.
 
 %% ---- RFC 3550 mixer rules, on the wire ----
 

@@ -46,13 +46,22 @@
 %% Playout starts once `prefill' frames' worth of samples are buffered,
 %% and again after an underrun. The prefill starts at one frame and grows
 %% by one at each underrun, up to depth - 1, but not for a dry run that
-%% was loss and lasted no longer than it; and, when the buffer is made
-%% with new/3 asking for it, shrinks by one, skipping a frame, after 10 s
-%% without one. Without that, a sender whose
+%% was loss and lasted no longer than it. Without that, a sender whose
 %% 20 ms clock is in phase with the mixer's races the tick on every packet
 %% and half its frames play as silence: holding the playout point alone
 %% gives no slack, because the late frame is consumed by the very next
 %% tick.
+%%
+%% When the buffer is made asking for it (new/3, new/4), a prefill that
+%% grew gives a frame back once that frame went unused for 10 s: in a
+%% window of 500 frames played without an underrun, every packet placed
+%% while playing started a frame or more past the playout point (its
+%% lead). The prefill then shrinks by one and the frame is skipped. One
+%% packet with less lead in the window keeps the frame. Either way the
+%% next window starts. A packet placed while the buffer is dry does not
+%% count: the packet after a burst comes at the playout point whatever
+%% the slack. A dry run that was loss keeps the window, as it keeps the
+%% prefill; an underrun that was not starts it over.
 %%
 %% push/5 drops a packet that ends before the playout point (late) and,
 %% past the depth (in frames' worth of samples, plus what a packet longer
@@ -73,6 +82,8 @@
 -define(RESYNC, 3000).
 %% frames played without an underrun before a grown prefill shrinks: 10 s
 -define(SHRINK, 500).
+%% a shrink window that starts: no frame played, no packet placed
+-define(WINDOW, {0, infinity}).
 %% stand-ins kept at most: 5 s of events
 -define(STOOD, 256).
 
@@ -105,10 +116,11 @@
     late = 0 :: non_neg_integer(),
     dropped = 0 :: non_neg_integer(),
     underruns = 0 :: non_neg_integer(),
-    %% frames played since the last underrun, and prefill shrinks
-    steady = 0 :: non_neg_integer(),
+    %% the window a grown prefill shrinks after (steady/1), and the
+    %% shrinks so far
+    window = ?WINDOW :: window(),
     shrunk = 0 :: non_neg_integer(),
-    %% whether a grown prefill shrinks (opt-in until measured)
+    %% whether a grown prefill gives back a frame that went unused
     shrink = false :: boolean(),
     %% extended sequence numbers of the stream's packets that were not
     %% audio (stand_in/3), and of those that start a talk spurt
@@ -116,12 +128,12 @@
     stood = [] :: [integer()],
     starts = [] :: [integer()],
     %% the buffer ran dry while playing: {ticks without a frame since,
-    %% the prefill and the steady count before, the edge: what was
+    %% the prefill and the shrink window before, the edge: what was
     %% buffered then}, until a packet past the edge tells what the run
     %% was (told/2)
     dry = none ::
         none
-        | {pos_integer(), pos_integer(), non_neg_integer(), edge()},
+        | {pos_integer(), pos_integer(), window(), edge()},
     %% the last dry run that was loss, none before one and since a pause:
     %% {Seq, Samples}, the lost time before packet Seq it paid for,
     %% skipped instead of played (frame/9). While it is set, the stream
@@ -132,6 +144,12 @@
 %% The end of the audio buffered when a dry run began, and the extended
 %% sequence number and samples of the packet it ends with.
 -type edge() :: {integer(), integer(), non_neg_integer()}.
+
+%% The window a grown prefill shrinks after: the frames played in it, and
+%% the least lead of a packet placed while playing in it, in samples: how
+%% far past the playout point the packet starts (place/6); infinity
+%% before one.
+-type window() :: {non_neg_integer(), integer() | infinity}.
 
 -opaque jbuf() :: #jbuf{}.
 
@@ -145,8 +163,8 @@ new(Depth) ->
 new(Depth, Fill) ->
     new(Depth, Fill, false).
 
-%% Shrink: whether a prefill that grew is taken back after 10 s without
-%% an underrun.
+%% Shrink: whether a prefill that grew gives a frame back once the frame
+%% went unused for 10 s (steady/1).
 -spec new(pos_integer(), byte(), boolean()) -> jbuf().
 new(Depth, Fill, Shrink) ->
     new(Depth, Fill, Shrink, #{frame => ?FRAME8, width => 1}).
@@ -305,19 +323,32 @@ stats(#jbuf{} = J) ->
 
 %% ---- playing ----
 
-%% A tick that played (not an underrun) counts toward shrinking a prefill
-%% that grew: after 10 s without an underrun it is taken back by one, and
-%% the frame of slack it held is skipped, so a burst long gone stops
-%% costing a frame of latency for the rest of the call.
+%% A tick that played (not an underrun) counts toward the window a
+%% prefill that grew shrinks after. When the window holds 500 frames
+%% (10 s) and every packet placed while playing in it came a frame or
+%% more ahead, the frame of slack went unused: the prefill is taken back
+%% by one and the frame is skipped, so a burst long gone, or the 20 ms
+%% rtpengine shifts a stream by after a loss, stops costing a frame of
+%% latency for the rest of the call. A packet with less lead used the
+%% frame, which stays. Either way a new window starts.
 steady({_, #jbuf{playing = false}} = Underrun) ->
     Underrun;
-steady({Frame, #jbuf{steady = N, prefill = P, shrink = true} = J}) when
-    N + 1 >= ?SHRINK, P > 1
+steady(
+    {Frame,
+        #jbuf{window = {N, Lead}, prefill = P, frame = F, shrink = true} = J}
+) when
+    N + 1 >= ?SHRINK, P > 1, Lead >= F
 ->
     {Frame,
-        skip(J#jbuf{steady = 0, prefill = P - 1, shrunk = J#jbuf.shrunk + 1})};
-steady({Frame, #jbuf{steady = N} = J}) ->
-    {Frame, J#jbuf{steady = N + 1}}.
+        skip(J#jbuf{
+            window = ?WINDOW, prefill = P - 1, shrunk = J#jbuf.shrunk + 1
+        })};
+steady({Frame, #jbuf{window = {N, _}, prefill = P, shrink = true} = J}) when
+    N + 1 >= ?SHRINK, P > 1
+->
+    {Frame, J#jbuf{window = ?WINDOW}};
+steady({Frame, #jbuf{window = {N, Lead}} = J}) ->
+    {Frame, J#jbuf{window = {N + 1, Lead}}}.
 
 %% Drop the next frame's worth of samples, if a whole one is buffered.
 skip(#jbuf{chunks = Chunks, frame = F} = J) ->
@@ -550,17 +581,17 @@ played(Pos, Prev, Chunks, J) ->
 %% The buffer ran dry while playing: the prefill grows, and a dry run
 %% starts that the first packet past what is buffered tells apart
 %% (told/2).
-underrun(#jbuf{prefill = Prefill0, steady = Steady0} = J) ->
+underrun(#jbuf{prefill = Prefill0, window = Window0} = J) ->
     Prefill = min(Prefill0 + 1, max(1, J#jbuf.depth - 1)),
     underrun_tick(J#jbuf{
         playing = false,
         prefill = Prefill,
-        steady = 0,
-        dry = dry_run(edge(J), Prefill0, Steady0)
+        window = ?WINDOW,
+        dry = dry_run(edge(J), Prefill0, Window0)
     }).
 
-dry_run(none, _Prefill0, _Steady0) -> none;
-dry_run(Edge, Prefill0, Steady0) -> {1, Prefill0, Steady0, Edge}.
+dry_run(none, _Prefill0, _Window0) -> none;
+dry_run(Edge, Prefill0, Window0) -> {1, Prefill0, Window0, Edge}.
 
 %% The edge of what is buffered: {end, sequence number, samples} of the
 %% packet the buffered audio ends with, the one last played when nothing
@@ -598,8 +629,8 @@ past(ESeq, #jbuf{chunks = Chunks}) ->
     ).
 
 %% A tick waited out after the buffer ran dry counts toward the run.
-dry_tick(#jbuf{dry = {Ticks, Prefill0, Steady0, Edge}} = J) ->
-    J#jbuf{dry = {Ticks + 1, Prefill0, Steady0, Edge}};
+dry_tick(#jbuf{dry = {Ticks, Prefill0, Window0, Edge}} = J) ->
+    J#jbuf{dry = {Ticks + 1, Prefill0, Window0, Edge}};
 dry_tick(J) ->
     J.
 
@@ -656,10 +687,10 @@ dry_was(false, _At, _Owed, J) ->
 %% it in time, and Ahead is 0. The missing time that will not play counts
 %% as lost, the rest counts as it plays. When the run lasted no longer
 %% than the audio it waited on (the edge's packet past the playout point
-%% and the missing time, in whole ticks), the prefill and the steady
-%% count go back to what they were: a loss is not lateness. A longer run
+%% and the missing time, in whole ticks), the prefill and the shrink
+%% window go back to what they were: a loss is not lateness. A longer run
 %% was lateness too, and keeps the grown prefill.
-lost_run({Ts, Seq}, Owed, #jbuf{dry = {Ticks, Prefill0, Steady0, Edge}} = J) ->
+lost_run({Ts, Seq}, Owed, #jbuf{dry = {Ticks, Prefill0, Window0, Edge}} = J) ->
     #jbuf{next = Next, frame = F} = J,
     {End, _, _} = Edge,
     Paid = Ticks * F,
@@ -671,7 +702,7 @@ lost_run({Ts, Seq}, Owed, #jbuf{dry = {Ticks, Prefill0, Steady0, Edge}} = J) ->
         dry = none
     },
     case Paid =< ceil_div(End - Next + Owed, F) * F of
-        true -> {Ahead, J1#jbuf{prefill = Prefill0, steady = Steady0}};
+        true -> {Ahead, J1#jbuf{prefill = Prefill0, window = Window0}};
         false -> {Ahead, J1}
     end.
 
@@ -707,10 +738,22 @@ place(_Ssrc, Seq, Ts, Payload, Dur, J) ->
         chunks = maps:put(Ts, {Seq, Payload, Dur}, J#jbuf.chunks),
         last_ts = max(Ts, J#jbuf.last_ts),
         last_seq = max(Seq, J#jbuf.last_seq),
-        received = J#jbuf.received + 1
+        received = J#jbuf.received + 1,
+        window = lead(Ts, J)
     }).
 
-restart(Ssrc, Seq, Ts, Payload, Dur, J) ->
+%% A packet placed while playing counts its lead toward the shrink window:
+%% how far past the playout point it starts. One placed while the buffer
+%% is dry, or before playout starts, does not: the packet after a burst
+%% comes at the playout point whatever the slack.
+lead(Ts, #jbuf{playing = true, next = Next, window = {N, Lead}}) ->
+    {N, min(Lead, Ts - Next)};
+lead(_Ts, #jbuf{window = Window}) ->
+    Window.
+
+%% A new stream: the leads the old one's packets came with say nothing of
+%% it.
+restart(Ssrc, Seq, Ts, Payload, Dur, #jbuf{window = {N, _}} = J) ->
     J#jbuf{
         ssrc = Ssrc,
         next = Ts,
@@ -723,6 +766,7 @@ restart(Ssrc, Seq, Ts, Payload, Dur, J) ->
         starts = [],
         dry = none,
         loss = none,
+        window = {N, infinity},
         received = J#jbuf.received + 1
     }.
 
