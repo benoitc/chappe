@@ -404,7 +404,8 @@ in the media config.
   `chappe_sip_media_mix` (backend adapters), `chappe_sip_media_mix_sdp`,
   `chappe_sip_media_sup`; the engines are driven by `chappe_rtpengine` and
   `chappe_mix`.
-- Tests: `chappe_sip_media_SUITE` (an in-suite NG fake, real chappe_mix
+- Tests: `chappe_sip_media_tests` (`mixer_params/3`),
+  `chappe_sip_media_SUITE` (an in-suite NG fake, real chappe_mix
   rooms; the `rtpengine_live` group with `RTPENGINE_HOST` and
   `RTPENGINE_MEDIA_IP`), `chappe_sip_proxy_media_SUITE`.
 - Design: [Media design](../design/media.md).

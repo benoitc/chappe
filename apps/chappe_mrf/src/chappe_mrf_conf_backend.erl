@@ -190,22 +190,23 @@ opus_bitrate(#{}) ->
     end.
 
 %% opus_bitrate/1, checked on every backend as the room starts: bits per
-%% second (a positive integer) or none (the rate rtpengine picks itself).
-%% Else {error, {bad_option, opus_bitrate}} for the option, {error,
-%% {bad_setting, opus_bitrate}} for the setting.
+%% second within Opus's range or none (the rate rtpengine picks itself),
+%% chappe_sip_media:opus_bitrate_ok/1. Else {error, {bad_option,
+%% opus_bitrate}} for the option, {error, {bad_setting, opus_bitrate}} for
+%% the setting, which refuses every room started without the option,
+%% whatever its backend or rate, as a bad conference_backend does.
 check_opus_bitrate(Opts) ->
     case opus_bitrate(Opts) of
-        #{opus_bitrate := none} ->
-            ok;
-        #{opus_bitrate := B} when is_integer(B), B > 0 ->
-            ok;
-        #{opus_bitrate := _} when is_map_key(opus_bitrate, Opts) ->
-            {error, {bad_option, opus_bitrate}};
-        #{opus_bitrate := _} ->
-            {error, {bad_setting, opus_bitrate}};
+        #{opus_bitrate := B} when is_map_key(opus_bitrate, Opts) ->
+            ok_or(chappe_sip_media:opus_bitrate_ok(B), bad_option);
+        #{opus_bitrate := B} ->
+            ok_or(chappe_sip_media:opus_bitrate_ok(B), bad_setting);
         #{} ->
             ok
     end.
+
+ok_or(true, _Kind) -> ok;
+ok_or(false, Kind) -> {error, {Kind, opus_bitrate}}.
 
 %% named/1, checked: native, fs, or a module that loads and has every
 %% callback a backend must have. Else {error, {bad_option, backend}} for

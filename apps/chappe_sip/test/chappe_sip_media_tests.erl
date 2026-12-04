@@ -75,3 +75,15 @@ wideband_endpoint_test() ->
     ?assertEqual(
         Want, ?M:mixer_params(16000, endpoint, #{opus_bitrate => none})
     ).
+
+%% Opus's range, 6 to 510 kbit/s (RFC 7587 3.1.1): none or bits per
+%% second within it, the ends included
+opus_bitrate_ok_test() ->
+    [?assert(?M:opus_bitrate_ok(B)) || B <- [none, 6000, 48000, 510000]],
+    [
+        ?assertNot(?M:opus_bitrate_ok(B))
+     || B <- [0, 5999, 510001, 48000.0, <<"48000">>, auto]
+    ],
+    ?assertError(
+        function_clause, ?M:mixer_params(16000, mixer, #{opus_bitrate => 100})
+    ).

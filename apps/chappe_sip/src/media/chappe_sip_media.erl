@@ -41,6 +41,7 @@
     dtmf/2,
     conference/2, conference/3,
     mixer_params/2, mixer_params/3,
+    opus_bitrate_ok/1,
     leave/1,
     mute/1,
     unmute/1,
@@ -98,6 +99,8 @@
 -define(ANCHOR, {?MODULE, anchor_active}).
 %% the bitrate of the Opus rtpengine sends a caller of a 16 kHz room
 -define(OPUS_BITRATE, 48000).
+%% the bitrates Opus has, 6 to 510 kbit/s (RFC 7587 3.1.1)
+-define(OPUS_RANGE(B), (is_integer(B) andalso B >= 6000 andalso B =< 510000)).
 
 %% Default capability -> backend routing (overridable via the `capabilities'
 %% key in the media config, or a `backend' option on session/2).
@@ -309,15 +312,15 @@ conference(S, Room, Opts) ->
 mixer_params(Rate, Toward) ->
     mixer_params(Rate, Toward, #{}).
 
-%% mixer_params/2 with Opts: opus_bitrate (bits per second, 48000 by
-%% default, or none), the bitrate of the Opus rtpengine encodes toward a
-%% caller on Opus in a 16 kHz room. The mixer side asks it in the codec
-%% set rtpengine takes in an offer (opus/48000/2/Bitrate: encoding, clock,
-%% channels, bitrate), a target of its variable-rate encoder: without it
-%% rtpengine encodes that Opus at its own default, about 22 kbit/s of SILK
-%% wideband while someone talks, which thins out what the room mixed.
-%% none leaves rtpengine its default. An 8 kHz room and
-%% the endpoint side (no Opus there) take no bitrate.
+%% mixer_params/2 with Opts: opus_bitrate (bits per second within
+%% Opus's 6 to 510 kbit/s, 48000 by default, or none), the bitrate of the
+%% Opus rtpengine encodes toward a caller on Opus in a 16 kHz room. The
+%% mixer side asks it in the codec set rtpengine takes in an offer
+%% (opus/48000/2/Bitrate: encoding, clock, channels, bitrate), a target of
+%% its variable-rate encoder: without it rtpengine encodes that Opus at its
+%% own default, about 22 kbit/s of SILK wideband while someone talks,
+%% which thins out what the room mixed. none leaves rtpengine its default.
+%% An 8 kHz room and the endpoint side (no Opus there) take no bitrate.
 -spec mixer_params(
     8000 | 16000,
     mixer | endpoint,
@@ -348,8 +351,15 @@ mixer_params(16000, endpoint, _Opts) ->
 
 opus_bitrate(none, Codec) ->
     Codec;
-opus_bitrate(Bps, Codec) when is_integer(Bps), Bps > 0 ->
+opus_bitrate(Bps, Codec) when ?OPUS_RANGE(Bps) ->
     Codec#{set => [<<"opus/48000/2/", (integer_to_binary(Bps))/binary>>]}.
+
+%% Whether an opus_bitrate is one mixer_params/3 takes: none, or bits per
+%% second in Opus's range, 6 to 510 kbit/s (RFC 7587 3.1.1).
+-spec opus_bitrate_ok(term()) -> boolean().
+opus_bitrate_ok(none) -> true;
+opus_bitrate_ok(Bps) when ?OPUS_RANGE(Bps) -> true;
+opus_bitrate_ok(_) -> false.
 
 %% Take the session's leg out of its room. The room stops with its last
 %% leg.

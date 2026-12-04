@@ -22,6 +22,7 @@ opus_test_() ->
             fun none_bitrate/0,
             fun narrowband_room/0,
             fun app_codec_on_top/0,
+            fun app_codec_keeps_the_set/0,
             fun bad_option_refused/0,
             fun bad_setting_refused/0
         ]}.
@@ -61,6 +62,13 @@ narrowband_room() ->
     ?assertEqual(AP, ?N:anchor_params(#{anchor_params => AP})).
 
 %% the app's codec keys win, key by key: its own set replaces the room's
+%% an app's codec map without a set of its own keeps the room's
+app_codec_keeps_the_set() ->
+    ?assertEqual(
+        [<<"opus/48000/2/48000">>],
+        set_of(#{anchor_params => #{b => #{codec => #{mask => [<<"PCMU">>]}}}})
+    ).
+
 app_codec_on_top() ->
     Own = [<<"opus/48000/2/64000">>],
     ?assertEqual(
@@ -79,7 +87,14 @@ bad_option_refused() ->
                 rate => 16000, opus_bitrate => Bad
             })
         )
-     || Bad <- [0, -8000, 48000.0, <<"48000">>, auto]
+     || Bad <- [0, -8000, 5999, 510001, 48000.0, <<"48000">>, auto]
+    ],
+    %% Opus's range, 6 to 510 kbit/s, ends included
+    [
+        ?assertEqual(
+            ok, chappe_mrf_conf_backend:check_opts(#{opus_bitrate => B})
+        )
+     || B <- [6000, 510000]
     ].
 
 bad_setting_refused() ->

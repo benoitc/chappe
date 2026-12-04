@@ -128,10 +128,12 @@
 %%   opus_bitrate => pos_integer() | none: in a 16 kHz room, the bitrate
 %%                in bit/s of the Opus rtpengine sends a caller on Opus
 %%                (default the chappe_mrf setting opus_bitrate, else
-%%                48000); none leaves rtpengine its own, about 22
-%%                kbit/s while someone talks. Anything else is {error, {bad_option,
-%%                opus_bitrate}}, and a bad setting {error, {bad_setting,
-%%                opus_bitrate}} for a room started without the option
+%%                48000), within Opus's 6 to 510 kbit/s; none leaves
+%%                rtpengine its own, about 22 kbit/s while someone
+%%                talks. Anything else is {error, {bad_option,
+%%                opus_bitrate}}; a bad setting is {error, {bad_setting,
+%%                opus_bitrate}} for every room started without the
+%%                option, whatever its backend or rate
 %%   anchor_params => #{a | b => map()}: rtpengine flags for a caller
 %%                moved into the mixer (the mixer runs on this host)
 %%   endpoint_params => #{offer, answer => map()}: rtpengine flags between

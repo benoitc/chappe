@@ -133,6 +133,8 @@ native_opus_bitrate(Config) ->
     ct:log("Opus received: ~p bit/s by default, ~p bit/s with none", [
         Default, Own
     ]),
+    %% both phones received audio: with none rtpengine still sends its own
+    ?assert(Own >= 4000, {opus_received_none, Own}),
     ?assert(Default >= Own * 4 div 3, {opus_received, Default, Own}).
 
 %% The bitrate in bit/s an Opus caller (b) received in a native 16 kHz
