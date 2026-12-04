@@ -5,8 +5,11 @@
 %% chappe_mix room behind rtpengine, reached by a loopback INVITE (see
 %% chappe_mrf_conf). The room's rate (8000 or 16000, fixed) goes with every
 %% join of the mixer, and rtpengine's flags for it
-%% (chappe_sip_media:mixer_params/2) lie under the app's anchor and
+%% (chappe_sip_media:mixer_params/3) lie under the app's anchor and
 %% endpoint params, so a caller on any codec is transcoded to the room's.
+%% In a 16 kHz room they ask rtpengine for the bitrate of the Opus it
+%% sends a caller on Opus: the room's opus_bitrate, else the chappe_mrf
+%% setting of the same name, else 48000.
 %%
 %% A join with a pin (chappe_mrf_conf_pin) has the caller enter it on a
 %% FreeSWITCH endpoint first, in a helper the room watches, then moves
@@ -20,7 +23,7 @@
 
 -export([init/2, info/1, join/4, admit/3, handle_call/3, handle_cast/2]).
 -export([handle_info/2, terminate/1]).
--export([set_flag/5, hangup/3, left/2, play/3, portable/0]).
+-export([set_flag/5, hangup/3, left/2, play/3, portable/0, anchor_params/1]).
 -export([relate/4, record/3, stop_record/1, handover/1, dial/4]).
 -export([loop_invite/4, check_rate/1, check_join_timeout/1, same_rate/3]).
 
@@ -47,16 +50,12 @@
 
 init(_Name, Opts) ->
     Rate = maps:get(rate, Opts, 8000),
-    AP = maps:get(anchor_params, Opts, #{}),
     EP = maps:get(endpoint_params, Opts, #{}),
     {ok, #native{
         rate = Rate,
-        %% toward the mixer (leg b of a member's call) and toward an
-        %% endpoint's node (the offer): the room's format, the app's keys
-        %% on top
-        anchor_params = under(
-            b, chappe_sip_media:mixer_params(Rate, mixer), AP
-        ),
+        anchor_params = anchor_params(Opts),
+        %% toward an endpoint's node (the offer): the room's format, the
+        %% app's keys on top
         endpoint_params = under(
             offer, chappe_sip_media:mixer_params(Rate, endpoint), EP
         ),
@@ -87,6 +86,16 @@ check_join_timeout(#{join_timeout := _}) ->
     {error, {bad_option, join_timeout}};
 check_join_timeout(_Opts) ->
     ok.
+
+%% The rtpengine flags toward the mixer (leg b of a member's call) of a
+%% room started with Opts: the room's format at its rate, with the Opus
+%% bitrate (the room's opus_bitrate, else the chappe_mrf setting, else
+%% chappe_sip_media's 48000), and the app's anchor_params on top.
+-spec anchor_params(map()) -> map().
+anchor_params(Opts) ->
+    B = chappe_mrf_conf_backend:opus_bitrate(Opts),
+    Room = chappe_sip_media:mixer_params(maps:get(rate, Opts, 8000), mixer, B),
+    under(b, Room, maps:get(anchor_params, Opts, #{})).
 
 %% The room that start/2 found or started, for Opts and the backend
 %% they choose (chappe_mrf_conf_backend:chosen/1): asked a rate, it must

@@ -33,6 +33,7 @@ nothing of it runs:
 | `rehome_ms` | `30000` | On a cluster, how long a room that lost its lease keeps trying to move its members to the room that owns its name next. |
 | `shared_dir` | unset | `#{freeswitch => Dir, local => Dir}`: the folder FreeSWITCH records into, as the node and as this host see it. Recordings asked with `store => default` must be in it; unset, both paths are the same. |
 | `conference_backend` | `native` | The backend of a room started without a `backend` option: `native`, `fs` or a backend module of yours. It is read as each room starts, so changing it at run time routes the new rooms only; the running ones keep theirs. Any other value refuses those rooms with `{error, {bad_setting, conference_backend}}`. `chappe_mrf:rooms/0` lists the rooms of this node by backend ([rollout guide](guides/conference-rollout.md)). |
+| `opus_bitrate` | `48000` | The bitrate, in bit/s, of the Opus rtpengine sends an Opus caller of a native 16 kHz room, for a room started without an `opus_bitrate` option. `none` leaves rtpengine its own default, about 12 to 16 kbit/s. It is read as each room starts, so changing it at run time applies to the new rooms only. Any other value than a positive integer or `none` refuses those rooms with `{error, {bad_setting, opus_bitrate}}` ([conference guide](guides/conference.md#run-an-hd-16-khz-native-room)). |
 | `hold_music` | unset | The music `hold/2` plays when it is given no `music`: a file rtpengine reads (a non-empty binary), at 16 or 48 kHz so every codec gets it in its band. Unset, `hold/2` without `music` is `{error, no_music}` ([music on hold guide](guides/music-on-hold.md)). |
 
 ```erlang
@@ -118,6 +119,7 @@ Passed to `chappe_mrf:conference/2`.
 | `notify` | both | the caller | Gets `{chappe_mrf_conf, Conf, Event}`. |
 | `anchor_params` | native | `#{}` | rtpengine flags (`#{a, b => map()}`) for a caller moved into the mixer. |
 | `endpoint_params` | native | `#{}` | rtpengine flags between the mixer and an endpoint's node (`#{offer, answer => map()}`). |
+| `opus_bitrate` | native | the `opus_bitrate` setting (`48000`) | In a 16 kHz room, the bitrate in bit/s of the Opus rtpengine sends an Opus caller; `none` leaves rtpengine its own. Anything but a positive integer or `none` is `{error, {bad_option, opus_bitrate}}`. |
 | `focus` | native | `false` | `true` serves RFC 4575 conference-info. |
 | `entity` | native | `sip:Name@<this node>` | Conference URI of the focus. |
 | `node` | fs | `chappe_esl:node_select/1` | The node that holds the room. |

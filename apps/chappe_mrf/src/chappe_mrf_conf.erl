@@ -117,7 +117,7 @@
 %%                8000, G.711). At 16000 the chappe_mix room mixes L16 and
 %%                rtpengine (with L16: tested on 26.3.1.4, upstream from
 %%                13.4.1.1) transcodes every member to it
-%%                and back: chappe_sip_media:mixer_params/2 goes under the
+%%                and back: chappe_sip_media:mixer_params/3 goes under the
 %%                anchor and endpoint params, their own keys winning (in
 %%                codec, key by key). A room that runs already is
 %%                returned only at its own rate: another one is {error,
@@ -125,6 +125,13 @@
 %%                the room whatever its rate. Any other backend refuses
 %%                it with {error, {unsupported, rate}}: an fs room's rate
 %%                is its profile's (`wideband')
+%%   opus_bitrate => pos_integer() | none: in a 16 kHz room, the bitrate
+%%                in bit/s of the Opus rtpengine sends a caller on Opus
+%%                (default the chappe_mrf setting opus_bitrate, else
+%%                48000); none leaves rtpengine its own, about 12 to 16
+%%                kbit/s. Anything else is {error, {bad_option,
+%%                opus_bitrate}}, and a bad setting {error, {bad_setting,
+%%                opus_bitrate}} for a room started without the option
 %%   anchor_params => #{a | b => map()}: rtpengine flags for a caller
 %%                moved into the mixer (the mixer runs on this host)
 %%   endpoint_params => #{offer, answer => map()}: rtpengine flags between
