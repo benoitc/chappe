@@ -1,0 +1,53 @@
+{
+  "schema": "taq.manifest/1",
+  "manifest_id": "chappe-hd-opus-rate-2026-12-04",
+  "description": "HD phase 6f: rtpengine asked for 48 kbit/s of Opus toward the Opus callers of a 16 kHz room (codec set), where it used its own default of about 12 to 16 kbit/s. The runner of 2026-12-01 (../2026-12-01-conditions/run-host.sh, MARGINS set to this file) runs clean, loss and load (40 rooms), old (main before the change) against new (the change's PR head); each run copies this file to the manifest of each score.",
+  "created_at": "2026-12-04T22:01:00Z",
+  "margins": {
+    "declared_at": "2026-12-04T22:01:00Z",
+    "declared_by": "chappe HD phase 6f plan, before any code or capture of the change",
+    "note": "Declared before any code or capture of the change. Question: with rtpengine asked for 48 kbit/s of Opus toward a 16 kHz room's Opus callers, is the new build's native room no worse than the old build's (the score `native`, gated, the merge criterion), and does it meet the margins against the FreeSWITCH room of the same build (the score `gated`, recorded either way) under clean links, seeded burst loss and 40 background rooms? Only the stream toward an Opus listener changes, so the G.722 to Opus direction is the one expected to move: in the qualification runs of 2026-12-04 the native room trailed FreeSWITCH there on NISQA by 0.14 to 0.22, with rtpengine sending the listener 12 to 16 kbit/s of SILK wideband where FreeSWITCH sends about 51 kbit/s. Jitter is not run. Margins as in ../2026-12-04-level/margins.json: the 6b values, the level gated on the median clip (taq fe5a1cc or later). A missed margin is recorded as missed, never retuned after the run.",
+    "default": {
+      "visqol_drop_max": 0.3,
+      "nisqa_drop_max": 0.3,
+      "high_band_min_db": -6.0,
+      "level_change_max_db": null,
+      "level_vs_baseline_max_db": 1.5,
+      "clipping_max_fraction": 0.0001,
+      "dropout_max_ms": 40,
+      "delay_max_ms": null,
+      "delay_p99_ms_max_diff": 20,
+      "dropout_total_ms_per_clip_max_diff": null,
+      "confidence": 0.95,
+      "min_clips": 6,
+      "bootstrap_resamples": 10000,
+      "bootstrap_seed": 0,
+      "level_vs_baseline_gate": "median_clip"
+    },
+    "impairments": {
+      "jitter": {
+        "dropout_max_ms": null,
+        "dropout_total_ms_per_clip_max_diff": 100
+      },
+      "loss": {
+        "dropout_max_ms": null,
+        "dropout_total_ms_per_clip_max_diff": 100
+      }
+    },
+    "conditions": {
+      "hd-call/pcmu/idle/clean": {
+        "high_band_min_db": null
+      },
+      "hd-call/pcmu/idle/jitter": {
+        "high_band_min_db": null
+      },
+      "hd-call/pcmu/idle/loss": {
+        "high_band_min_db": null
+      },
+      "hd-call/pcmu/load/clean": {
+        "high_band_min_db": null
+      }
+    }
+  },
+  "trials": []
+}
