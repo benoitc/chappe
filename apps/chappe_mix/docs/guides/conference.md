@@ -52,8 +52,11 @@ the SDP toward rtpengine for that leg. `pt` defaults to 96.
   (Ubuntu 24.04) has none, and upstream tags have it from 13.4.1.1 (not
   tested here). The
   offer toward the mixer carries `codec => #{mask => [<<"all">>],
-  transcode => [<<"L16/16000/1">>, <<"telephone-event/16000">>]}`;
-  `chappe_sip_media:mixer_params/2` gives you these flags.
+  transcode => [<<"L16/16000/1">>, <<"telephone-event/16000">>]}`, and
+  `set => [<<"opus/48000/2/48000">>]` so that an Opus caller gets 48
+  kbit/s from rtpengine rather than its low default;
+  `chappe_sip_media:mixer_params/2,3` gives you these flags (the third
+  argument's `opus_bitrate` changes that bitrate, `none` drops it).
 - A PCMU caller in a 16 kHz room is heard and hears through 8 kHz; the
   others keep their band.
 - A leg moves only to a room of its rate.

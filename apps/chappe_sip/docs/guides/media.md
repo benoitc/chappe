@@ -331,6 +331,17 @@ The mixer answers with `L16/16000` on rtpengine's payload type and
 `telephone-event/16000`; the caller keeps its own codec. `mixer_params/2`
 is `#{}` at 8000.
 
+The `mixer` flags also ask rtpengine for 48 kbit/s of Opus toward a
+caller on Opus (`codec => #{set => [<<"opus/48000/2/48000">>]}`).
+Without them rtpengine encodes at its own default, about 12 to 16
+kbit/s, well below what the room mixes. Pick another bitrate, or
+`none` for rtpengine's own, with `mixer_params/3`:
+
+```erlang
+Params = chappe_sip_media:mixer_params(16000, mixer,
+                                       #{opus_bitrate => 32000}).
+```
+
 ## Conference limits
 
 - G.711 (PCMU, PCMA) in an 8 kHz room, L16/16000 in a 16 kHz room. The
