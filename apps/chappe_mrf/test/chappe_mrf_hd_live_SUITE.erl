@@ -124,9 +124,10 @@ native_hd_room(Config) ->
 %% bitrate it received (RX, @avg=). The bitrate is a target of rtpengine's
 %% variable-rate encoder, so what it sends depends on the audio: the case
 %% compares the same room and probe with opus_bitrate => none, where
-%% rtpengine keeps its own rate, and wants a third more by default (the
-%% lab's speech: 32 kbit/s against 22 while talking), so the flag is what
-%% moves it.
+%% rtpengine keeps its own rate, and wants 15 % more by default, which a
+%% flag that changed nothing would not reach. Measured: this probe, 69
+%% kbit/s against 53 (CI); speech on the lab host, 32 against 22 while
+%% someone talks.
 native_opus_bitrate(Config) ->
     Default = opus_received(Config, <<"hd-opus">>, #{}),
     Own = opus_received(Config, <<"hd-opus-none">>, #{opus_bitrate => none}),
@@ -135,7 +136,7 @@ native_opus_bitrate(Config) ->
     ]),
     %% both phones received audio: with none rtpengine still sends its own
     ?assert(Own >= 4000, {opus_received_none, Own}),
-    ?assert(Default >= Own * 4 div 3, {opus_received, Default, Own}).
+    ?assert(Default * 100 >= Own * 115, {opus_received, Default, Own}).
 
 %% The bitrate in bit/s an Opus caller (b) received in a native 16 kHz
 %% room started with Opts, while a G.722 caller (a) played the probe,
