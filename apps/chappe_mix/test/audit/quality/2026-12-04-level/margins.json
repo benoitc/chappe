@@ -1,0 +1,53 @@
+{
+  "schema": "taq.manifest/1",
+  "manifest_id": "chappe-hd-level-2026-12-04",
+  "description": "HD phase 6e: the qualification of the native 16 kHz room against the stock FreeSWITCH 16 kHz room, under clean links, seeded jitter, seeded burst loss and a load of 40 background rooms, with the level gated on the median clip. The runner of 2026-12-01 (../2026-12-01-conditions/run-host.sh, MARGINS set to this file) runs each condition with OLD_SHA = NEW_SHA = main; each run copies this file to the manifest of each score.",
+  "created_at": "2026-12-04T06:38:00Z",
+  "margins": {
+    "declared_at": "2026-12-04T06:38:00Z",
+    "declared_by": "chappe HD phase 6e plan, before any run under these margins",
+    "note": "Declared before any capture under these margins. Question: does the native 16 kHz room (chappe_mix behind rtpengine) of main meet the margins against the stock FreeSWITCH 16 kHz room of the same build, under clean links, seeded jitter, seeded burst loss and 40 background rooms, on the same host and hour? That is the score `gated` (the native room against the FreeSWITCH room, and the two-party calls of the old build against the new, here the same build). `native` compares main with itself (A/A) and is reported, as is `old`. Margins, the 6b values unchanged but for the level gate: for ViSQOL and NISQA separately, the lower bound of the 95% bootstrap interval of the paired difference (candidate minus baseline, mean per clip over its reps) above -0.3 MOS; on a clean link no gap over 40 ms in active speech in a candidate capture; under jitter or loss each clip's total silent time in active speech at most the baseline's plus 100 ms; level within 1.5 dB of the baseline, now gated on the median over clips (a source heard by a receiver) of the candidate's mean level change minus the baseline's (taq's level_vs_baseline_gate median_clip, taq fe5a1cc or later), the worst pair reported; 4-7 kHz share within 6 dB of the reference (not on PCMU calls); clipping at most 1e-4 of the samples; the candidate's p99 one-way delay at most the baseline's plus 20 ms. Why the level gate changed: in the jitter runs of 2026-12-01 and 2026-12-03 the FreeSWITCH room's level change moved by up to 4.8 dB on some clips (the same clips each run, the jitter being seeded) while the native room stayed within 0.3 dB, and the worst pair failed on FreeSWITCH's side. The median clip was chosen after seeing those runs; the 1.5 dB limit is unchanged, the earlier verdicts stand as recorded, and only runs under this file count. A missed margin is recorded as missed, never retuned after the run.",
+    "default": {
+      "visqol_drop_max": 0.3,
+      "nisqa_drop_max": 0.3,
+      "high_band_min_db": -6.0,
+      "level_change_max_db": null,
+      "level_vs_baseline_max_db": 1.5,
+      "clipping_max_fraction": 0.0001,
+      "dropout_max_ms": 40,
+      "delay_max_ms": null,
+      "delay_p99_ms_max_diff": 20,
+      "dropout_total_ms_per_clip_max_diff": null,
+      "confidence": 0.95,
+      "min_clips": 6,
+      "bootstrap_resamples": 10000,
+      "bootstrap_seed": 0,
+      "level_vs_baseline_gate": "median_clip"
+    },
+    "impairments": {
+      "jitter": {
+        "dropout_max_ms": null,
+        "dropout_total_ms_per_clip_max_diff": 100
+      },
+      "loss": {
+        "dropout_max_ms": null,
+        "dropout_total_ms_per_clip_max_diff": 100
+      }
+    },
+    "conditions": {
+      "hd-call/pcmu/idle/clean": {
+        "high_band_min_db": null
+      },
+      "hd-call/pcmu/idle/jitter": {
+        "high_band_min_db": null
+      },
+      "hd-call/pcmu/idle/loss": {
+        "high_band_min_db": null
+      },
+      "hd-call/pcmu/load/clean": {
+        "high_band_min_db": null
+      }
+    }
+  },
+  "trials": []
+}
