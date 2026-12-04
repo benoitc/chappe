@@ -40,7 +40,7 @@
     stop_record/1,
     dtmf/2,
     conference/2, conference/3,
-    mixer_params/2,
+    mixer_params/2, mixer_params/3,
     leave/1,
     mute/1,
     unmute/1,
@@ -96,6 +96,8 @@
 
 -define(CAPS, {?MODULE, capabilities}).
 -define(ANCHOR, {?MODULE, anchor_active}).
+%% the bitrate of the Opus rtpengine sends a caller of a 16 kHz room
+-define(OPUS_BITRATE, 48000).
 
 %% Default capability -> backend routing (overridable via the `capabilities'
 %% key in the media config, or a `backend' option on session/2).
@@ -302,19 +304,38 @@ conference(S, Room, Opts) ->
 %% G.722 or Opus is answered in wideband. An 8 kHz room needs none: #{}.
 %% Merge them under your own anchor params, yours winning. A 16 kHz room
 %% needs an rtpengine with L16 (tested on 26.3.1.4; 11.5.1.18 has none;
-%% upstream tags have it from 13.4.1.1).
+%% upstream tags have it from 13.4.1.1). mixer_params/3 with #{}.
 -spec mixer_params(8000 | 16000, mixer | endpoint) -> map().
-mixer_params(8000, _Toward) ->
+mixer_params(Rate, Toward) ->
+    mixer_params(Rate, Toward, #{}).
+
+%% mixer_params/2 with Opts: opus_bitrate (bits per second, 48000 by
+%% default, or none), the bitrate of the Opus rtpengine encodes toward a
+%% caller on Opus in a 16 kHz room. The mixer side asks it in the codec
+%% set rtpengine takes in an offer (opus/48000/2/Bitrate: encoding, clock,
+%% channels, bitrate): without it rtpengine encodes that Opus at its own
+%% default, about 12 to 16 kbit/s of SILK wideband, which thins out what
+%% the room mixed. none leaves rtpengine its default. An 8 kHz room and
+%% the endpoint side (no Opus there) take no bitrate.
+-spec mixer_params(
+    8000 | 16000,
+    mixer | endpoint,
+    #{opus_bitrate => pos_integer() | none}
+) -> map().
+mixer_params(8000, _Toward, _Opts) ->
     #{};
-mixer_params(16000, mixer) ->
+mixer_params(16000, mixer, Opts) ->
+    Codec = #{
+        mask => [<<"all">>],
+        transcode => [<<"L16/16000/1">>, <<"telephone-event/16000">>]
+    },
     #{
         prefer_wideband => true,
-        codec => #{
-            mask => [<<"all">>],
-            transcode => [<<"L16/16000/1">>, <<"telephone-event/16000">>]
-        }
+        codec => opus_bitrate(
+            maps:get(opus_bitrate, Opts, ?OPUS_BITRATE), Codec
+        )
     };
-mixer_params(16000, endpoint) ->
+mixer_params(16000, endpoint, _Opts) ->
     #{
         codec => #{
             mask => [<<"all">>],
@@ -323,6 +344,11 @@ mixer_params(16000, endpoint) ->
             ]
         }
     }.
+
+opus_bitrate(none, Codec) ->
+    Codec;
+opus_bitrate(Bps, Codec) when is_integer(Bps), Bps > 0 ->
+    Codec#{set => [<<"opus/48000/2/", (integer_to_binary(Bps))/binary>>]}.
 
 %% Take the session's leg out of its room. The room stops with its last
 %% leg.

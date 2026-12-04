@@ -5773,7 +5773,7 @@ dial_codecs_refused(_Config) ->
 
 %% A 16 kHz native room: a caller's offer toward the mixer asks rtpengine
 %% for the room's format only (mask all, transcode L16/16000 and
-%% telephone-event/16000), the mixer takes the L16 it gets in a 16 kHz
+%% telephone-event/16000) and Opus toward the caller at 48 kbit/s, the mixer takes the L16 it gets in a 16 kHz
 %% chappe_mix room, an endpoint's node is offered G.722 and G.711 in place
 %% of the mixer's L16, and the app's own codec flags toward the mixer win,
 %% key by key inside codec. An 8 kHz room asks for no transcode; a rate
@@ -5814,7 +5814,8 @@ native_hd_room(Config) ->
     ?assertEqual(
         #{
             <<"mask">> => [<<"all">>],
-            <<"transcode">> => [<<"L16/16000/1">>, <<"telephone-event/16000">>]
+            <<"transcode">> => [<<"L16/16000/1">>, <<"telephone-event/16000">>],
+            <<"set">> => [<<"opus/48000/2/48000">>]
         },
         Codec
     ),
