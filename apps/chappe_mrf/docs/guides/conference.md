@@ -169,11 +169,12 @@ Give the room its rate when you start it:
 - rtpengine needs the L16 codec: the labs test 26.3.1.4, 11.5.1.18
   (Ubuntu 24.04) has none, and upstream tags have it from 13.4.1.1 (not
   tested here).
-- An Opus member receives Opus at 48 kbit/s. The room's flags ask
-  rtpengine for that bitrate (`codec => #{set =>
-  [<<"opus/48000/2/48000">>]}`); without it rtpengine encodes at its own
-  default, about 12 to 16 kbit/s, and the member hears the room thinned
-  out. Change it for one room with `opus_bitrate`, for every room of the
+- An Opus member receives Opus encoded for 48 kbit/s. The room's flags
+  ask rtpengine for that bitrate (`codec => #{set =>
+  [<<"opus/48000/2/48000">>]}`), a target of its variable-rate encoder:
+  in the lab, about 32 kbit/s while someone talks. Without it rtpengine
+  encodes at its own default, about 22 kbit/s while someone talks, and
+  the member hears the room thinned out. Change it for one room with `opus_bitrate`, for every room of the
   node with the `opus_bitrate` setting
   ([configuration](../configuration.md#application-environment)); the
   room's option wins. `none` leaves rtpengine its own rate:

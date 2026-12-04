@@ -25,9 +25,9 @@ says how apps are released.
 ### Fixed
 
 - Callers on Opus in a 16 kHz native room got a thin stream from
-  rtpengine, about 12 to 16 kbit/s, its own low default, so they heard
-  the room at a lower quality than the other callers. They now get 48
-  kbit/s. The room's `opus_bitrate` option and the application setting
+  rtpengine, its own low default, so they heard the room at a lower
+  quality than the other callers. rtpengine is now asked for 48 kbit/s
+  (about a third more than before while someone talks). The room's `opus_bitrate` option and the application setting
   of the same name change it, or leave rtpengine its own rate.
 - A party that a REFER brought into a native room kept its call when it
   was taken out of the room (kicked, made to leave, or removed by a

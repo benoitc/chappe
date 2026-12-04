@@ -118,20 +118,22 @@ native_hd_room(Config) ->
 
 %% The Opus an Opus caller of a native 16 kHz room receives: rtpengine
 %% encodes it from the mixer's L16 at the room's opus_bitrate, 48000 by
-%% default, where it used its own rate before, about 12 to 16 kbit/s.
+%% default, where it used its own rate before (about 22 kbit/s while someone talks).
 %% A G.722 caller plays the probe for the whole call of an Opus caller,
 %% which listens; the Opus caller's pjsua call dump gives the average
-%% bitrate it received (RX, @avg=): at least 40 kbit/s by default, below
-%% 20 kbit/s in the same room with opus_bitrate => none, so the flag is
-%% what moves it.
+%% bitrate it received (RX, @avg=). The bitrate is a target of rtpengine's
+%% variable-rate encoder, so what it sends depends on the audio: the case
+%% compares the same room and probe with opus_bitrate => none, where
+%% rtpengine keeps its own rate, and wants a third more by default (the
+%% lab's speech: 32 kbit/s against 22 while talking), so the flag is what
+%% moves it.
 native_opus_bitrate(Config) ->
     Default = opus_received(Config, <<"hd-opus">>, #{}),
     Own = opus_received(Config, <<"hd-opus-none">>, #{opus_bitrate => none}),
     ct:log("Opus received: ~p bit/s by default, ~p bit/s with none", [
         Default, Own
     ]),
-    ?assert(Default >= 40000, {opus_received, Default}),
-    ?assert(Own < 20000, {opus_received_none, Own}).
+    ?assert(Default >= Own * 4 div 3, {opus_received, Default, Own}).
 
 %% The bitrate in bit/s an Opus caller (b) received in a native 16 kHz
 %% room started with Opts, while a G.722 caller (a) played the probe,

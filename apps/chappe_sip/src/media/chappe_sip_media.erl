@@ -313,9 +313,10 @@ mixer_params(Rate, Toward) ->
 %% default, or none), the bitrate of the Opus rtpengine encodes toward a
 %% caller on Opus in a 16 kHz room. The mixer side asks it in the codec
 %% set rtpengine takes in an offer (opus/48000/2/Bitrate: encoding, clock,
-%% channels, bitrate): without it rtpengine encodes that Opus at its own
-%% default, about 12 to 16 kbit/s of SILK wideband, which thins out what
-%% the room mixed. none leaves rtpengine its default. An 8 kHz room and
+%% channels, bitrate), a target of its variable-rate encoder: without it
+%% rtpengine encodes that Opus at its own default, about 22 kbit/s of SILK
+%% wideband while someone talks, which thins out what the room mixed.
+%% none leaves rtpengine its default. An 8 kHz room and
 %% the endpoint side (no Opus there) take no bitrate.
 -spec mixer_params(
     8000 | 16000,

@@ -332,9 +332,10 @@ The mixer answers with `L16/16000` on rtpengine's payload type and
 is `#{}` at 8000.
 
 The `mixer` flags also ask rtpengine for 48 kbit/s of Opus toward a
-caller on Opus (`codec => #{set => [<<"opus/48000/2/48000">>]}`).
-Without them rtpengine encodes at its own default, about 12 to 16
-kbit/s, well below what the room mixes. Pick another bitrate, or
+caller on Opus (`codec => #{set => [<<"opus/48000/2/48000">>]}`), the
+target of its variable-rate encoder (in the lab, about 32 kbit/s while
+someone talks). Without them rtpengine encodes at its own default, about
+22 kbit/s while someone talks, well below what the room mixes. Pick another bitrate, or
 `none` for rtpengine's own, with `mixer_params/3`:
 
 ```erlang
