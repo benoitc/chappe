@@ -160,14 +160,32 @@ Give the room its rate when you start it:
 
 - The chappe_mix room mixes L16 at 16000, and rtpengine transcodes every
   member to it and back: the room lays
-  `chappe_sip_media:mixer_params(16000, mixer)` under your `b` anchor
-  params and `mixer_params(16000, endpoint)` under your endpoint `offer`
-  params. Your own keys win, and inside `codec` key by key: a `codec` map
-  of yours (`strip`, say) adds to the room's `mask` and `transcode`, and
-  your `transcode` replaces the room's.
+  `chappe_sip_media:mixer_params(16000, mixer, #{opus_bitrate => Bitrate})`
+  under your `b` anchor params and `mixer_params(16000, endpoint)` under
+  your endpoint `offer` params, `Bitrate` being the room's Opus bitrate
+  (below). Your own keys win, and inside `codec` key by key: a `codec`
+  map of yours (`strip`, say) adds to the room's `mask`, `transcode` and
+  `set`, and your `transcode` or `set` replaces the room's.
 - rtpengine needs the L16 codec: the labs test 26.3.1.4, 11.5.1.18
   (Ubuntu 24.04) has none, and upstream tags have it from 13.4.1.1 (not
   tested here).
+- An Opus member receives Opus encoded for 48 kbit/s. The room's flags
+  ask rtpengine for that bitrate (`codec => #{set =>
+  [<<"opus/48000/2/48000">>]}`), a target of its variable-rate encoder:
+  in the lab, about 32 kbit/s while someone talks. Without it rtpengine
+  encodes at its own default, about 22 kbit/s while someone talks, and
+  the member hears the room thinned out. Change it for one room with `opus_bitrate`, for every room of the
+  node with the `opus_bitrate` setting
+  ([configuration](../configuration.md#application-environment)); the
+  room's option wins. `none` leaves rtpengine its own rate:
+
+  ```erlang
+  {ok, Conf} = chappe_mrf:conference(<<"hd">>, #{
+      rate => 16000,
+      opus_bitrate => 32000
+  }).
+  ```
+
 - A PCMU member is heard, and hears the room, through 8 kHz; the others
   keep their band.
 - A caller that offers G.722 or Opus anywhere in its list is answered in
@@ -809,8 +827,9 @@ Every join marks the leg that faces the room as a conference
   (`relate/4` and the whispers); the loopback middleware is in
   `chappe_mrf`
 - Tests: `apps/chappe_mrf/test/chappe_mrf_SUITE.erl`,
+  `chappe_mrf_conf_native_tests.erl` (a 16 kHz room's Opus bitrate),
   `chappe_mrf_live_SUITE.erl`, `chappe_mrf_hd_live_SUITE.erl` (HD rooms with
-  pjsua callers), `chappe_mrf_call_hd_live_SUITE.erl`
+  pjsua callers, `native_opus_bitrate`), `chappe_mrf_call_hd_live_SUITE.erl`
   (`room_answers_narrow_first_hd`), `chappe_mrf_pin_live_SUITE.erl` (PIN
   rooms with pjsua callers), `chappe_mrf_continuous_live_SUITE.erl` (one
   call from the IVR through PIN, REFER add, a G.711 member, a whisper,

@@ -84,6 +84,13 @@ says how apps are released.
 
 ### Fixed
 
+- Callers on Opus in a 16 kHz room got a thin stream from rtpengine,
+  because rtpengine was never asked for a bitrate and used its own low
+  default. The room's flags now ask it for 48 kbit/s, which in the lab
+  gives about 32 kbit/s while someone talks, against 22 before. You can
+  pick another bitrate, or leave rtpengine its own. If
+  you lay your own codec flags over the room's, check that they keep
+  this request.
 - A SIPREC recording lost up to 10 s of a G.722 caller's audio (1.7 s for
   Opus) after the caller entered digits, a PIN say, because of an
   rtpengine 26.3 bug. The SIPREC guide now says to run rtpengine with its

@@ -72,7 +72,7 @@
 -include("chappe_mrf_conf.hrl").
 
 -export([check_opts/1]).
--export([named/1, chosen/1, listed/2, rooms/0]).
+-export([named/1, chosen/1, listed/2, rooms/0, opus_bitrate/1]).
 -export([module/1, optional/3, callbacks/1, has/3, supported/4]).
 -export([unsupported/1]).
 -export([bstate/1, bstate/2, name/1, members/1, member_by/3]).
@@ -175,6 +175,38 @@ named(#{backend := B}) ->
     B;
 named(#{}) ->
     application:get_env(chappe_mrf, conference_backend, native).
+
+%% The Opus bitrate of a native 16 kHz room started with Opts, as
+%% chappe_sip_media:mixer_params/3 takes it: the room's opus_bitrate or,
+%% without one, the chappe_mrf setting of the same name, read as the room
+%% starts; #{} without either (48000).
+-spec opus_bitrate(map()) -> #{opus_bitrate => term()}.
+opus_bitrate(#{opus_bitrate := B}) ->
+    #{opus_bitrate => B};
+opus_bitrate(#{}) ->
+    case application:get_env(chappe_mrf, opus_bitrate) of
+        {ok, B} -> #{opus_bitrate => B};
+        undefined -> #{}
+    end.
+
+%% opus_bitrate/1, checked on every backend as the room starts: bits per
+%% second within Opus's range or none (the rate rtpengine picks itself),
+%% chappe_sip_media:opus_bitrate_ok/1. Else {error, {bad_option,
+%% opus_bitrate}} for the option, {error, {bad_setting, opus_bitrate}} for
+%% the setting, which refuses every room started without the option,
+%% whatever its backend or rate, as a bad conference_backend does.
+check_opus_bitrate(Opts) ->
+    case opus_bitrate(Opts) of
+        #{opus_bitrate := B} when is_map_key(opus_bitrate, Opts) ->
+            ok_or(chappe_sip_media:opus_bitrate_ok(B), bad_option);
+        #{opus_bitrate := B} ->
+            ok_or(chappe_sip_media:opus_bitrate_ok(B), bad_setting);
+        #{} ->
+            ok
+    end.
+
+ok_or(true, _Kind) -> ok;
+ok_or(false, Kind) -> {error, {Kind, opus_bitrate}}.
 
 %% named/1, checked: native, fs, or a module that loads and has every
 %% callback a backend must have. Else {error, {bad_option, backend}} for
@@ -481,13 +513,16 @@ close_if_empty(#state{lost = Lost, members = M, pending = P}) ->
 
 %% The options of a room that start/2 refuses before any room runs: a
 %% rate the backend cannot mix at, a join_timeout that is no number of
-%% milliseconds up to 95000, dial_codecs that do not fit in a dial
-%% string, and a refer_attach_max that is no positive integer.
+%% milliseconds up to 95000, an opus_bitrate (or, without one, the
+%% setting) that is no positive integer or none, dial_codecs that do not
+%% fit in a dial string, and a refer_attach_max that is no positive
+%% integer.
 -spec check_opts(map()) -> ok | {error, term()}.
 check_opts(Opts) ->
     maybe
         ok ?= chappe_mrf_conf_native:check_rate(Opts),
         ok ?= chappe_mrf_conf_native:check_join_timeout(Opts),
+        ok ?= check_opus_bitrate(Opts),
         ok ?= chappe_mrf_conf_refer_dial:check_codecs(Opts),
         chappe_mrf_conf_refer:check_attach_max(Opts)
     end.

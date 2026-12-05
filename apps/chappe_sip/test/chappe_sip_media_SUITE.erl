@@ -61,8 +61,7 @@
     conference_persist/1,
     conference_talk_tag/1,
     conference_rate/1,
-    conference_l16_audio/1,
-    mixer_params/1
+    conference_l16_audio/1
 ]).
 -export([conference_behind_rtpengine/1]).
 
@@ -107,8 +106,7 @@ groups() ->
             conference_persist,
             conference_talk_tag,
             conference_rate,
-            conference_l16_audio,
-            mixer_params
+            conference_l16_audio
         ]},
         {rtpengine_live, [], [conference_behind_rtpengine]}
     ].
@@ -766,30 +764,6 @@ l16_got(Sock, N, Acc) ->
             l16_got(Sock, N, Acc)
     after 0 -> lists:reverse(Acc)
     end.
-
-%% The rtpengine flags for each side of a mixer room: none at 8 kHz; at
-%% 16 kHz the caller's offer goes to the mixer as L16 and
-%% telephone-event/16000 only, its wideband codecs first, and the
-%% mixer's offer goes to an endpoint as G.722, PCMU, PCMA and
-%% telephone-event/8000.
-mixer_params(_Config) ->
-    ?assertEqual(#{}, chappe_sip_media:mixer_params(8000, mixer)),
-    ?assertEqual(#{}, chappe_sip_media:mixer_params(8000, endpoint)),
-    ?assertEqual(
-        #{
-            prefer_wideband => true,
-            codec => #{
-                mask => [<<"all">>],
-                transcode => [<<"L16/16000/1">>, <<"telephone-event/16000">>]
-            }
-        },
-        chappe_sip_media:mixer_params(16000, mixer)
-    ),
-    #{codec := #{mask := [<<"all">>], transcode := T}} =
-        chappe_sip_media:mixer_params(16000, endpoint),
-    ?assertEqual(
-        [<<"G722">>, <<"PCMU">>, <<"PCMA">>, <<"telephone-event/8000">>], T
-    ).
 
 l16_sdp(Port, Pt) ->
     P = integer_to_binary(Pt),

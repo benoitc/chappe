@@ -17,8 +17,11 @@
 %% because the room offers it G.711 too. A 16 kHz prompt (the probe as
 %% a file) reaches G.722 and Opus callers with its band, and PCMU ones
 %% narrowband, played to a native and to an fs 16 kHz room and by the
-%% IVR; flite's speech reaches a G.722 caller wideband. The setup is
-%% chappe_mrf_live_SUITE's.
+%% IVR; flite's speech reaches a G.722 caller wideband. An Opus caller of
+%% a native 16 kHz room receives the Opus rtpengine encodes for it at the
+%% room's bitrate (48 kbit/s by default), read from its pjsua call dump,
+%% and at rtpengine's own lower rate with opus_bitrate => none. The setup
+%% is chappe_mrf_live_SUITE's.
 %% Skipped unless MRF=1 (apps/chappe_mrf/test/e2e.sh) and docker runs.
 %% MRF_PJSUA_NAME (chappe-hd) prefixes the pjsua container names.
 -module(chappe_mrf_hd_live_SUITE).
@@ -29,6 +32,7 @@
 -export([all/0, init_per_suite/1, end_per_suite/1]).
 -export([init_per_testcase/2, end_per_testcase/2]).
 -export([native_hd_room/1, native_hd_endpoint/1, fs_wideband_room/1]).
+-export([native_opus_bitrate/1]).
 -export([refer_hd_dial_out/1, refer_pcmu_dial_out/1]).
 -export([native_room_prompt/1, fs_wideband_prompt/1, ivr_prompt_hd/1]).
 -export([speak_hd/1]).
@@ -56,6 +60,7 @@
 all() ->
     [
         native_hd_room,
+        native_opus_bitrate,
         native_hd_endpoint,
         fs_wideband_room,
         refer_hd_dial_out,
@@ -110,6 +115,85 @@ native_hd_room(Config) ->
     }),
     ?assertMatch(#{rate := 16000}, chappe_mrf_conf:info(Conf)),
     run_room(Config, Conf, <<"hd-live">>).
+
+%% The Opus an Opus caller of a native 16 kHz room receives: rtpengine
+%% encodes it from the mixer's L16 at the room's opus_bitrate, 48000 by
+%% default, where it used its own rate before (about 22 kbit/s while someone talks).
+%% A G.722 caller plays the probe for the whole call of an Opus caller,
+%% which listens; the Opus caller's pjsua call dump gives the average
+%% bitrate it received (RX, @avg=). The bitrate is a target of rtpengine's
+%% variable-rate encoder, so what it sends depends on the audio: the case
+%% compares the same room and probe with opus_bitrate => none, where
+%% rtpengine keeps its own rate, and wants 15 % more by default, which a
+%% flag that changed nothing would not reach. Measured: this probe, 69
+%% kbit/s against 53 (CI); speech on the lab host, 32 against 22 while
+%% someone talks.
+native_opus_bitrate(Config) ->
+    Default = opus_received(Config, <<"hd-opus">>, #{}),
+    Own = opus_received(Config, <<"hd-opus-none">>, #{opus_bitrate => none}),
+    ct:log("Opus received: ~p bit/s by default, ~p bit/s with none", [
+        Default, Own
+    ]),
+    %% both phones received audio: with none rtpengine still sends its own
+    ?assert(Own >= 4000, {opus_received_none, Own}),
+    ?assert(Default * 100 >= Own * 115, {opus_received, Default, Own}).
+
+%% The bitrate in bit/s an Opus caller (b) received in a native 16 kHz
+%% room started with Opts, while a G.722 caller (a) played the probe,
+%% looped. A starts 2 s before B (pjsua seeds its Call-ID from the time)
+%% and hangs up 4 s after it, so the room sends B audio for the whole of
+%% its call, which pjsua's average spans.
+opus_received(Config, User, Opts) ->
+    {ok, Conf} = chappe_mrf:conference(User, Opts#{
+        rate => 16000,
+        anchor_params => #{b => #{direction => [<<"host">>, <<"host">>]}}
+    }),
+    Test = self(),
+    ok = chappe_sip:invite(fun(Req, Res) ->
+        Test ! {joined, chappe_mrf_conf:join(Conf, {call, Req, Res}, #{})}
+    end),
+    Dir = ?config(priv_dir, Config),
+    Probe = chappe_mix_test_tone:band_probe(8000),
+    Play = wav(Dir, "opus-rate-play.wav", Probe, ?RATE),
+    Target = target(Config, User),
+    A = pjsua(
+        Config,
+        a,
+        #{codec => "G722", rate => ?RATE, play => Play, dur => 18},
+        Target
+    ),
+    timer:sleep(2000),
+    B = pjsua(Config, b, #{codec => "opus", rate => ?RATE, dur => 12}, Target),
+    joined(2),
+    [wait_pjsua(P, 60000) || P <- [B, A]],
+    ok = chappe_mrf_conf:stop(Conf),
+    %% hd.sh writes pjsua's log over the last one of the same name
+    {ok, Log} = file:read_file(filename:join(Dir, container(b) ++ ".log")),
+    {Codec, Bps, Dump} = received(Log),
+    ct:log("~s: B's call dump~n~s", [User, Dump], [esc_chars]),
+    ?assertEqual(<<"opus">>, string:lowercase(Codec)),
+    Bps.
+
+%% From the call dump pjsua logs as the call ends: the codec of the
+%% call's audio stream, the average bitrate of what it received (the RX
+%% part's @avg=, the payload without its IP headers, in bit/s: pjsua
+%% writes 28.0Kbps, 0bps, 1.20Mbps) and the dump's lines.
+received(Log) ->
+    {match, [Codec]} = re:run(
+        Log, <<"#0 audio ([^ ,@]+)">>, [{capture, all_but_first, binary}]
+    ),
+    {match, [Dump, Num, Unit]} = re:run(
+        Log,
+        <<"(RX pt=[^\\n]*\\n[^\\n]*@avg=([0-9.]+)([KM]?)bps[^\\n]*)">>,
+        [{capture, all_but_first, binary}]
+    ),
+    N =
+        case binary:match(Num, <<".">>) of
+            nomatch -> binary_to_integer(Num);
+            _ -> binary_to_float(Num)
+        end,
+    Scale = maps:get(Unit, #{<<>> => 1, <<"K">> => 1000, <<"M">> => 1000000}),
+    {Codec, round(N * Scale), Dump}.
 
 %% A FreeSWITCH endpoint in a native 16 kHz room (join/3 of an endpoint of
 %% create_endpoint/1): the mixer's L16 offer reaches the node through

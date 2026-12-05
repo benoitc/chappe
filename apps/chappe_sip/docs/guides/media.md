@@ -331,6 +331,18 @@ The mixer answers with `L16/16000` on rtpengine's payload type and
 `telephone-event/16000`; the caller keeps its own codec. `mixer_params/2`
 is `#{}` at 8000.
 
+The `mixer` flags also ask rtpengine for 48 kbit/s of Opus toward a
+caller on Opus (`codec => #{set => [<<"opus/48000/2/48000">>]}`), the
+target of its variable-rate encoder (in the lab, about 32 kbit/s while
+someone talks). Without them rtpengine encodes at its own default, about
+22 kbit/s while someone talks, well below what the room mixes. Pick another bitrate, or
+`none` for rtpengine's own, with `mixer_params/3`:
+
+```erlang
+Params = chappe_sip_media:mixer_params(16000, mixer,
+                                       #{opus_bitrate => 32000}).
+```
+
 ## Conference limits
 
 - G.711 (PCMU, PCMA) in an 8 kHz room, L16/16000 in a 16 kHz room. The
@@ -392,7 +404,8 @@ in the media config.
   `chappe_sip_media_mix` (backend adapters), `chappe_sip_media_mix_sdp`,
   `chappe_sip_media_sup`; the engines are driven by `chappe_rtpengine` and
   `chappe_mix`.
-- Tests: `chappe_sip_media_SUITE` (an in-suite NG fake, real chappe_mix
+- Tests: `chappe_sip_media_tests` (`mixer_params/3`),
+  `chappe_sip_media_SUITE` (an in-suite NG fake, real chappe_mix
   rooms; the `rtpengine_live` group with `RTPENGINE_HOST` and
   `RTPENGINE_MEDIA_IP`), `chappe_sip_proxy_media_SUITE`.
 - Design: [Media design](../design/media.md).
