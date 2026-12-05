@@ -9,6 +9,144 @@ capture; a margin that is missed is recorded as missed, never moved after
 the numbers arrive. `PERF.md` is the performance record, this page the
 quality one.
 
+## 2026-12-04, the native room against FreeSWITCH, level on the median clip
+
+The qualification runs of phase 6e, under the margins of #123: 6b's,
+with the level against the baseline gated on the median clip instead of
+the worst pair. Main (`8a2a924`) is on both arms of the runner, so:
+
+- `gated` is the native room against the FreeSWITCH room of the same
+  build, per direction, and the two-party calls of main against main;
+- `native` is main's native room against itself (A/A), reported;
+- `old` is the native room against FreeSWITCH in the runner's other two
+  blocks, reported.
+
+| Condition | Native room against FreeSWITCH | Run exit | What decided it |
+| --- | --- | --- | --- |
+| clean | pass | 1 | every gated margin held; the A/A `native` score missed the delay (+33 ms, G.722 to Opus) |
+| jitter | pass | 1 | the level now holds on the median clip; the run's exit is the G.722 call, main against main: NISQA interval down to -0.43, where two runs of the same build already differ by -0.40 |
+| loss | miss | 1 | NISQA in G.722 to Opus (-0.19, interval down to -0.35), and band on one capture (-6.04 dB, limit -6.0); the other two blocks miss NISQA there too (down to -0.31) |
+| load, 40 rooms | miss | 1 | NISQA in G.722 to Opus (-0.22, interval down to -0.38); the other two blocks pass it (down to -0.23) |
+
+The jitter level miss of 6b, 6c and 6d is gone. What stands between the
+native room and FreeSWITCH is NISQA in the G.722 to Opus direction. The
+native room trails there in every condition but jitter, clean included,
+while ViSQOL puts it ahead. Loss and load widen the interval past -0.3.
+The other direction is level or ahead. See "NISQA, G.722 to Opus" below.
+
+### Margins
+
+Declared in [`margins.json`](quality/2026-12-04-level/margins.json) at
+2026-12-04T06:38:00Z (taq's margins sha256
+`ba68f3271198a620058c9d25b1fc4e3807f01a759f3b5e5ae1462881654b4b0c`), in
+#123, before the first capture at 06:51:47Z. They are the 6b values, with
+the level within 1.5 dB of the baseline gated on the median over clips
+of the per-clip difference (taq's `level_vs_baseline_gate: median_clip`),
+the worst pair reported. The rule was chosen after seeing FreeSWITCH's
+per-clip swings under jitter; the limit did not move, and the verdicts
+of the earlier runs stand.
+
+### Host and versions
+
+The host, caps, gate and impairment of 2026-12-01 and 02, with the same
+seeds. The load run's gate allowed a 1 min load of 8.
+
+| Run (UTC) | Trials | 1 min load while it ran | Steal |
+| --- | --- | --- | --- |
+| clean, 06:51 to 09:59 | 192 of 192 | 0.06 to 1.75, median 0.35 | 0.012 % |
+| jitter, 09:59 to 13:07 | 192 of 192 | 0.07 to 3.09, median 0.41 | 0.013 % |
+| loss, 13:07 to 16:15 | 192 of 192 | 0.06 to 2.25, median 0.40 | 0.011 % |
+| load, 16:15 to 19:54 | 192 of 192 | 0.74 to 5.38, median 2.67 | 0.021 % |
+
+chappe `8a2a924d86d72e1ac0880a041951fde35b6974b0` on both arms; taq
+`fe5a1cc3b957410d3593bcaa62c4019a383095f0` (the median clip). rtpengine,
+FreeSWITCH, pjsua and the scorers are the images of 2026-12-01 and 02.
+
+### Results
+
+`gated`: for the rooms the baseline is the FreeSWITCH room, for the calls
+main against main. Paired difference, mean over 8 clips with its 95 %
+interval; the level is the median clip, the worst pair in brackets. A
+number in bold is a missed margin.
+
+| Condition, path | ViSQOL | NISQA | Level, median clip (worst pair) | Gap time, worst clip | Band, worst | Delay p99, baseline to candidate |
+| --- | --- | --- | --- | --- | --- | --- |
+| clean, room G.722 to Opus | +0.25 [+0.19, +0.32] | -0.18 [-0.26, -0.10] | 0.04 (0.21) dB | no gap over 40 ms | -3.2 dB | 103.4 to 99.9 ms |
+| clean, room Opus to G.722 | +0.19 [+0.09, +0.30] | -0.06 [-0.17, +0.09] | 0.02 (0.20) dB | no gap over 40 ms | -3.0 dB | 84.5 to 55.8 ms |
+| jitter, room G.722 to Opus | +0.63 [+0.43, +0.85] | +2.10 [+1.83, +2.44] | 0.33 (1.81) dB | 0 | -3.1 dB | 152.3 to 161.3 ms |
+| jitter, room Opus to G.722 | +0.53 [+0.41, +0.67] | +1.76 [+1.39, +2.13] | 0.55 (4.56) dB | 0 | -3.1 dB | 148.1 to 138.0 ms |
+| loss, room G.722 to Opus | +0.07 [+0.02, +0.13] | **-0.19 [-0.35, -0.05]** | 0.04 (0.14) dB | +80 ms (mean -68.1) | **-6.04 dB** | 88.9 to 106.9 ms |
+| loss, room Opus to G.722 | +0.03 [-0.05, +0.12] | +0.23 [+0.05, +0.42] | 0.02 (0.18) dB | +80 ms (mean -21.9) | -2.8 dB | 77.6 to 88.5 ms |
+| load, room G.722 to Opus | +0.24 [+0.18, +0.31] | **-0.22 [-0.38, -0.08]** | 0.04 (0.31) dB | no gap over 40 ms | -3.1 dB | 87.1 to 70.0 ms |
+| load, room Opus to G.722 | +0.19 [+0.09, +0.29] | -0.05 [-0.17, +0.08] | 0.02 (0.20) dB | no gap over 40 ms | -3.0 dB | 83.9 to 97.9 ms |
+| clean, call G.722 | +0.00 [-0.00, +0.01] | +0.01 [+0.00, +0.01] | 0 (0.01) dB | no gap over 40 ms | -0.6 dB | 23.4 to 13.5 ms |
+| jitter, call G.722 | +0.03 [-0.02, +0.07] | **-0.13 [-0.43, +0.08]** | 0.07 (0.53) dB | 0 | -2.0 dB | 65.6 to 65.4 ms |
+| loss, call G.722 | -0.02 [-0.05, +0.00] | +0.01 [+0.00, +0.03] | 0 (0.04) dB | 0 | -4.5 dB | 21.5 to 5.1 ms |
+| load, call G.722 | -0.00 [-0.01, +0.01] | -0.00 [-0.02, +0.01] | 0 (0.19) dB | no gap over 40 ms | -0.6 dB | 11.5 to 22.2 ms |
+
+The PCMU calls pass every margin in every condition (ViSQOL and NISQA
+within -0.03 of zero, intervals down to -0.08).
+
+- The two-party calls go through no mixer, and both arms are the same
+  build. The G.722 call's NISQA miss under jitter is that score's own
+  spread: the same build's two baseline blocks differ by -0.40 there.
+- The A/A `native` score misses three margins on main against itself:
+  - the p99 delay in clean, G.722 to Opus: +33.0 ms (66.9 to 99.9);
+  - the p99 delay under load, Opus to G.722: +30.6 ms (67.3 to 97.9);
+  - band under loss, G.722 to Opus, on the capture that also misses
+    against FreeSWITCH.
+
+  So the 20 ms delay margin is narrower than what one build moves against
+  itself. The p99 sits close to a maximum over a few windows a capture.
+  Its A/A NISQA intervals reach -0.21 at worst (load, G.722 to Opus).
+- Clipping held everywhere. The mixer dropped no packet as late or past
+  the depth in any block. It counted no loss outside the loss run, where
+  it counted 239 or 240 lost frames a block and concealed 154 to 156.
+
+### NISQA, G.722 to Opus
+
+| Run | `gated` (blocks 2 and 4) | `old` (blocks 1 and 3) |
+| --- | --- | --- |
+| clean | -0.18 [-0.26, -0.10] | pass |
+| loss | -0.19 [-0.35, -0.05] | -0.14 [-0.31, +0.03] |
+| load | -0.22 [-0.38, -0.08] | -0.14 [-0.23, -0.06] |
+
+The native room trails the FreeSWITCH room by 0.14 to 0.22 NISQA in this
+direction with no loss at all, as it did in 6b (clean -0.11, load
+-0.14). So concealment cannot be all of it. Loss and the background load
+widen the interval until its lower bound crosses -0.3; whether a run
+misses then depends on the blocks. ViSQOL, which compares with the
+source, puts the native room ahead in the same captures (+0.07 to
++0.25). In the other direction the native room is level or ahead
+(-0.06 to +0.23).
+
+The two rooms send Opus to the listener from different encoders. The
+native room's leg is encoded by rtpengine from the mixer's L16. The
+FreeSWITCH room gets the G.722 caller as it came (rtpengine passes its
+callers' G.722 and Opus through, in the traces of 2026-12-03) and
+encodes Opus itself. Under loss, the native room's concealment (the last frame
+repeated and faded) also differs from what FreeSWITCH plays. Which of
+these costs the NISQA is the next thing to measure.
+
+The band miss is one clip, p245, G.722 to Opus under loss. It sits at
+-5.8 to -6.04 dB in every loss run since 6b, whichever build, and the
+FreeSWITCH room's worst band there is lower (-6.3 to -6.5 dB).
+
+### Reproduce
+
+```sh
+cd apps/chappe_mix/test/audit/quality/2026-12-01-conditions
+export MARGINS=$PWD/../2026-12-04-level/margins.json
+export OLD_SHA=8a2a924d NEW_SHA=8a2a924d
+./run-host.sh clean
+./run-host.sh jitter
+./run-host.sh loss
+LOAD_ROOMS=40 ./run-host.sh load
+```
+
+taq at `fe5a1cc` or later. The scores, counters and traces are where
+the 2026-12-03 sections below say.
+
 ## 2026-12-03, giving back a frame a 16 kHz leg no longer needs
 
 The runs of #122. A 16 kHz leg's jitter buffer now gives back a frame of
@@ -426,6 +564,9 @@ FreeSWITCH capture far from its own median. The gate compares a pair,
 so a baseline that breaks up fails it. The miss stays a miss. A level
 gate that a broken baseline cannot fail (each arm against its own
 median, say) is for the margins of the next runs, declared before them.
+The runs of 2026-12-04 (above) gate it on the median clip instead: each
+arm against its own median would fail a healthy room under loss, where
+one clip's level sits 3.2 dB from the others in both rooms.
 
 ### What loss does to a 16 kHz room
 
