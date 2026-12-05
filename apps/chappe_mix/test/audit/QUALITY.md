@@ -9,6 +9,125 @@ capture; a margin that is missed is recorded as missed, never moved after
 the numbers arrive. `PERF.md` is the performance record, this page the
 quality one.
 
+## 2026-12-05, a full Opus rate toward a 16 kHz room's Opus callers
+
+The runs of #125, which asks rtpengine for 48 kbit/s of Opus toward the
+Opus callers of a 16 kHz room. They compare main before it (`a9a2dcb`,
+old) with the change (`ad66f2f`, new). The commits after it bound the
+option and change tests and docs, not the rate rooms ask for. They ran
+clean, under loss and with 40 background rooms, under the margins of
+[`2026-12-04-opus-rate`](quality/2026-12-04-opus-rate/margins.json),
+which are 6e's, the level gated on the median clip.
+
+- The gated question is `native`, the old build's room against the new
+  one's.
+- `gated`, the native room against FreeSWITCH, is the qualification and
+  is recorded.
+
+| Condition | `native`, old against new | Native room against FreeSWITCH | Run exit |
+| --- | --- | --- | --- |
+| clean | pass | pass | 0 |
+| loss | pass | miss: NISQA in G.722 to Opus (-0.18, interval down to -0.43) | 1 |
+| load, 40 rooms | pass | pass | 0 |
+
+**What the rate did.** In the clean run, 16 native and 16 FreeSWITCH
+flows each:
+
+| Opus toward a listener | While someone talks | Coding mode |
+| --- | --- | --- |
+| native room, before | 22.4 kbit/s median | SILK wideband |
+| native room, after | 32.4 kbit/s median | SILK wideband |
+| FreeSWITCH room | 51.2 kbit/s, constant | hybrid fullband |
+
+- **The 4 to 7 kHz band came back.** Under loss its worst clip went from
+  -6.04 to -4.93 dB, and on clean links from -3.16 to -2.06 dB. 6e's
+  band miss is gone.
+- **NISQA in the G.722 to Opus direction moved only under load:**
+
+  | Condition | Against FreeSWITCH, now | In 6e | `native`, old to new |
+  | --- | --- | --- | --- |
+  | clean | -0.18 [-0.29, -0.07] | -0.18 | -0.06 [-0.17, +0.04] |
+  | loss | -0.18 [-0.43, +0.02] | -0.19 [-0.35, -0.05] | +0.01 [-0.07, +0.08] |
+  | load | -0.10 [-0.15, -0.03] | -0.22 [-0.38, -0.08] | +0.06 [+0.01, +0.12] |
+
+  So the low rate was not the cause of the gap on clean links and under
+  loss, or not all of it. What still differs:
+  - FreeSWITCH encodes Opus in its hybrid fullband mode at a constant
+    51 kbit/s.
+  - rtpengine opens its encoder at the mixer's 16 kHz, and stays in SILK
+    wideband whatever rate it is asked for.
+  - Under loss, the native room's concealment (the last frame repeated
+    and faded) is not what FreeSWITCH plays.
+
+### Margins, host and versions
+
+- **Margins:** declared in
+  [`margins.json`](quality/2026-12-04-opus-rate/margins.json) at
+  2026-12-04T22:01:00Z (taq's margins sha256
+  `b34e51b06d3597d1d821a405451a3d7b5342fae9ff3abd3527248838409ca722`),
+  in #125's first commit. That was before its code and before the first
+  capture at 22:22:27Z.
+- **Host:** the host, caps, gate and impairment of 2026-12-01 and 02,
+  with the same seeds. The load run's gate allowed a 1 min load of 8.
+- **Versions:**
+  - chappe old `a9a2dcb00f2996b564cfe3187318be6e3b5f079d`, new
+    `ad66f2f27988c52013454008dac831e704911740`;
+  - taq `fe5a1cc`;
+  - rtpengine, FreeSWITCH, pjsua and the scorers as in 2026-12-01 and 02.
+
+| Run (UTC) | Trials | 1 min load while it ran | Steal |
+| --- | --- | --- | --- |
+| clean, 4th 22:19 to 5th 01:29 | 192 of 192 | 0.06 to 1.77, median 0.42 | 0.006 % |
+| loss, 01:29 to 04:37 | 192 of 192 | 0.05 to 2.33, median 0.37 | 0.005 % |
+| load, 04:37 to 08:17 | 192 of 192 | 0.71 to 4.76, median 2.20 | 0.010 % |
+
+### Results
+
+`native`, the old build's room to the new one's:
+
+| Condition, direction | ViSQOL | NISQA | Band, worst | Delay p99, old to new |
+| --- | --- | --- | --- | --- |
+| clean, G.722 to Opus | +0.00 [-0.03, +0.04] | -0.06 [-0.17, +0.04] | -2.1 dB | 92.9 to 94.9 ms |
+| clean, Opus to G.722 | -0.02 [-0.05, +0.01] | -0.02 [-0.04, +0.00] | -3.0 dB | 49.8 to 68.9 ms |
+| loss, G.722 to Opus | +0.01 [-0.02, +0.03] | +0.01 [-0.07, +0.08] | -4.9 dB | 102.9 to 107.9 ms |
+| loss, Opus to G.722 | -0.01 [-0.03, +0.00] | -0.01 [-0.05, +0.02] | -3.2 dB | 91.7 to 87.3 ms |
+| load, G.722 to Opus | +0.03 [-0.01, +0.07] | +0.06 [+0.01, +0.12] | -2.1 dB | 86.0 to 70.9 ms |
+| load, Opus to G.722 | -0.00 [-0.01, +0.01] | +0.00 [-0.02, +0.03] | -3.0 dB | 54.9 to 68.9 ms |
+
+`gated`, the native room against FreeSWITCH (the calls, old against new,
+passed every margin in every condition). A number in bold is a missed
+margin.
+
+| Condition, direction | ViSQOL | NISQA | Band, worst | Gap time, worst clip | Delay p99, FreeSWITCH to native |
+| --- | --- | --- | --- | --- | --- |
+| clean, G.722 to Opus | +0.25 [+0.17, +0.32] | -0.18 [-0.29, -0.07] | -2.1 dB | no gap over 40 ms | 86.8 to 94.9 ms |
+| clean, Opus to G.722 | +0.17 [+0.08, +0.25] | -0.08 [-0.20, +0.06] | -3.0 dB | no gap over 40 ms | 90.6 to 68.9 ms |
+| loss, G.722 to Opus | +0.05 [-0.02, +0.14] | **-0.18 [-0.43, +0.02]** | -4.9 dB | +40 ms (mean -65.0) | 90.3 to 107.9 ms |
+| loss, Opus to G.722 | +0.01 [-0.06, +0.09] | +0.15 [-0.05, +0.37] | -3.2 dB | +80 ms (mean -18.8) | 76.5 to 87.3 ms |
+| load, G.722 to Opus | +0.27 [+0.19, +0.34] | -0.10 [-0.15, -0.03] | -2.1 dB | no gap over 40 ms | 88.9 to 70.9 ms |
+| load, Opus to G.722 | +0.19 [+0.09, +0.29] | -0.06 [-0.20, +0.10] | -3.0 dB | no gap over 40 ms | 74.0 to 68.9 ms |
+
+- The level held on the median clip everywhere, and clipping held too.
+- The old build's rooms, reported, miss under loss too: NISQA in G.722
+  to Opus (down to -0.39), and one clip's gap time (+120 ms).
+
+### Reproduce
+
+```sh
+cd apps/chappe_mix/test/audit/quality/2026-12-01-conditions
+export MARGINS=$PWD/../2026-12-04-opus-rate/margins.json
+export OLD_SHA=a9a2dcb0 NEW_SHA=ad66f2f2
+./run-host.sh clean
+./run-host.sh loss
+LOAD_ROOMS=40 ./run-host.sh load
+```
+
+The Opus rates come from each block's `pcap/blockN-*-rtp.pcap`. Take
+rtpengine's packets to a phone (from its port range to the phone's RTP
+port), deduplicate them by sequence number, and average the packets over
+20 bytes, which are the ones sent while someone talks. The first byte of
+each Opus payload gives its coding mode.
+
 ## 2026-12-03, giving back a frame a 16 kHz leg no longer needs
 
 The runs of #122. A 16 kHz leg's jitter buffer now gives back a frame of
