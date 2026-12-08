@@ -46,19 +46,41 @@
 -export([pick/0, sdp/2, hdr/2, body/1]).
 
 -define(RTPE_NODE, chappe_mrf_fake_rtpe).
+%% Below Linux and macOS ephemeral ranges, and clear of rtpengine's
+%% 30000-30100 interop media range (matches chappe_sip_test_port).
+-define(PORT_MIN, 20000).
+-define(PORT_SPAN, 10000).
+-define(PORT_TRIES, 50).
 
 %% ---- ports ----
 
 pick() ->
-    {ok, S} = gen_udp:open(0, [{ip, {127, 0, 0, 1}}]),
-    {ok, P} = inet:port(S),
-    ok = gen_udp:close(S),
-    case gen_tcp:listen(P, [{ip, {127, 0, 0, 1}}]) of
-        {ok, L} ->
-            ok = gen_tcp:close(L),
-            P;
+    pick(?PORT_TRIES).
+
+pick(0) ->
+    error(no_free_port);
+pick(Tries) ->
+    N = erlang:unique_integer([positive, monotonic]),
+    Offset = erlang:phash2({os:getpid(), ?MODULE}, ?PORT_SPAN),
+    Port = ?PORT_MIN + (Offset + N) rem ?PORT_SPAN,
+    case port_free(Port) of
+        true -> Port;
+        false -> pick(Tries - 1)
+    end.
+
+port_free(Port) ->
+    case gen_udp:open(Port, []) of
+        {ok, Udp} ->
+            ok = gen_udp:close(Udp),
+            case gen_tcp:listen(Port, []) of
+                {ok, Tcp} ->
+                    ok = gen_tcp:close(Tcp),
+                    true;
+                {error, _} ->
+                    false
+            end;
         {error, _} ->
-            pick()
+            false
     end.
 
 %% ---- FreeSWITCH ----

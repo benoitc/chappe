@@ -899,3 +899,38 @@ unused_frame_ten_ms_test() ->
     ?assertMatch(
         #{prefill := 2, prefill_shrunk := 0}, chappe_mix_jbuf:stats(J)
     ).
+
+%% In rtpengine's shape, a quiet pause whose comfort noise never reached
+%% the mixer (or a quiet pause right after a single missing packet) brings
+%% the next audio with a sequence number on by two and a timestamp one
+%% frame on, after many dry ticks. A dry run that lasted longer than the
+%% missing time plus the buffer depth is a pause, not a loss burst: it
+%% counts no lost packet and clears the lossy state.
+quiet_pause_swallowed_cn_test() ->
+    [
+        begin
+            %% 10 clean frames, 10-tick quiet pause with seq 11 swallowed,
+            %% then seq 12..20 at Ts 11..19, then two dry ticks.
+            Talk = sent(10, [], rtpengine),
+            Back = [[{S, S - 1}] || S <- lists:seq(12, 20)],
+            {Outs, J} = dry_run(
+                Fmt, Talk ++ lists:duplicate(10, []) ++ Back ++ [[], []]
+            ),
+            ?assertMatch(#{lost := 0}, chappe_mix_jbuf:stats(J), Fmt),
+            ?assertEqual(wait, lists:last(Outs), Fmt),
+            ?assertNot(lists:member(dry, Outs), Fmt),
+            %% Same pause right after a real loss (packet 5): the pause
+            %% clears lossy so the dry tick at the end waits.
+            Talk2 = sent(10, [5], rtpengine),
+            Back2 = [[{S, S - 2}] || S <- lists:seq(12, 20)],
+            {Outs2, J2} = dry_run(
+                Fmt, Talk2 ++ lists:duplicate(10, []) ++ Back2 ++ [[], []]
+            ),
+            ?assertMatch(#{lost := 1}, chappe_mix_jbuf:stats(J2), Fmt),
+            ?assertEqual(wait, lists:last(Outs2), Fmt)
+        end
+     || Fmt <- dry_fmts()
+    ].
+
+l16_test_() ->
+    chappe_mix_jbuf_l16_tests:all().

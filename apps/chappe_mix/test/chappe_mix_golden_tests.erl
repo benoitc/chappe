@@ -17,10 +17,20 @@
 %% 8 and 16 kHz.
 -module(chappe_mix_golden_tests).
 
+-define(EUNIT_NOAUTO, true).
 -include_lib("eunit/include/eunit.hrl").
 -include_lib("chappe_mix/src/chappe_mix_leg.hrl").
 
--export([run/0, tick_run/0, tick_run/1, digest/1]).
+-export([all/0, run/0, tick_run/0, tick_run/1, digest/1]).
+
+all() ->
+    [
+        golden_test_(),
+        tick_golden_test_(),
+        tick_clean_golden_test_(),
+        tick_quiet_golden_test_(),
+        tick_pauses_golden_test_()
+    ].
 
 %% digest(run()). Taken on the G.711-only mixer (the parent of this test)
 %% it was 6310f464...; it moved when the jitter buffer began to tell a dry

@@ -249,13 +249,14 @@ mute(Config) ->
     assert_hears(A, [1100, 1700], [440]),
     close(Conf, Eps).
 
-%% 5% random loss on one leg: the others are still heard cleanly, the
-%% lossy one is still heard, and the loss is counted.
+%% 5% loss on one leg: the others are still heard cleanly, the lossy one
+%% is still heard, and the loss is counted. Deterministic cadence (every
+%% 20th packet) so the case never flakes on a zero-drop Bernoulli draw.
 loss_on_one_leg(Config) ->
     {ok, Conf} = chappe_mix:start(room(Config)),
     A = join(Conf, 440),
     B = join(Conf, 1100),
-    C = join(Conf, 1700, #{loss => 0.05}),
+    C = join(Conf, 1700, #{loss => {every, 20}}),
     listen([A, B, C], 2000),
     assert_hears(A, [1100, 1700], [440]),
     assert_own_not_leaked(B, [440, 1700], 1100, 2300),

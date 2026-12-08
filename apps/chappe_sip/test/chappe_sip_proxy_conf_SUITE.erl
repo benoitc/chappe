@@ -300,6 +300,9 @@ stray_response_dropped(_Config) ->
     Test = self(),
     Callee = peer(D1, fun(Sock) ->
         {Inv, Src} = recv(Sock, <<"INVITE">>),
+        %% Cancel Timer A immediately so T1 INVITE retransmits cannot race
+        %% under load while the peer waits to send the real final response.
+        send(Sock, Src, resp(Inv, 100, <<"Trying">>, keep, [], <<>>)),
         Stray = re:replace(
             Inv,
             "branch=z9hG4bK[^;\r\n]*",
@@ -319,30 +322,63 @@ stray_response_dropped(_Config) ->
                 sdp()
             )
         ),
-        %% The cause of a flake on Linux: the peer slept 500 ms, T1, sent
-        %% the 486 and closed its socket. The INVITE's retransmit at T1
-        %% then met a closed port, and the ICMP error made nta fail the
-        %% branch with 503, which the caller got as 500. The 486 now goes
-        %% before that retransmit, and the socket stays open until the
-        %% case ends.
         timer:sleep(200),
-        send(Sock, Src, resp(Inv, 486, <<"Busy Here">>, tag(), [], <<>>)),
-        receive
-            stop -> ok
-        after 10000 -> ok
-        end
+        Resp486 = resp(Inv, 486, <<"Busy Here">>, tag(), [], <<>>),
+        send(Sock, Src, Resp486),
+        stray_callee_loop(Sock, Src, Resp486)
     end),
     caller(fun(Sock) ->
         send(
             Sock, EP, req(<<"INVITE">>, <<"sip:callee@127.0.0.1">>, Sock, #{})
         ),
-        Test ! {seen, collect_statuses(Sock, 2500)}
+        Test ! {seen, collect_until_final(Sock, 5000, 300)}
     end),
     receive
         {seen, Seen} -> ?assertEqual([486], lists:usort(Seen) -- [100])
     after 6000 -> ct:fail(no_result)
     end,
-    Callee ! stop.
+    Ref = monitor(process, Callee),
+    Callee ! stop,
+    receive
+        {'DOWN', Ref, process, Callee, _} -> ok
+    after 2000 -> ok
+    end.
+
+stray_callee_loop(Sock, Src, Resp486) ->
+    receive
+        stop ->
+            ok;
+        {udp, Sock, _, _, <<"INVITE ", _/binary>>} ->
+            send(Sock, Src, Resp486),
+            stray_callee_loop(Sock, Src, Resp486);
+        {udp, Sock, _, _, _} ->
+            stray_callee_loop(Sock, Src, Resp486)
+    after 10000 -> ok
+    end.
+
+%% Collect response statuses until a final (>= 200) arrives (up to WaitMs),
+%% then collect for GraceMs more so any stray responses arriving alongside
+%% or right after are still observed.
+collect_until_final(Sock, WaitMs, GraceMs) ->
+    Deadline = erlang:monotonic_time(millisecond) + WaitMs,
+    collect_until_final(Sock, Deadline, GraceMs, []).
+
+collect_until_final(Sock, Deadline, GraceMs, Acc) ->
+    Left = max(0, Deadline - erlang:monotonic_time(millisecond)),
+    receive
+        {udp, Sock, _, _, <<"SIP/2.0 ", _/binary>> = Bin} ->
+            Code = status(Bin),
+            case Code >= 200 of
+                true ->
+                    lists:reverse([Code | Acc]) ++
+                        collect_statuses(Sock, GraceMs);
+                false ->
+                    collect_until_final(Sock, Deadline, GraceMs, [Code | Acc])
+            end;
+        {udp, Sock, _, _, _} ->
+            collect_until_final(Sock, Deadline, GraceMs, Acc)
+    after Left -> lists:reverse(Acc)
+    end.
 
 %% 16.7 step 2: each provisional restarts Timer C, so a callee that keeps
 %% ringing for three times the timer still connects.

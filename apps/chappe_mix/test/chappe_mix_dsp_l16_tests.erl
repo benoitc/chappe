@@ -9,7 +9,22 @@
 %% 1 to 64 legs.
 -module(chappe_mix_dsp_l16_tests).
 
+-define(EUNIT_NOAUTO, true).
 -include_lib("eunit/include/eunit.hrl").
+
+-export([all/0]).
+
+all() ->
+    [
+        same_as_reference_test_(),
+        {"dsp_l16: two_talkers", fun two_talkers_test/0},
+        {"dsp_l16: several_left_out", fun several_left_out_test/0},
+        {"dsp_l16: silence", fun silence_test/0},
+        {"dsp_l16: pcm", fun pcm_test/0},
+        {"dsp_l16: level", fun level_test/0},
+        {"dsp_l16: gain_distortion", fun gain_distortion_test/0},
+        {"dsp_l16: gain", fun gain_test/0}
+    ].
 
 -define(FRAME, 320).
 
