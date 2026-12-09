@@ -567,7 +567,12 @@ webrtc_style_opus(Config) ->
     ct:log("profiles: A ~p, B ~p", [Profiles(a), Profiles(b)]),
     ?assertEqual([<<"UDP/TLS/RTP/SAVP">>], Profiles(a)),
     ?assertEqual([<<"RTP/AVP">>], Profiles(b)),
-    check([hears(R, a, b, early), once_up(R, srtp_up(log(R, a)))]),
+    %% Neither direction carries media until A's ICE + DTLS-SRTP handshake
+    %% finishes, so judge both directions relative to A's SRTP completion.
+    check([
+        once_up(R, {a, b}, ?RATE, srtp_up(log(R, b), log(R, a))),
+        once_up(R, srtp_up(log(R, a)))
+    ]),
     same_codec(R, [a, b], <<"OPUS">>).
 
 %% B to A once A's SRTP is up Ms into A's recording, B's whole band.
@@ -608,10 +613,14 @@ once_up(_R, Way, _RateIn, error) ->
 %% where its recording starts (hd.sh --auto-rec), to the end of its SRTP
 %% negotiation, both read from the time stamps of its pjsua log.
 srtp_up(Log) ->
+    srtp_up(Log, Log).
+
+%% The ms from RecLog's recording start to SrtpLog's SRTP completion.
+srtp_up(RecLog, SrtpLog) ->
     case
         {
-            stamp(Log, <<"Audio updated, stream #0">>),
-            stamp(Log, <<"SRTP negotiation completes: Success">>)
+            stamp(RecLog, <<"Audio updated, stream #0">>),
+            stamp(SrtpLog, <<"SRTP negotiation completes: Success">>)
         }
     of
         {{ok, T0}, {ok, T1}} -> {ok, since(T0, T1)};

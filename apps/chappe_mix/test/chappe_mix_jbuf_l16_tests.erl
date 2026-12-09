@@ -6,7 +6,24 @@
 %% gaps count samples, not octets.
 -module(chappe_mix_jbuf_l16_tests).
 
+-define(EUNIT_NOAUTO, true).
 -include_lib("eunit/include/eunit.hrl").
+
+-export([all/0]).
+
+all() ->
+    [
+        {"jbuf_l16: twenty_ms", fun twenty_ms_test/0},
+        {"jbuf_l16: ten_and_thirty_ms", fun ten_and_thirty_ms_test/0},
+        {"jbuf_l16: loss_fill", fun loss_fill_test/0},
+        {"jbuf_l16: lost_frame", fun lost_frame_test/0},
+        {"jbuf_l16: overflow", fun overflow_test/0},
+        {"jbuf_l16: two_hundred_ms", fun two_hundred_ms_test/0},
+        {"jbuf_l16: resync", fun resync_test/0},
+        {"jbuf_l16: suppression", fun suppression_test/0},
+        {"jbuf_l16: odd_length", fun odd_length_test/0},
+        {"jbuf_l16: by_seq", fun by_seq_test/0}
+    ].
 
 -define(FRAME, 320).
 

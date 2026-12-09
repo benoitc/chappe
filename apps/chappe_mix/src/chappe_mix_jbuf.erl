@@ -655,10 +655,12 @@ dry_tick(J) ->
 %%
 %%   - a pause: a packet that was not audio came after the edge's, the
 %%     packet has the marker bit, its timestamp moved on past the edge
-%%     with the next sequence number, it moved on by more than Owed, or
-%%     Owed is more than the run's time and the depth: a sequence number
-%%     that jumped, not a burst. The buffer goes on as before, and the
-%%     stream no longer says dry;
+%%     with the next sequence number, it moved on by more than Owed,
+%%     Owed is more than the run's time and the depth (a sequence number
+%%     that jumped, not a burst), or the run lasted longer than the edge
+%%     plus Owed and the depth (a quiet pause whose comfort noise never
+%%     reached the mixer, or right after a missing packet). The buffer
+%%     goes on as before, and the stream no longer says dry;
 %%   - late: no audio missing, the packet at the edge or behind it. The
 %%     buffer goes on as before;
 %%   - loss: audio missing, and its time starts at the edge or before
@@ -677,7 +679,11 @@ dry_was(true, _At, _Owed, J) ->
 dry_was(
     false, {Ts, _} = At, Owed, #jbuf{dry = {Ticks, _, _, {End, _, _}}} = J
 ) when
-    Owed > 0, Ts - Owed =< End, Owed =< (Ticks + J#jbuf.depth) * J#jbuf.frame
+    Owed > 0,
+    Ts - Owed =< End,
+    Owed =< (Ticks + J#jbuf.depth) * J#jbuf.frame,
+    Ticks * J#jbuf.frame =<
+        (End - J#jbuf.next) + Owed + J#jbuf.depth * J#jbuf.frame
 ->
     lost_run(At, Owed, J);
 dry_was(false, {Ts, _}, 0, #jbuf{dry = {_, _, _, {End, _, _}}} = J) when

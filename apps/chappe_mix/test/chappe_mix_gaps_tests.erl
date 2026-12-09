@@ -8,7 +8,20 @@
 %% present tone and a hole under the threshold must pass.
 -module(chappe_mix_gaps_tests).
 
+-define(EUNIT_NOAUTO, true).
 -include_lib("eunit/include/eunit.hrl").
+
+-export([all/0]).
+
+all() ->
+    [
+        {"gaps: clean_audio_passes", fun clean_audio_passes_test/0},
+        {"gaps: hole_of_zeros_is_found", fun hole_of_zeros_is_found_test/0},
+        {"gaps: hole_of_noise_is_found", fun hole_of_noise_is_found_test/0},
+        {"gaps: quiet_tone_passes", fun quiet_tone_passes_test/0},
+        {"gaps: threshold_and_order", fun threshold_and_order_test/0},
+        {"gaps: silent_ends_are_gaps", fun silent_ends_are_gaps_test/0}
+    ].
 
 -define(MAX_MS, 40).
 

@@ -48,7 +48,8 @@
 
 %% Start an endpoint: a process owning one UDP socket that sends Freq
 %% (or nothing, with freq => none) to Dst every ptime ms and records what
-%% it receives. Opts: #{freq, dst, amp, loss (0.0..1.0), ssrc_switch_after
+%% it receives. Opts: #{freq, dst, amp, loss (0.0..1.0 or {every, K} to
+%% drop every Kth packet after the first), ssrc_switch_after
 %% (packets), ip (bind address, default loopback), law (ulaw | alaw |
 %% l16, both ways, default ulaw; l16 is RFC 3551 L16, 16-bit big-endian),
 %% pt (payload type, default 0, 8 or 96 by law), rate (sample rate and
@@ -239,11 +240,16 @@ send_frame(#{n := N, switch := Switch} = S0) ->
         marker => N =:= 0,
         payload => encode(Law, Samples)
     }),
-    case rand:uniform() < maps:get(loss, S) of
+    case drop_pkt(maps:get(loss, S), N) of
         true -> ok;
         false -> gen_udp:send(Sock, Ip, Port, Pkt)
     end,
     S#{n => N + 1, seq => Seq + 1}.
+
+drop_pkt({every, K}, N) when is_integer(K), K > 0 ->
+    N > 0 andalso N rem K =:= 0;
+drop_pkt(Rate, _N) ->
+    rand:uniform() < Rate.
 
 %% The payload type, encoder and decoder of each law the endpoints and
 %% chappe_mix_probe speak: G.711 through chappe_mix_g711, l16 as RFC 3551

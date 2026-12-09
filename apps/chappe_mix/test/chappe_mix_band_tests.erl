@@ -9,7 +9,30 @@
 %% the check could not tell a wideband path from a narrowband one.
 -module(chappe_mix_band_tests).
 
+-define(EUNIT_NOAUTO, true).
 -include_lib("eunit/include/eunit.hrl").
+
+-export([all/0]).
+
+all() ->
+    [
+        {"band: identity_passes", fun identity_passes_test/0},
+        {"band: calibration_reads_the_four_tones",
+            fun calibration_reads_the_four_tones_test/0},
+        {"band: tolerance", fun tolerance_test/0},
+        {"band: filtered_round_trip_fails",
+            fun filtered_round_trip_fails_test/0},
+        {"band: calibration_refuses_narrowband",
+            fun calibration_refuses_narrowband_test/0},
+        {"band: naive_decimation_fails", fun naive_decimation_fails_test/0},
+        {"band: naive_decimation_fails_at_codec_alias_limit",
+            fun naive_decimation_fails_at_codec_alias_limit_test/0},
+        {"band: band_shape", fun band_shape_test/0},
+        {"band: band_energy", fun band_energy_test/0},
+        {"band: too_short", fun too_short_test/0},
+        {"band: rate_option", fun rate_option_test/0},
+        {"band: l16_endpoints", fun l16_endpoints_test/0}
+    ].
 
 -define(RATE, 16000).
 

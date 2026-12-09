@@ -379,3 +379,6 @@ leg() ->
             _ -> rand:bytes(lists:nth(rand:uniform(3), [80, 160, 240]))
         end,
     {Law, Codes, rand:uniform(5) =:= 1}.
+
+l16_test_() ->
+    chappe_mix_dsp_l16_tests:all().
