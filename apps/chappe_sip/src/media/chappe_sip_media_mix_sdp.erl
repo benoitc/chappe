@@ -14,15 +14,16 @@
 %% belongs to rtpengine in front of the mixer.
 -module(chappe_sip_media_mix_sdp).
 
--export([accept_offer/1, accept_offer/2, read_answer/2, answer/2, offer/1]).
--export([plan/3, leg_sdp/3]).
+-export([accept_offer/1, accept_offer/2, read_answer/2, read_answer/3]).
+-export([answer/2, offer/1, plan/3, leg_sdp/3]).
 
--export_type([law/0, remote/0, local/0, dtmf/0, direction/0, plan/0]).
+-export_type([law/0, rate/0, remote/0, local/0, dtmf/0, direction/0, plan/0]).
 
 -export([combine/2]).
 
-%% A leg's format: G.711 at 8 kHz, L16 at 16 kHz.
+%% A leg's format: G.711 at 8 kHz, L16 at 16 or 48 kHz.
 -type law() :: ulaw | alaw | l16.
+-type rate() :: 8000 | 16000 | 48000.
 %% RFC 4733 telephone-event: the payload type and the event codes listed
 %% in its fmtp (the DTMF digits 0 to 15 when it has none).
 -type dtmf() :: #{pt := 0..127, events := [0..255]}.
@@ -52,6 +53,7 @@
     addr := inet:ip_address(),
     port := inet:port_number(),
     law := law(),
+    rate => rate(),
     pt => 0..127,
     mux := boolean(),
     dtmf_pt => 0..127,
@@ -64,6 +66,7 @@
 %% or the telephone-event payload type it offers (dtmf_offer).
 -type plan() :: #{
     law := law(),
+    rate => rate(),
     pt => 0..127,
     mux := boolean(),
     mute := boolean(),
@@ -98,7 +101,7 @@ accept_offer(Sdp) ->
 %% that clock. A PCMU-only offer to a 16 kHz room is no_common_codec: put
 %% rtpengine in front (chappe_sip_media:mixer_params/2). An a=maxptime
 %% under 20 ms is refused: the mixer only sends 20 ms packets (RFC 4566 6).
--spec accept_offer(iodata(), 8000 | 16000) -> {ok, remote()} | {error, term()}.
+-spec accept_offer(iodata(), rate()) -> {ok, remote()} | {error, term()}.
 accept_offer(Sdp, Rate) ->
     {SessAddr, Media} = chappe_sip_sdp:parse(Sdp),
     pick(SessAddr, Media, Rate).
@@ -116,8 +119,21 @@ accept_offer(Sdp, Rate) ->
     }}
     | {error, term()}.
 read_answer(Sdp, Law) ->
+    read_answer(Sdp, Law, rate(Law)).
+
+%% read_answer/2 at an explicit room rate (16000 or 48000 for l16).
+-spec read_answer(iodata(), law(), rate()) ->
+    {ok, #{
+        endpoint := {inet:ip_address(), inet:port_number()},
+        rtcp := {inet:ip_address(), inet:port_number()} | undefined,
+        pt := 0..127,
+        dtmf := dtmf() | undefined,
+        direction := direction()
+    }}
+    | {error, term()}.
+read_answer(Sdp, Law, Rate) ->
     {SessAddr, Media} = chappe_sip_sdp:parse(Sdp),
-    case pick(SessAddr, Media, rate(Law)) of
+    case pick(SessAddr, Media, Rate) of
         {ok, #{law := Law} = R} ->
             {ok, maps:with([endpoint, rtcp, pt, dtmf, direction], R)};
         {ok, #{law := Other}} ->
@@ -129,9 +145,9 @@ read_answer(Sdp, Law) ->
 %% Answer Offer for Local: the chosen m-line carries the leg, every other
 %% m-line is rejected with port 0, as RFC 3264 6 asks.
 -spec answer(iodata(), local()) -> binary().
-answer(Offer, #{addr := Addr, law := Law} = Local) ->
+answer(Offer, #{addr := Addr} = Local) ->
     {_, Media} = chappe_sip_sdp:parse(Offer),
-    {ok, #{index := Chosen}} = accept_offer(Offer, rate(Law)),
+    {ok, #{index := Chosen}} = accept_offer(Offer, local_rate(Local)),
     Lines = lists:map(
         fun
             ({I, _M}) when I =:= Chosen ->
@@ -148,11 +164,12 @@ answer(Offer, #{addr := Addr, law := Law} = Local) ->
 %% type, RTCP mux, far end and direction (what the offer allows and the
 %% join asks, both); offering uses L16 at 16 kHz, else the join's law or
 %% Law, and muxes.
--spec plan(map(), 8000 | 16000, ulaw | alaw) -> {ok, plan()} | {error, term()}.
+-spec plan(map(), rate(), ulaw | alaw) -> {ok, plan()} | {error, term()}.
 plan(#{sdp := Offer} = Opts, Rate, _Law) ->
     case accept_offer(Offer, Rate) of
         {ok, #{direction := Dir} = R} ->
             {ok, (maps:with([law, pt, mux, ptime, dtmf], R))#{
+                rate => Rate,
                 rtcp_remote => maps:get(rtcp, R),
                 remote => maps:get(endpoint, R),
                 answer_to => Offer,
@@ -165,6 +182,7 @@ plan(#{sdp := Offer} = Opts, Rate, _Law) ->
 plan(Opts, Rate, Law) ->
     {ok,
         maps:merge(offer_codec(Rate, maps:get(law, Opts, Law)), #{
+            rate => Rate,
             mux => true,
             %% offered; the leg takes it when the answer does
             dtmf_offer => ?DTMF_PT,
@@ -172,16 +190,16 @@ plan(Opts, Rate, Law) ->
             dir => maps:get(direction, Opts, sendrecv)
         })}.
 
-%% what the mixer offers: L16 at 16 kHz, on its payload type, a law at
+%% what the mixer offers: L16 at 16 or 48 kHz, on its payload type, a law at
 %% 8 kHz
-offer_codec(16000, _Law) -> #{law => l16, pt => ?L16_PT};
-offer_codec(8000, Law) -> #{law => Law}.
+offer_codec(8000, Law) -> #{law => Law};
+offer_codec(_Rate, _Law) -> #{law => l16, pt => ?L16_PT}.
 
 %% The SDP of a planned leg advertised at Addr and Port: the answer to
 %% the offer it answers, or its offer.
 -spec leg_sdp(plan(), inet:ip_address(), inet:port_number()) -> binary().
 leg_sdp(Plan, Addr, Port) ->
-    Local0 = maps:merge(maps:with([pt], Plan), #{
+    Local0 = maps:merge(maps:with([pt, rate], Plan), #{
         addr => Addr,
         port => Port,
         law => maps:get(law, Plan),
@@ -220,7 +238,8 @@ session(Addr) ->
 
 audio(#{port := Port, law := Law, mux := Mux} = Local) ->
     Pt = integer_to_binary(maps:get(pt, Local, pt(Law))),
-    Clock = integer_to_binary(rate(Law)),
+    Rate = local_rate(Local),
+    Clock = integer_to_binary(Rate),
     {Fmts, Dtmf} =
         case maps:find(dtmf_pt, Local) of
             {ok, D} ->
@@ -243,7 +262,7 @@ audio(#{port := Port, law := Law, mux := Mux} = Local) ->
         [Fmts, crlf()],
         [<<"a=rtpmap:">>, Pt, <<" ">>, encoding(Law), <<"/">>, Clock, crlf()],
         Dtmf,
-        [<<"a=ptime:">>, integer_to_binary(?PTIME), crlf()],
+        [<<"a=ptime:">>, integer_to_binary(ptime(Rate)), crlf()],
         [
             <<"a=">>,
             atom_to_binary(maps:get(direction, Local, sendrecv)),
@@ -276,6 +295,12 @@ encoding(l16) -> <<"L16">>.
 rate(l16) -> 16000;
 rate(_Law) -> 8000.
 
+local_rate(#{rate := Rate}) -> Rate;
+local_rate(#{law := Law}) -> rate(Law).
+
+ptime(48000) -> 10;
+ptime(_) -> ?PTIME.
+
 %% internal: reading
 
 pick(SessAddr, Media, Rate) ->
@@ -293,9 +318,16 @@ pick(SessAddr, Media, Rate) ->
 
 pick_stream(_I, #{proto := Proto}, _SessAddr, _Rate) when Proto =/= ?PROTO ->
     {error, {unsupported_proto, Proto}};
-pick_stream(_I, #{maxptime := Max}, _SessAddr, _Rate) when Max < ?PTIME ->
-    {error, {maxptime, Max}};
 pick_stream(I, #{port := Port} = M, SessAddr, Rate) ->
+    Ptime = ptime(Rate),
+    case maps:get(maxptime, M, Ptime) < Ptime of
+        true ->
+            {error, {maxptime, maps:get(maxptime, M)}};
+        false ->
+            pick_stream_ok(I, Port, M, SessAddr, Rate)
+    end.
+
+pick_stream_ok(I, Port, M, SessAddr, Rate) ->
     case codecs(M, Rate) of
         [] ->
             {error, no_common_codec};
@@ -323,13 +355,13 @@ pick_stream(I, #{port := Port} = M, SessAddr, Rate) ->
 %% by its rtpmap at 16000.
 codecs(#{fmts := Fmts}, 8000) ->
     [{L, Pt} || F <- Fmts, {L, Pt} <- [law(F)], L =/= undefined];
-codecs(#{fmts := Fmts} = M, 16000) ->
+codecs(#{fmts := Fmts} = M, Rate) when Rate =:= 16000; Rate =:= 48000 ->
     Maps = maps:get(rtpmap, M, #{}),
     [
         {l16, Pt}
      || F <- Fmts,
         chappe_sip_sdp:split_codec(maps:get(F, Maps, <<>>)) =:=
-            {<<"l16">>, 16000, 1},
+            {<<"l16">>, Rate, 1},
         Pt <- [payload_type(F)],
         Pt =/= undefined
     ].

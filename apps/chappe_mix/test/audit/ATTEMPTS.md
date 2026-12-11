@@ -1441,7 +1441,19 @@ nothing clips, the unity loops ran as before.
      reflection allowed short-period looping on fricative/transient edges.
 - Action: stopped `clean`/`jitter` on `b70feb03`, kept the simple
   backward-blended repeat PLC of `a50bb96f` (which passed `score/old`
-  `loss` on all margins), and left `hd-pitch-plc` unmerged. Any future
-  pitch-PLC retry must add an entry-seam cross-fade (without added
-  latency), raise the voiced threshold (`R >= 0.65`+), and keep the same
-  search window across coarse and fine stages.
+  `loss` on all margins), and left `hd-pitch-plc` unmerged.
+- Follow-up offline ablation on `vctk092-p245-01` (`rep 1`, real NISQA):
+  swapping only the unvoiced `2.35 s` burst accounted for `-1.000` MOS
+  (`3.866 -> 2.866`, `dis_pred 3.621 -> 2.360`), while the voiced
+  `7.48 s` burst accounted for `-0.063` MOS (`3.866 -> 3.803`).
+- Offline 8-clip VCTK benchmark under 3% Gilbert-Elliott burst loss
+  (real NISQA, 16 kHz): `old` backward-blended repeat `4.1454`, v1
+  `4.1258` (`-0.020`), v2 with matched search window + 2.5 ms entry
+  cross-fade at `R^2 >= 0.45`: `4.1312` (`-0.014`), at `R^2 >= 0.65`:
+  `4.1383` (`-0.007`), 2-period pitch synthesis (`2*P`, `R^2 >= 0.50`):
+  `4.1514` (`+0.006`), frame ping-pong (reversed/forward/reversed):
+  `4.1576` (`+0.012`). Because single- and two-period pitch synthesis
+  gain at most `+0.006` MOS over `old`, while the clean and loss
+  `g722-to-opus` gap (`-0.16` to `-0.18`) is identical across 0% and 3%
+  loss, pitch-PLC v2 was not shipped and work moved to `L16/48000`
+  fullband rooms.

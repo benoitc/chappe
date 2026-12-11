@@ -117,7 +117,7 @@ init(#{owner := Owner} = Opts) ->
         frame = chappe_mix_fmt:frame(Rate),
         depth = maps:get(depth, Opts, 3),
         tick_ceiling = maps:get(tick_ceiling, Opts, true),
-        prefill_shrink = maps:get(prefill_shrink, Opts, Rate =:= 16000),
+        prefill_shrink = maps:get(prefill_shrink, Opts, Rate =/= 8000),
         cname = maps:get(cname, Opts, chappe_mix_rtcp:cname()),
         draw = maps:get(ssrc_draw, Opts, fun chappe_mix_session:random_ssrc/0),
         next_tick = Next,

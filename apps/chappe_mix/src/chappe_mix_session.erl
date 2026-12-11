@@ -20,7 +20,7 @@
 -module(chappe_mix_session).
 
 -export([new/2, new/3, ssrc/1, src_ssrc/1, csrcs/1, info/1]).
--export([header/1, sent/3, sent_event/2, advance/2]).
+-export([header/1, sent/3, sent/4, sent_event/2, advance/2]).
 -export([rtp_in/4, renew/2, rtcp_in/5, rtcp_invalid/1, csrc_items/3]).
 -export([clear_bye/1, pick_ssrc/2, random_ssrc/0]).
 -export([due/2, timeout/2, report/5, reported/2, sent_any/1]).
@@ -137,10 +137,16 @@ header(#sess{seq = Seq, ts = Ts, ssrc = Ssrc}) ->
 %% A packet went out naming Csrcs, with Octets of payload: the sequence
 %% number steps by one.
 -spec sent(session(), [ssrc()], non_neg_integer()) -> session().
-sent(#sess{} = S, Csrcs, Octets) ->
+sent(#sess{ts = Ts} = S, Csrcs, Octets) ->
+    sent(S, Csrcs, Octets, Ts).
+
+%% sent/3 with an explicit RTP timestamp (used when a tick splits into
+%% multiple sub-packets such as two 10 ms packets at 48 kHz).
+-spec sent(session(), [ssrc()], non_neg_integer(), 0..16#FFFFFFFF) -> session().
+sent(#sess{} = S, Csrcs, Octets, Ts) ->
     S#sess{
         seq = (S#sess.seq + 1) band 16#FFFF,
-        last_ts = S#sess.ts,
+        last_ts = Ts,
         csrcs = Csrcs,
         pkts = S#sess.pkts + 1,
         octets = S#sess.octets + Octets

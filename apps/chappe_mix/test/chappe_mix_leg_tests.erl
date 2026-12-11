@@ -955,3 +955,36 @@ drain(S, Timeout) ->
         {ok, {_, _, Pkt}} -> [Pkt | drain(S, Timeout)];
         {error, timeout} -> []
     end.
+
+%% A 48 kHz L16 leg splits each 20 ms tick (1920 bytes) into two 10 ms RTP
+%% packets (960 bytes each) with consecutive sequence numbers and a 480-sample
+%% timestamp step so every UDP packet stays below the 1500-byte Ethernet MTU.
+send_48k_splits_into_10ms_packets_test() ->
+    Rx = rx(),
+    {ok, Port} = inet:port(Rx),
+    Dfl = #{ip => ?LO, law => ulaw, rate => 48000, depth => 3, ssrc => 42},
+    {ok, L0} = chappe_mix_leg:open(1, #{remote => {?LO, Port}}, Dfl),
+    First = binary:copy(<<1, 2>>, 480),
+    Second = binary:copy(<<3, 4>>, 480),
+    L1 = chappe_mix_leg:send(L0, <<First/binary, Second/binary>>, [99]),
+    L2 = chappe_mix_leg:advance(L1, 960),
+    _L3 = chappe_mix_leg:send(L2, none, []),
+    Pkts = drain(Rx, 100),
+    ok = gen_udp:close(Rx),
+    chappe_mix_leg:close(L2),
+    ?assertEqual(4, length(Pkts)),
+    [P1, P2, P3, P4] = [element(2, chappe_mix_rtp:parse(B)) || B <- Pkts],
+    ?assertEqual(First, maps:get(payload, P1)),
+    ?assertEqual(Second, maps:get(payload, P2)),
+    ?assertEqual(960, byte_size(maps:get(payload, P3))),
+    ?assertEqual(960, byte_size(maps:get(payload, P4))),
+    Seq1 = maps:get(seq, P1),
+    Ts1 = maps:get(ts, P1),
+    ?assertEqual((Seq1 + 1) band 16#FFFF, maps:get(seq, P2)),
+    ?assertEqual((Seq1 + 2) band 16#FFFF, maps:get(seq, P3)),
+    ?assertEqual((Seq1 + 3) band 16#FFFF, maps:get(seq, P4)),
+    ?assertEqual((Ts1 + 480) band 16#FFFFFFFF, maps:get(ts, P2)),
+    ?assertEqual((Ts1 + 960) band 16#FFFFFFFF, maps:get(ts, P3)),
+    ?assertEqual((Ts1 + 1440) band 16#FFFFFFFF, maps:get(ts, P4)),
+    ?assertEqual([99], maps:get(csrcs, P1)),
+    ?assertEqual([99], maps:get(csrcs, P2)).

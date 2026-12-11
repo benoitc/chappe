@@ -118,7 +118,7 @@ pin_call(Conf, Info, Req, Res, Opts0) ->
         Conf, maps:get(entity, Info, undefined)
     ),
     CallOpts = maps:merge(chappe_mrf_conf_pin:endpoint_opts(Opts), Member#{
-        prefer_wideband => maps:get(rate, Info, 8000) =:= 16000
+        prefer_wideband => maps:get(rate, Info, 8000) =/= 8000
     }),
     maybe
         ok ?= chappe_mrf_conf:call(Conf, {join, check}, 5000),

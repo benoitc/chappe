@@ -7,7 +7,13 @@
 %% 20 ms at each rate, which is also the timestamp step of a frame
 frame_test() ->
     ?assertEqual(160, chappe_mix_fmt:frame(8000)),
-    ?assertEqual(320, chappe_mix_fmt:frame(16000)).
+    ?assertEqual(320, chappe_mix_fmt:frame(16000)),
+    ?assertEqual(960, chappe_mix_fmt:frame(48000)).
+
+ptime_test() ->
+    ?assertEqual(20, chappe_mix_fmt:ptime(8000)),
+    ?assertEqual(20, chappe_mix_fmt:ptime(16000)),
+    ?assertEqual(10, chappe_mix_fmt:ptime(48000)).
 
 width_test() ->
     ?assertEqual(1, chappe_mix_fmt:width(ulaw)),

@@ -58,7 +58,7 @@
 -type config() :: #{
     ip => inet:ip_address() | string() | binary(),
     advertise => inet:ip_address() | string() | binary(),
-    rate => 8000 | 16000,
+    rate => 8000 | 16000 | 48000,
     law => ulaw | alaw,
     depth => pos_integer()
 }.
@@ -66,7 +66,7 @@
 -record(room, {
     conf :: pid(),
     %% fixed by the join that made it
-    rate :: 8000 | 16000,
+    rate :: 8000 | 16000 | 48000,
     conf_mon :: reference(),
     owner_mon :: reference(),
     %% up until the owner exits, even with no leg
@@ -99,7 +99,7 @@
 -record(state, {
     conf_opts :: map(),
     advertise :: inet:ip_address() | undefined,
-    rate = 8000 :: 8000 | 16000,
+    rate = 8000 :: 8000 | 16000 | 48000,
     law :: ulaw | alaw,
     rooms = #{} :: #{binary() => #room{}},
     legs = #{} :: #{reference() => #leg{}}
@@ -263,7 +263,7 @@ join(#{id := Id, owner := Owner}, #{room := Room} = Opts, S) ->
 %% The rate the join runs at: the room's when it is up (a join asking
 %% another is refused, before anything is made), else the join's, else
 %% the configured one.
-room_rate(_Room, #{rate := R}, _S) when R =/= 8000, R =/= 16000 ->
+room_rate(_Room, #{rate := R}, _S) when R =/= 8000, R =/= 16000, R =/= 48000 ->
     {error, {bad_option, rate}};
 room_rate(Room, Opts, #state{rooms = Rooms} = S) ->
     case {maps:find(Room, Rooms), maps:get(rate, Opts, undefined)} of
@@ -505,8 +505,8 @@ do_relate(#leg{room = Room, leg = Leg}, Other, Rel, S) ->
     end.
 
 do_set_remote(Id, #leg{room = Room, leg = Leg} = L, Remote, S) ->
-    #room{conf = Conf} = maps:get(Room, S#state.rooms),
-    case remote_endpoint(Remote, L) of
+    #room{conf = Conf, rate = Rate} = maps:get(Room, S#state.rooms),
+    case remote_endpoint(Remote, L, Rate) of
         {ok, To, Dir} ->
             case safe(fun() -> chappe_mix:set_remote(Conf, Leg, To) end) of
                 ok ->
@@ -525,10 +525,12 @@ do_set_remote(Id, #leg{room = Room, leg = Leg} = L, Remote, S) ->
 %% L16 to another one (RFC 3264 6.1 only says it SHOULD keep the offer's)
 %% is {error, {pt_mismatch, Pt}}: the far end would drop what the mixer
 %% sends.
-remote_endpoint({Ip, Port} = Ep, _L) when is_tuple(Ip), is_integer(Port) ->
+remote_endpoint({Ip, Port} = Ep, _L, _Rate) when
+    is_tuple(Ip), is_integer(Port)
+->
     {ok, Ep, sendrecv};
-remote_endpoint(Sdp, #leg{law = Law, pt = Mine}) ->
-    case chappe_sip_media_mix_sdp:read_answer(Sdp, Law) of
+remote_endpoint(Sdp, #leg{law = Law, pt = Mine}, Rate) ->
+    case chappe_sip_media_mix_sdp:read_answer(Sdp, Law, Rate) of
         {ok, #{pt := Pt}} when Law =:= l16, Pt =/= Mine ->
             {error, {pt_mismatch, Pt}};
         {ok, #{endpoint := Ep, rtcp := Rtcp, dtmf := Dtmf, direction := Dir}} ->
@@ -561,7 +563,7 @@ leg_info(#leg{room = Room, leg = Leg, law = Law, local = Local} = L, S) ->
 
 %% ---- config ----
 
-parse_config(#{rate := R}) when R =/= 8000, R =/= 16000 ->
+parse_config(#{rate := R}) when R =/= 8000, R =/= 16000, R =/= 48000 ->
     {error, {bad_config, {rate, R}}};
 parse_config(Config) when is_map(Config) ->
     case

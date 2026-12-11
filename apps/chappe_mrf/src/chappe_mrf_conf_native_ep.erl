@@ -46,7 +46,10 @@
 
 %% Cfg: the room's name, its mixer room, endpoint_params and rate.
 -type cfg() :: #{
-    name := binary(), room := binary(), params := map(), rate := 8000 | 16000
+    name := binary(),
+    room := binary(),
+    params := map(),
+    rate := 8000 | 16000 | 48000
 }.
 
 %% In the room: the endpoint Ep joins with the join's Opts (name, mute,
