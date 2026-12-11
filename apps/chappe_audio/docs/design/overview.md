@@ -9,6 +9,7 @@ the store, or review a change to them.
 ```
 chappe_audio_sup (rest_for_one)
 |-- chappe_audio_rtp_sup           one chappe_audio_rtp per received RTP stream
+|-- chappe_audio_ep_sup            one chappe_audio_ep per bidirectional RTP endpoint
 |-- pg scope chappe_audio          its own, for streams by ref and the stores
 |-- chappe_audio_registry          streams waiting for their fork, by id (ETS)
 |-- chappe_audio_store_srv         the node's store: config, pg group, sweep
@@ -26,8 +27,11 @@ monitor.
 
 | Module | Role |
 |---|---|
-| `chappe_audio` | Public API: listeners, `open/1,2` for forks, `streams/1`, `levels/2`, and `rtp_receiver/1`, the RTP receiver a SIPREC recording server (`chappe_sip_siprec_srs`) starts per recorded stream. |
+| `chappe_audio` | Public API: listeners, `open/1,2` for forks, `streams/1`, `levels/2`, `rtp_receiver/1` for SIPREC streams, and `endpoint/1` for bidirectional RTP endpoints. |
 | `chappe_audio_rtp` | One received RTP stream: UDP socket, G.711 or L16 decode to PCM, sink to a recording or a process. |
+| `chappe_audio_ep` | One bidirectional plain RTP/AVP endpoint (`PCMA`, `PCMU`, `L16/16000`, `L16/48000` with 10 ms packetization): WAV/playlist/streaming PCM playback, tones, RFC 4733 DTMF RX/TX, mono/stereo store recording, echo, mute, tap, and PCM detector hooks. |
+| `chappe_audio_ep_media`, `chappe_audio_ep_rtp` | Pure helpers for `chappe_audio_ep`: playback/streaming/recording state, RTP framing, codec encode/decode, socket binding, and tap/detector dispatch. |
+| `chappe_audio_tone`, `chappe_audio_dtmf` | Pure tone/cadence synthesizer (ETSI/French, US, UK, beep, silence) and RFC 4733 DTMF RX deduplicator and TX packetizer. |
 | `chappe_audio_srtp` | Receive-side SRTP and SRTCP (RFC 3711) for `chappe_audio_rtp`, and SRTCP for its own reports. |
 | `chappe_audio_rtp_rtcp` | Pure: one receiver's RTCP session (its SSRC and CNAME, its sources, where reports go, the next report). |
 | `chappe_audio_rtcp` | Pure RTCP (RFC 3550 6): compound packets, a source's reception statistics, the report interval. |
