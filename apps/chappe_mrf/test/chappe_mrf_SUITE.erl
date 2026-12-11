@@ -5778,13 +5778,14 @@ dial_codecs_refused(_Config) ->
 %% endpoint's node is offered G.722 and G.711 in place of the mixer's
 %% L16, and the app's own codec flags toward the mixer win, key by key
 %% inside codec. An 8 kHz room asks for no transcode; a rate
-%% is refused on fs and a rate other than 8000 or 16000 everywhere, and
-%% asking a running room for another rate than its own is refused.
+%% is refused on fs and a rate other than 8000, 16000 or 48000
+%% everywhere, and asking a running room for another rate than its own
+%% is refused.
 native_hd_room(Config) ->
     ivr(Config),
     ?assertEqual(
         {error, {bad_option, rate}},
-        chappe_mrf:conference(<<"hdx">>, #{rate => 48000})
+        chappe_mrf:conference(<<"hdx">>, #{rate => 24000})
     ),
     ?assertEqual(
         {error, {unsupported, rate}},
@@ -5891,7 +5892,27 @@ native_hd_room(Config) ->
     {ok, _} = chappe_mrf_conf:join(Nb, B2b3, #{}),
     ?assertEqual([], [O || #{<<"codec">> := _} = O <- rtpe_offers()]),
     ok = chappe_mrf_conf:stop(Nb),
-    Owner3 ! stop.
+    Owner3 ! stop,
+    %% a 48 kHz fullband room: L16/48000/1 at 10 ms ptime toward the mixer
+    {ok, Fb} = chappe_mrf:conference(<<"fb">>, #{rate => 48000}),
+    ?assertMatch(#{rate := 48000}, chappe_mrf_conf:info(Fb)),
+    {_Ua4, _, B2b4, Owner4} = call_in(Config),
+    _ = rtpe_offers(),
+    {ok, _} = chappe_mrf_conf:join(Fb, B2b4, #{}),
+    [#{<<"codec">> := FbCodec, <<"ptime">> := 10} | _] = [
+        O
+     || #{<<"codec">> := _} = O <- rtpe_offers()
+    ],
+    ?assertEqual(
+        #{
+            <<"mask">> => [<<"all">>],
+            <<"transcode">> => [<<"L16/48000/1">>, <<"telephone-event/48000">>],
+            <<"set">> => [<<"opus/48000/2/48000">>]
+        },
+        FbCodec
+    ),
+    ok = chappe_mrf_conf:stop(Fb),
+    Owner4 ! stop.
 
 %% A 16 kHz room answers a caller that lists PCMU before G.722 in
 %% wideband: its offer reaches rtpengine with G.722 first, on its way to

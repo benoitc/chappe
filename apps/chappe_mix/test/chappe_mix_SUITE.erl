@@ -142,24 +142,32 @@ end_per_group(_Group, _Config) ->
 
 %% ---- cases ----
 
-%% A room's rate is 8000 or 16000 and fixed: anything else is refused at
-%% start, a law is refused at 16000 (every leg is L16) and a payload type
-%% at 8000 (G.711 has its own), in the caller's process, and at both a
-%% telephone-event on the audio's payload type; stats/1 and legs/1 report
-%% the rate, the format and the payload type. In a 16 kHz room PCMU on 0
-%% is not the leg's format: counted, not mixed.
+%% A room's rate is 8000, 16000 or 48000 and fixed: anything else is
+%% refused at start, a law is refused at 16000 and 48000 (every leg is
+%% L16) and a payload type at 8000 (G.711 has its own), in the caller's
+%% process, and at both a telephone-event on the audio's payload type;
+%% stats/1 and legs/1 report the rate, the format and the payload type.
+%% In a 16 kHz room PCMU on 0 is not the leg's format: counted, not
+%% mixed.
 rate_options(Config) ->
     [
         ?assertEqual(
             {error, {bad_option, rate}}, chappe_mix:start(#{rate => R})
         )
-     || R <- [0, 8001, 44100, 48000, 16000.0, fast]
+     || R <- [0, 8001, 24000, 44100, 16000.0, fast]
     ],
     ?assertEqual(
         {error, {bad_option, law}},
         chappe_mix:start(#{rate => 16000, law => alaw})
     ),
+    ?assertEqual(
+        {error, {bad_option, law}},
+        chappe_mix:start(#{rate => 48000, law => alaw})
+    ),
     ?assertEqual({error, {bad_option, law}}, chappe_mix:start(#{law => l16})),
+    {ok, C48} = chappe_mix:start(#{rate => 48000}),
+    ?assertMatch(#{rate := 48000}, chappe_mix:stats(C48)),
+    ok = chappe_mix:stop(C48),
     {ok, C8} = chappe_mix:start(#{}),
     ?assertMatch(#{rate := 8000}, chappe_mix:stats(C8)),
     ?assertEqual(
