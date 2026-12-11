@@ -135,7 +135,7 @@ check_codecs(#{}) ->
 -spec default_codecs(map()) -> binary() | inherit.
 default_codecs(Opts) ->
     case {chappe_mrf_conf_backend:named(Opts), Opts} of
-        {native, #{rate := 16000}} -> ?HD_CODECS;
+        {native, #{rate := R}} when R =/= 8000 -> ?HD_CODECS;
         {native, #{}} -> ?NB_CODECS;
         {_Other, _} -> inherit
     end.

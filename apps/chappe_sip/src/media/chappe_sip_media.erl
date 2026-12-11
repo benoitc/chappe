@@ -308,7 +308,7 @@ conference(S, Room, Opts) ->
 %% Merge them under your own anchor params, yours winning. A 16 kHz room
 %% needs an rtpengine with L16 (tested on 26.3.1.4; 11.5.1.18 has none;
 %% upstream tags have it from 13.4.1.1). mixer_params/3 with #{}.
--spec mixer_params(8000 | 16000, mixer | endpoint) -> map().
+-spec mixer_params(8000 | 16000 | 48000, mixer | endpoint) -> map().
 mixer_params(Rate, Toward) ->
     mixer_params(Rate, Toward, #{}).
 
@@ -322,7 +322,7 @@ mixer_params(Rate, Toward) ->
 %% which thins out what the room mixed. none leaves rtpengine its default.
 %% An 8 kHz room and the endpoint side (no Opus there) take no bitrate.
 -spec mixer_params(
-    8000 | 16000,
+    8000 | 16000 | 48000,
     mixer | endpoint,
     #{opus_bitrate => pos_integer() | none}
 ) -> map().
@@ -339,7 +339,19 @@ mixer_params(16000, mixer, Opts) ->
             maps:get(opus_bitrate, Opts, ?OPUS_BITRATE), Codec
         )
     };
-mixer_params(16000, endpoint, _Opts) ->
+mixer_params(48000, mixer, Opts) ->
+    Codec = #{
+        mask => [<<"all">>],
+        transcode => [<<"L16/48000/1">>, <<"telephone-event/48000">>]
+    },
+    #{
+        prefer_wideband => true,
+        ptime => 10,
+        codec => opus_bitrate(
+            maps:get(opus_bitrate, Opts, ?OPUS_BITRATE), Codec
+        )
+    };
+mixer_params(Rate, endpoint, _Opts) when Rate =:= 16000; Rate =:= 48000 ->
     #{
         codec => #{
             mask => [<<"all">>],

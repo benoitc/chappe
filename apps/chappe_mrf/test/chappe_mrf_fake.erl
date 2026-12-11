@@ -983,32 +983,44 @@ audio_line(L, _Pts) ->
 lines(Sdp) ->
     binary:split(Sdp, <<"\r\n">>, [global, trim_all]).
 
-%% An offer asking rtpengine to transcode to L16/16000 (toward a 16 kHz
-%% mixer, chappe_sip_media:mixer_params/2): the SDP it makes offers only
-%% L16/16000 and telephone-event/16000, as rtpengine 26.3 does.
+%% An offer asking rtpengine to transcode to L16/16000 or L16/48000
+%% (toward a wideband or fullband mixer, chappe_sip_media:mixer_params/2):
+%% the SDP it makes offers only L16 and telephone-event at that rate, as
+%% rtpengine 26.3 does.
 transcoded(Sdp, #{<<"codec">> := #{<<"transcode">> := T}}) ->
-    case lists:member(<<"L16/16000/1">>, T) of
-        true -> l16_only(Sdp);
-        false -> Sdp
+    case
+        {
+            lists:member(<<"L16/48000/1">>, T),
+            lists:member(<<"L16/16000/1">>, T)
+        }
+    of
+        {true, _} -> l16_only(Sdp, <<"48000">>);
+        {_, true} -> l16_only(Sdp, <<"16000">>);
+        {false, false} -> Sdp
     end;
 transcoded(Sdp, _Cmd) ->
     Sdp.
 
-l16_only(Sdp) ->
+l16_only(Sdp, Rate) ->
     Lines = binary:split(Sdp, <<"\r\n">>, [global, trim_all]),
     Kept = [
-        l16_mline(L)
+        l16_mline(L, Rate)
      || L <- Lines,
         binary:match(L, [<<"a=rtpmap:">>, <<"a=fmtp:">>]) =:= nomatch
     ],
     iolist_to_binary([[L, <<"\r\n">>] || L <- Kept]).
 
-l16_mline(<<"m=audio ", Rest/binary>>) ->
+l16_mline(<<"m=audio ", Rest/binary>>, Rate) ->
     [Port | _] = binary:split(Rest, <<" ">>),
-    <<"m=audio ", Port/binary,
-        " RTP/AVP 97 98\r\na=rtpmap:97 L16/16000\r\n"
-        "a=rtpmap:98 telephone-event/16000\r\na=fmtp:98 0-15">>;
-l16_mline(L) ->
+    Ptime =
+        case Rate of
+            <<"48000">> -> <<"\r\na=ptime:10">>;
+            _ -> <<>>
+        end,
+    <<"m=audio ", Port/binary, " RTP/AVP 97 98\r\na=rtpmap:97 L16/",
+        Rate/binary, "\r\na=rtpmap:98 telephone-event/", Rate/binary,
+        "\r\na=fmtp:98 0-15", Ptime/binary>>;
+l16_mline(L, _Rate) ->
     L.
 
 marked(Sdp, What, Tag) ->
