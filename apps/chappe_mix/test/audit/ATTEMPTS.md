@@ -1405,3 +1405,43 @@ nothing clips, the unity loops ran as before.
   (5), the lead not restored after a loss (1), the default false at
   16000 or true at 8000 (1 each, the CT case). Every digest keeps its
   bytes.
+
+## Pitch-synchronous PLC (`hd-pitch-plc`, reverted)
+
+- Attempt (`b70feb03` over `a50bb96f`, margins declared ahead of code in
+  `c300d1fc`): replaced the backward-blended 20 ms frame repeat in
+  `chappe_mix_plc` with a 3-frame (60 ms) raw history, two-stage
+  coarse-to-fine normalized cross-correlation (4 to 15 ms, `R^2 >= 0.15`
+  voiced threshold), and a quarter-period OLA cyclic pitch buffer.
+- Lab qualification (`loss-20261208T173402Z`, 8 clips x 2 reps = 16
+  captures per condition, `loss` burst impairment, margins `-0.30`):
+  - Baseline `a50bb96f` vs FreeSWITCH (`score/old`): **PASS** (`exit 0`).
+    Pooled ViSQOL `+0.021 [-0.047, +0.102]`, pooled NISQA
+    `+0.043 [-0.106, +0.211]`; `g722-to-opus` NISQA
+    `-0.161 [-0.242, -0.060]` (FS 3.708, native 3.546); `opus-to-g722`
+    NISQA `+0.246 [-0.007, +0.549]` (FS 3.328, native 3.574).
+  - Candidate `b70feb03` vs baseline `a50bb96f` (`score/native`):
+    **REGRESSION** (`exit 1`). Pooled NISQA `-0.169 [-0.357, -0.054]`
+    (3.560 -> 3.392); `g722-to-opus` NISQA `-0.136 [-0.435, +0.053]`
+    (3.546 -> 3.411), ViSQOL `-0.030 [-0.088, +0.020]`; `opus-to-g722`
+    NISQA `-0.201 [-0.314, -0.100]` (3.574 -> 3.373), ViSQOL
+    `-0.032 [-0.076, +0.008]`.
+  - Candidate `b70feb03` vs FreeSWITCH (`score/gated`): **REGRESSION**
+    (`exit 1`). `g722-to-opus` NISQA `-0.280 [-0.580, -0.025]`
+    (FS 3.691, candidate 3.411); `opus-to-g722` NISQA
+    `+0.052 [-0.209, +0.301]`.
+- Diagnosis from aligned `vctk092-p245-01` (`rep 1`, NISQA `3.866 -> 2.706`,
+  `dis_pred 3.621 -> 2.205`, differing on only 5 of 420 frames):
+  1. No entry-seam cross-fade when switching into the pitch buffer, plus
+     coarse (`W = 320, Step = 4`) vs fine (`FineW = 160`) window mismatch
+     that clipped the true lag (`178`, `R = 0.957`) at `175` (`R = 0.905`)
+     and repeated a high-energy glottal pulse (`old_rms 851/662/402` vs
+     `new_rms 1038/778/526`), scoring as severe discontinuity.
+  2. Low voiced threshold (`R^2 >= 0.15`, `R >= 0.39`) and no entry
+     reflection allowed short-period looping on fricative/transient edges.
+- Action: stopped `clean`/`jitter` on `b70feb03`, kept the simple
+  backward-blended repeat PLC of `a50bb96f` (which passed `score/old`
+  `loss` on all margins), and left `hd-pitch-plc` unmerged. Any future
+  pitch-PLC retry must add an entry-seam cross-fade (without added
+  latency), raise the voiced threshold (`R >= 0.65`+), and keep the same
+  search window across coarse and fine stages.

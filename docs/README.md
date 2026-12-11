@@ -31,7 +31,7 @@ live here in `docs/`.
 | chappe_esl | [README](../apps/chappe_esl/README.md) | [getting started](../apps/chappe_esl/docs/guides/getting-started.md), [inbound](../apps/chappe_esl/docs/guides/inbound.md), [outbound](../apps/chappe_esl/docs/guides/outbound.md), [events](../apps/chappe_esl/docs/guides/events.md), [call control](../apps/chappe_esl/docs/guides/call-control.md), [nodes](../apps/chappe_esl/docs/guides/nodes.md), [select a node](../apps/chappe_esl/docs/guides/select-node.md), [testing](../apps/chappe_esl/docs/guides/testing.md) |
 | chappe_audio | [README](../apps/chappe_audio/README.md), [features](../apps/chappe_audio/docs/features.md) | [take audio from a fork](../apps/chappe_audio/docs/guides/fork.md), [record a call](../apps/chappe_audio/docs/guides/record.md) |
 | chappe_cluster | [README](../apps/chappe_cluster/README.md), [design](../apps/chappe_cluster/docs/design/overview.md) | [run a cluster](../apps/chappe_cluster/docs/guides/cluster.md) |
-| chappe_mrf | [README](../apps/chappe_mrf/README.md), [features](../apps/chappe_mrf/docs/features.md) | [IVR menu](../apps/chappe_mrf/docs/guides/ivr-menu.md), [bridge](../apps/chappe_mrf/docs/guides/bridge.md), [conference](../apps/chappe_mrf/docs/guides/conference.md), [drachtio mapping](../apps/chappe_mrf/docs/drachtio-mapping.md) |
+| chappe_mrf | [README](../apps/chappe_mrf/README.md), [features](../apps/chappe_mrf/docs/features.md) | [IVR menu](../apps/chappe_mrf/docs/guides/ivr-menu.md), [bridge](../apps/chappe_mrf/docs/guides/bridge.md), [conference](../apps/chappe_mrf/docs/guides/conference.md), [rollout](../apps/chappe_mrf/docs/guides/conference-rollout.md), [drachtio mapping](../apps/chappe_mrf/docs/drachtio-mapping.md) |
 
 Configuration reference per app:
 [chappe_sip](../apps/chappe_sip/docs/configuration.md),
@@ -104,7 +104,7 @@ each app's `CHANGELOG.md`, indexed in the root
 | record a call, find a recording | [record a call](../apps/chappe_audio/docs/guides/record.md), [SIPREC](../apps/chappe_sip/docs/guides/siprec.md) |
 | run on several nodes | [run a cluster](../apps/chappe_cluster/docs/guides/cluster.md), [the cluster demo](../demo/cluster/README.md) |
 | get a call's audio into Erlang | [take audio from a fork](../apps/chappe_audio/docs/guides/fork.md), [chappe_mix taps](../apps/chappe_mix/docs/guides/conference.md#tap-a-party-or-the-room) |
-| run a conference | [chappe_mix conference](../apps/chappe_mix/docs/guides/conference.md), [chappe_mrf conference](../apps/chappe_mrf/docs/guides/conference.md) |
+| run a conference | [chappe_mix conference](../apps/chappe_mix/docs/guides/conference.md), [chappe_mrf conference](../apps/chappe_mrf/docs/guides/conference.md), [roll native rooms out and back](../apps/chappe_mrf/docs/guides/conference-rollout.md) |
 | build an IVR on FreeSWITCH | [IVR menu](../apps/chappe_mrf/docs/guides/ivr-menu.md) |
 | drive FreeSWITCH directly | [chappe_esl getting started](../apps/chappe_esl/docs/guides/getting-started.md) |
 | register phones | [registrar](../apps/chappe_sip/docs/guides/registrar.md) |
