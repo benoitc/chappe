@@ -87,3 +87,21 @@ opus_bitrate_ok_test() ->
     ?assertError(
         function_clause, ?M:mixer_params(16000, mixer, #{opus_bitrate => 100})
     ).
+
+mixer_params_48k_test() ->
+    ?assertEqual(
+        #{
+            prefer_wideband => true,
+            ptime => 10,
+            codec => #{
+                mask => [<<"all">>],
+                transcode => [<<"L16/48000/1">>, <<"telephone-event/48000">>],
+                set => [<<"opus/48000/2/48000">>]
+            }
+        },
+        ?M:mixer_params(48000, mixer)
+    ),
+    ?assertEqual(
+        ?M:mixer_params(16000, endpoint),
+        ?M:mixer_params(48000, endpoint)
+    ).

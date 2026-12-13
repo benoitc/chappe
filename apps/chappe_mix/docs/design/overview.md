@@ -237,18 +237,18 @@ RTCP runs on the RTP port by default (`rtcp => mux`) or on the next port
 
 ## The room's rate (`chappe_mix_fmt`)
 
-`rate` is a start option, 8000 (default) or 16000, and never changes.
+`rate` is a start option, 8000 (default), 16000, or 48000, and never changes.
 `chappe_mix_fmt` holds what follows from it; nothing else in the app knows a
 frame size or a payload type.
 
-| | 8 kHz | 16 kHz |
-|---|---|---|
-| leg format | G.711, the leg's `law` | L16, network byte order |
-| payload type | 0 or 8 (static) | the leg's `pt`, default 96 |
-| 20 ms frame | 160 samples, 160 octets | 320 samples, 640 octets |
-| timestamp step per tick | 160 | 320 |
-| tap message | 320 bytes | 640 bytes |
-| telephone-event clock | 8000 | 16000 |
+| | 8 kHz | 16 kHz | 48 kHz |
+|---|---|---|---|
+| leg format | G.711, the leg's `law` | L16, network byte order | L16, network byte order |
+| payload type | 0 or 8 (static) | the leg's `pt`, default 96 | the leg's `pt`, default 96 |
+| 20 ms frame | 160 samples, 160 octets | 320 samples, 640 octets | 960 samples, 1920 octets (two 10 ms packets of 960 octets) |
+| timestamp step per tick | 160 | 320 | 960 (480 per 10 ms packet) |
+| tap message | 320 bytes | 640 bytes | 1920 bytes |
+| telephone-event clock | 8000 | 16000 | 48000 |
 
 - The jitter buffer counts samples, so its depth, its gaps and its resync
   bound are the same in time at both rates; an L16 payload of an odd

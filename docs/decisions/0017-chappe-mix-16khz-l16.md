@@ -1,4 +1,4 @@
-# 0017: a chappe_mix room runs at 8 or 16 kHz, on L16 at 16 kHz
+# 0017: a chappe_mix room runs at 8, 16, or 48 kHz, on L16 at 16 and 48 kHz
 
 This record explains how chappe_mix mixes wideband (HD) audio while it stays
 codec-free, and what a room's rate fixes. Read it before you add a rate, a
@@ -8,8 +8,8 @@ and an `fs` room for HD callers.
 ## Status
 
 Accepted (the maintainer's decision, 2026-10-02 and 2026-11-24; SIPREC of
-a 16 kHz room, 2026-11-29). Amends [0005](0005-chappe-mix.md), whose mixer
-was G.711 only.
+a 16 kHz room, 2026-11-29; opt-in 48 kHz fullband rooms, 2026-12-11). Amends
+[0005](0005-chappe-mix.md), whose mixer was G.711 only.
 
 ## Context
 
@@ -35,19 +35,22 @@ was G.711 only.
 - The mixer stays codec-free. rtpengine converts every caller to and from
   the room's format.
 - A room's rate is fixed when it starts: `rate => 8000` (default, the G.711
-  byte mix, unchanged) or `rate => 16000` (every leg L16 at 16 kHz on a
-  dynamic payload type, a linear mix). Any other value is
+  byte mix, unchanged), `rate => 16000` (default HD rate: every leg L16 at
+  16 kHz on a dynamic payload type, a linear mix), or `rate => 48000` (opt-in
+  fullband: every leg L16 at 48 kHz with `a=ptime:10`, split into two 960-byte
+  10 ms packets per 20 ms tick to stay under the 1500-byte MTU, so rtpengine
+  encodes Opus in 48 kHz hybrid fullband mode). Any other value is
   `{error, {bad_option, rate}}`.
 - The format facts of a rate live in one module, `chappe_mix_fmt`: samples
   per frame, octets per sample, silence, payload type, PCM.
 - In `chappe_sip_media`, the join that creates a room sets its rate; a join
   asking another rate gets `{error, {rate_mismatch, Rate}}`.
   `chappe_sip_media:mixer_params/2` gives the rtpengine flags for each side.
-- In chappe_mrf, a native room takes `rate => 16000`, and asking a running
-  room for another rate than its own gets `{error, {rate_mismatch,
-  Rate}}`; an `fs` room refuses `rate` (`{error, {unsupported, rate}}`)
-  and gets 16 kHz from its mod_conference profile (`profile =>
-  <<"wideband">>`).
+- In chappe_mrf, a native room takes `rate => 16000` or `rate => 48000`, and
+  asking a running room for another rate than its own gets
+  `{error, {rate_mismatch, Rate}}`; an `fs` room refuses `rate`
+  (`{error, {unsupported, rate}}`) and gets 16 kHz from its mod_conference
+  profile (`profile => <<"wideband">>`).
 - A 16 kHz room needs an rtpengine with L16: tested on mr26.3.1.4;
   11.5.1.18 has none; upstream tags have it from mr13.4.1.1 (not tested).
 - SIPREC of a 16 kHz room sends the room's own format, L16/16000, to the
@@ -76,7 +79,12 @@ was G.711 only.
   prompt with the room's audio; without it a G.722 or Opus member hears
   the prompt garbled.
 - A leg moves only between rooms of one rate.
-- telephone-event runs at the room's clock: 8000 at 8 kHz, 16000 at 16 kHz.
+- telephone-event runs at the room's clock: 8000 at 8 kHz, 16000 at 16 kHz,
+  48000 at 48 kHz.
+- A 48 kHz room closes the G.722 to Opus NISQA gap under 3% burst loss
+  (`QUALITY.md`, 2026-12-11) at the cost of 3x samples per tick and ~15 to 20
+  ms extra one-way delay from receiving 10 ms packets on a 20 ms mixer tick.
+  16 kHz remains the default HD rate; 48 kHz is opt-in.
 - A 16 kHz room is recorded at 16 kHz. A recording server that takes
   G.711 alone has no stream it can take and refuses the session (chappe's
   answers 488, `{error, no_streams}`); the room goes on unrecorded. A
@@ -87,6 +95,7 @@ was G.711 only.
 
 - Changing a room's rate while it runs (a room that starts at 8 kHz and
   moves up when the second HD caller joins).
-- 48 kHz rooms (Opus fullband).
+- Running 48 kHz rooms on 10 ms mixer ticks to remove the ~15 to 20 ms
+  10ms-in-20ms-tick latency offset.
 - Room prompts mixed by chappe_mix itself, so that an rtpengine without
   `--audio-player=play-media` plays them clean too.

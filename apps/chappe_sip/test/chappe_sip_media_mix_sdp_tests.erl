@@ -149,6 +149,39 @@ l16_read_answer_test() ->
     ?assertMatch({ok, #{pt := 0}}, ?M:read_answer(Pcmu, ulaw)),
     ?assertEqual({error, {law_mismatch, ulaw}}, ?M:read_answer(Pcmu, alaw)).
 
+%% 48 kHz fullband L16: offer, answer, read_answer, and 10 ms ptime so
+%% outbound packets stay under 1500-byte Ethernet MTU.
+l16_48k_test() ->
+    Offer48 = sdp(<<"96 97">>, [
+        <<"a=rtpmap:96 L16/48000/1\r\n">>,
+        <<"a=rtpmap:97 telephone-event/48000\r\n">>,
+        <<"a=maxptime:10\r\n">>
+    ]),
+    ?assertMatch(
+        {ok, #{law := l16, pt := 96, dtmf := #{pt := 97}}},
+        ?M:accept_offer(Offer48, 48000)
+    ),
+    {ok, Plan} = ?M:plan(#{sdp => Offer48}, 48000, ulaw),
+    Ans = ?M:leg_sdp(Plan, {10, 0, 0, 5}, 30000),
+    [
+        ?assertNotEqual(nomatch, binary:match(Ans, L), L)
+     || L <- [
+            <<"m=audio 30000 RTP/AVP 96 97\r\n">>,
+            <<"a=rtpmap:96 L16/48000\r\n">>,
+            <<"a=rtpmap:97 telephone-event/48000\r\n">>,
+            <<"a=ptime:10\r\n">>
+        ]
+    ],
+    Out = ?M:offer(local(l16, #{rate => 48000, dtmf_pt => 101})),
+    ?assertNotEqual(
+        nomatch, binary:match(Out, <<"a=rtpmap:96 L16/48000\r\n">>)
+    ),
+    ?assertNotEqual(nomatch, binary:match(Out, <<"a=ptime:10\r\n">>)),
+    ?assertMatch(
+        {ok, #{pt := 96, dtmf := #{pt := 97}}},
+        ?M:read_answer(Offer48, l16, 48000)
+    ).
+
 pick_law(Sdp, Rate) ->
     case ?M:accept_offer(Sdp, Rate) of
         {ok, #{law := L, pt := P}} -> {ok, #{law => L, pt => P}};

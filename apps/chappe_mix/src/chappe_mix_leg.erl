@@ -40,9 +40,9 @@ open(Id, Opts, #{rate := Rate} = Dfl) ->
 own_dtmf_pt(#{dtmf_pt := Pt}, Pt) -> {error, {bad_option, dtmf_pt}};
 own_dtmf_pt(_Opts, _Pt) -> ok.
 
-codec(16000, #{law := _}, _Dfl) ->
+codec(Rate, #{law := _}, _Dfl) when Rate =/= 8000 ->
     {error, {bad_option, law}};
-codec(16000, Opts, _Dfl) ->
+codec(Rate, Opts, _Dfl) when Rate =/= 8000 ->
     {ok, l16, maps:get(pt, Opts, chappe_mix_fmt:pt(l16))};
 codec(8000, #{pt := _}, _Dfl) ->
     {error, {bad_option, pt}};
@@ -364,14 +364,25 @@ plain(Payload) -> Payload.
 -spec send(#leg{}, binary() | none, [non_neg_integer()]) -> #leg{}.
 send(#leg{remote = undefined} = L, _Mixed, _Csrcs) ->
     L;
-send(#leg{remote = {Ip, Port}, sess = Sess} = L, Mixed, Csrcs) ->
+send(#leg{remote = {Ip, Port}} = L, Mixed, Csrcs) ->
     Payload =
         case Mixed of
             none -> silence(L);
             _ -> Mixed
         end,
+    #{ts := Ts} = chappe_mix_session:header(L#leg.sess),
+    send_payload(L#leg.rate, L, Ip, Port, Ts, Payload, Csrcs).
+
+send_payload(48000, L, Ip, Port, Ts, <<P1:960/binary, P2/binary>>, Csrcs) ->
+    L1 = send_one(L, Ip, Port, Ts, P1, Csrcs),
+    send_one(L1, Ip, Port, (Ts + 480) band 16#FFFFFFFF, P2, Csrcs);
+send_payload(_Rate, L, Ip, Port, Ts, Payload, Csrcs) ->
+    send_one(L, Ip, Port, Ts, Payload, Csrcs).
+
+send_one(#leg{sess = Sess} = L, Ip, Port, Ts, Payload, Csrcs) ->
     Hdr = chappe_mix_session:header(Sess),
     Pkt = chappe_mix_rtp:build(Hdr#{
+        ts => Ts,
         pt => L#leg.pt,
         %% a packet every tick, no silence suppression: M stays 0
         %% (RFC 3551 4.1)
@@ -382,7 +393,7 @@ send(#leg{remote = {Ip, Port}, sess = Sess} = L, Mixed, Csrcs) ->
     _ = gen_udp:send(L#leg.sock, Ip, Port, Pkt),
     L#leg{
         tx = L#leg.tx + 1,
-        sess = chappe_mix_session:sent(Sess, Csrcs, byte_size(Payload))
+        sess = chappe_mix_session:sent(Sess, Csrcs, byte_size(Payload), Ts)
     }.
 
 %% Forward one telephone-event packet on this leg: its payload as it

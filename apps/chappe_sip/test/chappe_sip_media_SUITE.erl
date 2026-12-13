@@ -699,9 +699,18 @@ conference_rate(_Config) ->
     {ok, _} = chappe_sip_media:conference(SC, room(), #{}),
     ?assertMatch(#{rate := 16000}, chappe_sip_media:info(SC)),
     ok = chappe_sip_media:leave(SC),
+    ok = chappe_sip_media:configure(
+        #{mix => #{ip => {127, 0, 0, 1}, rate => 48000}}
+    ),
+    {ok, SC48} = conf_session(),
+    {ok, Sdp48} = chappe_sip_media:conference(SC48, room(), #{}),
+    ?assertMatch(#{rate := 48000}, chappe_sip_media:info(SC48)),
+    ?assertNotEqual(nomatch, binary:match(Sdp48, <<"L16/48000">>)),
+    ?assertNotEqual(nomatch, binary:match(Sdp48, <<"a=ptime:10">>)),
+    ok = chappe_sip_media:leave(SC48),
     ?assertEqual(
-        {error, {bad_config, {rate, 48000}}},
-        chappe_sip_media:configure(#{mix => #{rate => 48000}})
+        {error, {bad_config, {rate, 24000}}},
+        chappe_sip_media:configure(#{mix => #{rate => 24000}})
     ),
     ok = chappe_sip_media:configure(#{mix => #{ip => {127, 0, 0, 1}}}),
     {ok, SD} = conf_session(),

@@ -14,15 +14,15 @@ Passed to `chappe_mix:start/1`.
 |---|---|---|
 | `ip` | `{127, 0, 0, 1}` | Address legs bind to and report. Loopback, so nothing is exposed until you choose. |
 | `owner` | the caller | The conference stops when this process exits. |
-| `rate` | `8000` | The room's sample rate, for good: `8000` (G.711 legs) or `16000` (L16 legs, rtpengine with L16 in front: tested on 26.3.1.4, none in 11.5.1.18, upstream from 13.4.1.1). Anything else is `{error, {bad_option, rate}}`. |
-| `law` | `ulaw` | Default codec of a leg in an 8 kHz room (`ulaw` is PCMU, `alaw` PCMA). A bad option at 16000. |
+| `rate` | `8000` | The room's sample rate, for good: `8000` (G.711 legs), `16000` (default HD, L16 legs), or `48000` (opt-in fullband, L16 legs with 10 ms packetization). Both 16 and 48 kHz need rtpengine with L16 in front (tested on 26.3.1.4, none in 11.5.1.18, upstream from 13.4.1.1). Anything else is `{error, {bad_option, rate}}`. |
+| `law` | `ulaw` | Default codec of a leg in an 8 kHz room (`ulaw` is PCMU, `alaw` PCMA). A bad option at 16000 or 48000. |
 | `depth` | `3` | Jitter buffer depth, in 20 ms frames. |
 | `events` | none | Process that gets `{chappe_mix, Conf, {talking, Leg, true \| false}}`. Unset, levels are not computed. |
 | `talk_threshold` | `-40` | dBFS RMS over a frame that counts as talk. |
 | `talk_start_ms` | `60` | Talk this long before `true`. |
 | `talk_stop_ms` | `300` | Silence this long before `false`. |
 | `tick_ceiling` | `true` | Arm the tick at the millisecond at or after it is due, so it never fires early. |
-| `prefill_shrink` | `true` at 16000, `false` at 8000 | Give back a frame of a leg's jitter buffer delay once the frame went unused for 10 s: 500 frames without an underrun, every packet in them a frame or more ahead of its time. The frame is skipped, and a prefill that grew shrinks by one. One packet that needed the frame keeps it. A leg late less often than once in 10 s gives the frame back and takes it again, each time a 20 ms gap and a skipped frame. |
+| `prefill_shrink` | `true` at 16000 and 48000, `false` at 8000 | Give back a frame of a leg's jitter buffer delay once the frame went unused for 10 s: 500 frames without an underrun, every packet in them a frame or more ahead of its time. The frame is skipped, and a prefill that grew shrinks by one. One packet that needed the frame keeps it. A leg late less often than once in 10 s gives the frame back and takes it again, each time a 20 ms gap and a skipped frame. |
 | `trace` | none | Process that gets `{chappe_mix_tick, Conf, #{due, start, done, legs}}` after every tick. For measurement. |
 | `cname` | 96 random bits, base64 | RTCP CNAME the mixer uses on every leg (RFC 7022). |
 | `ssrc_draw` | cryptographic random | Fun that draws a candidate SSRC. A candidate in use is drawn again, 16 times at most, then the mixer draws its own. Set it in tests to script the draws. |

@@ -45,9 +45,10 @@ first) and rtpengine turns each caller's codec into it and back.
 Write `a=rtpmap:97 L16/16000` (and `telephone-event/16000` for digits) in
 the SDP toward rtpengine for that leg. `pt` defaults to 96.
 
-- The rate is fixed: `rate` is 8000 or 16000, anything else is
-  `{error, {bad_option, rate}}`. `law` is a bad option in a 16 kHz room,
-  `pt` in an 8 kHz one.
+- The rate is fixed: `rate` is 8000, 16000 (default HD), or 48000 (opt-in
+  fullband, sending two 10 ms packets per 20 ms tick with `a=ptime:10`),
+  anything else is `{error, {bad_option, rate}}`. `law` is a bad option in a
+  16 or 48 kHz room, `pt` in an 8 kHz one.
 - rtpengine needs the L16 codec: the labs test 26.3.1.4, 11.5.1.18
   (Ubuntu 24.04) has none, and upstream tags have it from 13.4.1.1 (not
   tested here). The

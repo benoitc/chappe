@@ -954,7 +954,7 @@ hd_conf(Room, Backend) ->
 %% default), and the fs options are there for when it says fs.
 hd_backend(native) ->
     #{
-        rate => 16000,
+        rate => list_to_integer(env("DEMO_HD_RATE", "16000")),
         anchor_params => to_host(undefined),
         endpoint_params => #{
             offer => #{direction => [host, docker]},
