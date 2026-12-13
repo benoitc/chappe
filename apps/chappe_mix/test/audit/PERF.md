@@ -37,6 +37,7 @@ missed here, never redefined after the numbers arrive.
 | rtpengine CPU per transcoded leg into a 16 kHz room, set 2026-11-24 | informational, no threshold | 2.0% of a CPU for the same three callers, relayed to the `wideband` room | 39.9% of a CPU for three callers (G.722, Opus, PCMU), about 13% a call, both its legs transcoded; load 12 to 17 | recorded |
 | Packet loss concealment, CPU, set 2026-12-01 | informational, no threshold (the plan set none) | n/a | void, load 6.5 to 8.5, on the shared gain ramp: a tick with its frame 0.01 us at either rate; a concealed tick 3.83 / 7.81 us at 8 / 16 kHz, the mean of a run of three (the first, which builds the repeat, 5.72 / 11.24 us); the frame after the run 1.09 / 1.74 us; a 4-party room with every leg on its first concealed tick 24.13 / 50.67 us, beside `mix_cost` 4 at 14.84 / 24.58 us | recorded |
 | Telling loss from lateness in the jitter buffer, CPU, set 2026-12-02 | informational, no threshold (the plan set none) | n/a | void, load 6.4 to 8.3, against main interleaved: the buffer's pop on a tick with its frame 0.09 / 0.09 us at 8 / 16 kHz (main 0.10 / 0.07), on the first dry tick 0.07 / 0.07 us (main 0.07 / 0.05), on the tick that tells a dry run was loss 0.23 / 0.23 us, once a run (main's gated wait 0.06 / 0.05); concealment unchanged, a dry tick concealed as a lost one. After the second review (load 7.0 to 7.5): 0.09 / 0.08, 0.10 / 0.09 and 0.25 / 0.23 us | recorded |
+| 48 kHz mix compute, set 2026-12-13 | informational, no threshold | n/a | lab host (`79.137.10.240`, 8 vCPU EPYC-Milan, quiet, load 0.00 to 0.81, `dfd7d58d`): `mix_cost` with `rate=48000` at 4 and 64 legs: 155.09 / 6736.47 us (2.79x / 3.05x 16 kHz; 0.78% / 33.7% of a 20 ms tick); a room that fits: 154.97 / 1890.10 us (2.83x / 2.78x 16 kHz) | recorded |
 
 The numbers in the table are the quiet-box ones from "2026-10-01: native
 reference" below, minimum of the runs unless that section says otherwise.
@@ -1063,3 +1064,21 @@ the tick after three dry ones where the packet after the burst has come.
   packets past it: three launches, load 7.0 to 7.5, void, a tick with
   its frame 0.09 / 0.08 us, the first dry tick 0.10 / 0.09 us, the tick
   that tells the run 0.25 / 0.23 us at 8 / 16 kHz.
+
+### 2026-12-13: 48 kHz mix compute (quiet lab host)
+
+Measured on `79.137.10.240` (8 vCPU AMD EPYC-Milan KVM VM, 15 GiB RAM, OTP
+29.1.2, `dfd7d58d`), 1-minute load 0.00 to 0.81 (limit 2.0, not void). Three
+interleaved launches of `mix_cost` and `mix_cost fit` at 4 and 64 legs across
+`rate=8000`, `rate=16000`, and `rate=48000` (`+S 1`, minimum of 5 rounds per
+launch, minimum of the 3 launches):
+
+| arm | 8 kHz | 16 kHz | 48 kHz | 48 kHz / 16 kHz | 48 kHz share of 20 ms tick |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `mix_cost` 4 legs (plain) | 31.57 us | 55.63 us | 155.09 us | 2.79x | 0.78% |
+| `mix_cost` 64 legs (plain, clipping) | 1285.87 us | 2205.19 us | 6736.47 us | 3.05x | 33.68% |
+| `mix_cost` 4 legs (`fit`) | 31.96 us | 54.75 us | 154.97 us | 2.83x | 0.77% |
+| `mix_cost` 64 legs (`fit`) | 435.83 us | 678.67 us | 1890.10 us | 2.78x | 9.45% |
+
+- 48 kHz scales linearly with the 3x sample count (2.78x to 3.05x of 16 kHz).
+  A 4-party 48 kHz room uses 0.78% of one scheduler per 20 ms tick.

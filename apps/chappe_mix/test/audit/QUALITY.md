@@ -9,6 +9,55 @@ capture; a margin that is missed is recorded as missed, never moved after
 the numbers arrive. `PERF.md` is the performance record, this page the
 quality one.
 
+## 2026-12-11, opt-in 48 kHz L16 fullband rooms
+
+The 4-condition qualification of opt-in `rate => 48000` rooms (`L16/48000/1`
+toward rtpengine with `a=ptime:10`, two 960-byte 10 ms packets per 20 ms tick
+to stay under the 1500-byte MTU), so rtpengine opens libopus in 48 kHz hybrid
+fullband mode instead of 16 kHz SILK wideband. Runs compared `main` at
+`b9cef77c` (`old`, 16 kHz native rooms) against `dfd7d58d` (`new`, 48 kHz
+native rooms via `DEMO_HD_RATE=48000`) on `79.137.10.240` (8 vCPU AMD
+EPYC-Milan, 15 GiB RAM, load gate 4.0) under the pre-declared margins of
+[`2026-12-10-fullband-48k`](quality/2026-12-10-fullband-48k/margins.json)
+(unchanged from `2026-12-04-opus-rate`).
+
+| Condition | `native` (48 kHz vs 16 kHz) | `gated` (48 kHz vs FreeSWITCH) | `old` (16 kHz vs FreeSWITCH) |
+| --- | --- | --- | --- |
+| clean | pass (exit 0) | pass (exit 0) | pass (exit 0) |
+| jitter | pass (exit 0) | pass (exit 0) | pass (exit 0) |
+| load, 40 rooms | miss: delay p99 (+41.12 / +22.47 ms vs 16 kHz) | pass (exit 0) | pass (exit 0) |
+| loss (3% burst) | pass (exit 0) | miss: delay p99 (+25.81 / +35.63 ms vs FS) | miss: G.722 to Opus NISQA (-0.212 [-0.398, -0.039]) |
+
+Per-condition room metrics (`room_native`, 8 VCTK clips, 2 interleaved repeats
+per arm; two-party G.722 and PCMU controls passed in all four conditions):
+
+| Condition | Comparison | G.722 to Opus NISQA | Opus to G.722 NISQA | Pooled ViSQOL | Pooled NISQA | Delay p99 diff (`g2o` / `o2g`) |
+| --- | --- | --- | --- | --- | --- | --- |
+| clean | 48 kHz vs FS | `-0.086 [-0.182, +0.005]` | `-0.096 [-0.231, +0.057]` | `+0.220 [+0.139, +0.305]` | `-0.091 [-0.186, +0.013]` | `-20.71` / `-7.95 ms` |
+| clean | 48 kHz vs 16 kHz | `+0.012 [-0.030, +0.056]` | `-0.029 [-0.062, +0.004]` | `+0.004 [-0.009, +0.020]` | `-0.009 [-0.036, +0.019]` | `+19.17` / `+5.48 ms` |
+| jitter | 48 kHz vs FS | `+2.078 [+1.790, +2.441]` | `+1.767 [+1.397, +2.129]` | `+0.579 [+0.456, +0.701]` | `+1.922 [+1.611, +2.275]` | `+5.40` / `+9.16 ms` |
+| jitter | 48 kHz vs 16 kHz | `+0.030 [-0.014, +0.102]` | `+0.033 [+0.002, +0.069]` | `-0.026 [-0.043, -0.010]` | `+0.031 [-0.002, +0.084]` | `+13.33` / `+7.72 ms` |
+| load (40 rooms) | 48 kHz vs FS | `-0.077 [-0.233, +0.075]` | `-0.054 [-0.182, +0.097]` | `+0.224 [+0.151, +0.301]` | `-0.065 [-0.140, +0.040]` | `+1.13` / `+12.76 ms` |
+| load (40 rooms) | 48 kHz vs 16 kHz | `-0.041 [-0.230, +0.127]` | `+0.005 [-0.024, +0.035]` | `-0.004 [-0.020, +0.012]` | `-0.018 [-0.109, +0.069]` | `+41.12` / `+22.47 ms` (miss) |
+| loss (3% burst) | 48 kHz vs FS | `-0.028 [-0.163, +0.097]` | `+0.236 [+0.008, +0.439]` | `+0.041 [-0.028, +0.123]` | `+0.104 [-0.017, +0.229]` | `+25.81` / `+35.63 ms` (miss) |
+| loss (3% burst) | 48 kHz vs 16 kHz | `+0.162 [+0.006, +0.335]` | `-0.039 [-0.177, +0.052]` | `+0.010 [-0.020, +0.043]` | `+0.062 [-0.037, +0.168]` | `+11.81` / `+19.90 ms` |
+
+- **All audio-quality gates passed in all four conditions** (ViSQOL, NISQA,
+  4 to 7 kHz bandwidth, clipping 0, dropouts 0 ms on clean/load, level within
+  0.05 dB median). Under 3% burst loss, 48 kHz closes the G.722 to Opus NISQA
+  gap that failed at 16 kHz (`-0.212 [-0.398, -0.039]` -> `-0.028 [-0.163,
+  +0.097]`, a `+0.162 [+0.006, +0.335]` MOS win over 16 kHz).
+- **Latency trade-off (recorded as missed):** Mixing on 20 ms ticks while
+  rtpengine delivers 10 ms `L16/48000` packets adds a steady ~15 to 20 ms
+  one-way offset compared to 16 kHz (`59.7 ms` vs `41.8 ms` median in
+  `opus-to-g722`), pushing p99 `delay_vs_baseline` over the 20 ms gate on
+  `loss` vs FreeSWITCH (`126.07` vs `100.26 ms` and `110.13` vs `74.50 ms`)
+  and on 40-room `load` vs 16 kHz (`108.07` vs `66.95 ms` and `95.75` vs
+  `73.28 ms`). `16000` stays the recommended default HD rate; `48000` is
+  opt-in for rooms that want maximum Opus quality under loss. Running 48 kHz
+  rooms on 10 ms mixer ticks is noted as a follow-up if lower 48 kHz delay is
+  required.
+
 ## 2026-12-05, a full Opus rate toward a 16 kHz room's Opus callers
 
 The runs of #125, which asks rtpengine for 48 kbit/s of Opus toward the

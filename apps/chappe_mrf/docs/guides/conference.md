@@ -214,7 +214,8 @@ Give the room its rate when you start it:
   play-media` in its config file) for room prompts. rtpengine then mixes
   the prompt with the room's audio while it plays. Without it, a G.722 or
   Opus member hears the prompt garbled.
-- The rate is fixed: `rate` is 8000 (default) or 16000, anything else is
+- The rate is fixed: `rate` is 8000 (default), 16000 (default HD), or 48000
+  (opt-in fullband, `L16/48000` with 10 ms packetization), anything else is
   `{error, {bad_option, rate}}`. `conference/2` on a room that runs
   returns it at its own rate or with no `rate`; another rate is
   `{error, {rate_mismatch, RoomRate}}`.

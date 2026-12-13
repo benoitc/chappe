@@ -51,7 +51,7 @@ The `mix` keys:
 |---|---|---|
 | `ip` | `{127, 0, 0, 1}` | Address the mixer legs bind to. |
 | `advertise` | `ip` | Address written in the leg SDP; set it when `ip` is `{0, 0, 0, 0}`. |
-| `rate` | `8000` | Rate of a room a join creates without a `rate`: `8000` (G.711) or `16000` (L16, rtpengine with L16 in front: tested on 26.3.1.4, upstream from 13.4.1.1). |
+| `rate` | `8000` | Rate of a room a join creates without a `rate`: `8000` (G.711), `16000` (default HD L16), or `48000` (opt-in fullband L16, 10 ms ptime; both L16 rates need rtpengine with L16 in front: tested on 26.3.1.4, upstream from 13.4.1.1). |
 | `law` | `ulaw` | Codec of a leg the mixer offers in an 8 kHz room (`ulaw` is PCMU, `alaw` PCMA). |
 | `depth` | chappe_mix default | Jitter buffer depth in frames. |
 
@@ -270,7 +270,7 @@ Join options:
 | `room` | Room name (in the map for `conference/2`, apart for `conference/3`). |
 | `sdp` | The call's offer. The mixer answers it; without it the mixer offers. |
 | `owner` | Owner of the room, when this join creates it. Default: the joining call's process. |
-| `rate` | `8000` or `16000`: the rate of a room this join creates (default the configured one). A join asking another rate than a running room's gets `{error, {rate_mismatch, RoomRate}}`; one without a `rate` takes the room's. |
+| `rate` | `8000`, `16000`, or `48000`: the rate of a room this join creates (default the configured one). A join asking another rate than a running room's gets `{error, {rate_mismatch, RoomRate}}`; one without a `rate` takes the room's. |
 | `law` | `ulaw` or `alaw` for a leg the mixer offers in an 8 kHz room. |
 | `mute` | Join muted. |
 | `name` | SDES NAME the other legs see for this leg's source. |

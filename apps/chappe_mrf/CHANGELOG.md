@@ -153,6 +153,9 @@ says how apps are released.
 
 ### New
 
+- Native conference rooms now accept opt-in `rate => 48000` (fullband
+  `L16/48000` with 10 ms packetization toward rtpengine) alongside `8000` and
+  `16000`.
 - A supervisor can whisper to one member of a room: that member hears
   the supervisor, nobody else does, and the supervisor still hears the
   whole room. Members who join later do not hear it either. When the

@@ -8,6 +8,11 @@ says how apps are released.
 
 ### New
 
+- Opt-in 48 kHz fullband rooms (`rate => 48000`): every leg speaks `L16/48000`
+  and each 20 ms tick is split into two 10 ms (960-byte) RTP packets so every
+  UDP datagram stays under the 1500-byte MTU, allowing rtpengine to open
+  libopus in 48 kHz hybrid fullband mode. `telephone-event` runs at 48000 Hz,
+  and `prefill_shrink` defaults to `true` as at 16 kHz.
 - A lost packet, or one that comes too late to play, no longer plays as
   silence once the room knows it is missing: the room repeats the
   caller's last 20 ms, fading it out over 60 ms, and fades the audio back
