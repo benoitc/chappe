@@ -5,16 +5,14 @@ the `%% req:` annotations in `test/*_SUITE.erl` and `test/*_tests.erl`, and
 the results of the newest Common Test run and EUnit reports. Do not edit
 by hand.
 
-36 requirements: 34 pass, 0 fail, 1 untested, 0 n/a, 1 deviation, 0 spec defect
+38 requirements: 37 pass, 0 fail, 1 untested, 0 n/a, 0 deviation, 0 spec defect
 
 What chappe does not meet on purpose, and why, is listed under
 [Deviations](#deviations).
 
 ## Deviations
 
-| ID | Source | Section | Requirement | Reason |
-| --- | --- | --- | --- | --- |
-| MRF-23 | chappe_mrf | refer | The INVITE a conference sends a party a REFER brings in carries the REFER's Referred-By unchanged... | deviation: through FreeSWITCH it carries the Referred-By's URI only (a dial string cannot hold the whole value safely), and no Referred-By when that URI fails the dial-string check (dropped, never shortened); the REFER of a REFER with method=REFER, sent by chappe, carries it unchanged |
+None.
 
 ## By row
 
@@ -30,12 +28,14 @@ What chappe does not meet on purpose, and why, is listed under
 | hold-music | 1 | 0 | 0 | 0 |
 | pin | 3 | 0 | 0 | 0 |
 | refer | 10 | 0 | 0 | 0 |
-| referred-by | 0 | 0 | 0 | 1 |
+| referred-by | 1 | 0 | 0 | 0 |
 | registry | 1 | 0 | 0 | 0 |
 | replaces | 2 | 0 | 0 | 0 |
 | responsive | 1 | 0 | 0 | 0 |
+| rollout | 1 | 0 | 0 | 0 |
 | roster | 1 | 0 | 0 | 0 |
 | voicemail | 1 | 0 | 0 | 0 |
+| whisper | 1 | 0 | 0 | 0 |
 
 ## Requirements
 
@@ -63,7 +63,7 @@ What chappe does not meet on purpose, and why, is listed under
 | MRF-20 | MUST | refer | platform | pass | chappe_mrf_SUITE:refer_room_end_487 | When a room ends, every REFER still under way gets a final NOTIFY 487 and its dial is given up. |
 | MRF-21 | MUST | refer | platform | pass | chappe_mrf_SUITE:ood_target_dialog_member | An out-of-dialog REFER whose Target-Dialog names a member's dialog with the room is from that member. |
 | MRF-22 | MUST | replaces | platform | pass | chappe_mrf_SUITE:invite_replaces_anonymous, chappe_mrf_SUITE:invite_replaces_caller_dies, chappe_mrf_SUITE:invite_replaces_default, chappe_mrf_SUITE:invite_replaces_member, chappe_mrf_SUITE:invite_replaces_policy, chappe_mrf_SUITE:invite_replaces_race | An incoming call whose Replaces names a member's call in the room takes that member's place: it joins, then the member is hung up; a Replaces naming any other call is refused and the room does not change. |
-| MRF-23 | MUST | referred-by | deviation | deviation |  | The INVITE a conference sends a party a REFER brings in carries the REFER's Referred-By unchanged (RFC 3892 2.2). |
+| MRF-23 | MUST | referred-by | platform | pass | chappe_mrf_refer_uac_SUITE:refer_add_uac_headers_and_progress | The INVITE a conference sends a party a REFER brings in carries the REFER's Referred-By unchanged (RFC 3892 2.2). |
 | MRF-24 | MUST | registry | platform | pass | chappe_mrf_SUITE:registry_dead_entry, chappe_mrf_SUITE:registry_delete_again, chappe_mrf_SUITE:registry_put_restart, chappe_mrf_SUITE:registry_restart | When the registry process restarts, a room keeps its name (conference/2 returns the same room), and the endpoints, loopback joins and member dialogs it holds are still found; the entries of a process that died meanwhile go. A delete made again after the restart removes only its caller's own entry, never one another room took meanwhile. |
 | MRF-25 | MUST | cleanup | platform | pass | chappe_mrf_SUITE:native_call_loop_fails, chappe_mrf_SUITE:native_endpoint_fails, chappe_mrf_SUITE:native_join_bad_handle, chappe_mrf_SUITE:native_loop_fails | A native join that fails (its loopback INVITE, a media step of an endpoint, the endpoint's re-INVITE, a malformed handle) answers its joiner an error at once and gives back the mixer leg, the rtpengine session, the loopback token and its place in the room; the room and its members go on. An endpoint whose node already took the room's media is hung up. |
 | MRF-26 | MUST | cleanup | platform | pass | chappe_mrf_SUITE:join_timeout_refused, chappe_mrf_SUITE:native_join_helper_killed, chappe_mrf_SUITE:native_join_late_mixer_leg, chappe_mrf_SUITE:native_join_timeout_after_swap, chappe_mrf_SUITE:native_join_worker_dies, chappe_mrf_SUITE:native_pin_owner_dies, chappe_mrf_SUITE:native_pin_timeout | A native join whose worker dies before it reports (the helper of a call's join, the request worker of an incoming call), or that outlasts join_timeout, fails and gives back what it took. |
@@ -74,6 +74,8 @@ What chappe does not meet on purpose, and why, is listed under
 | MRF-31 | MUST | pin | platform | pass | chappe_mrf_SUITE:native_pin_b2b | A call the application sends to a native room with a PIN, naming the endpoint the call is on, stays on that endpoint after a wrong PIN: join/3 returns bad_pin, no prompt of the room's plays, and the endpoint still plays and collects for the application. |
 | MRF-32 | MUST | pin | platform | pass | chappe_mrf_SUITE:native_pin_b2b, chappe_mrf_SUITE:native_pin_call | Once a call entered its PIN and moved into a native room, the FreeSWITCH channel it entered it on is hung up, and the endpoint made for a caller that dialed the room is gone; the caller sees no re-INVITE. |
 | MRF-33 | MUST | bridge | platform | untested | chappe_mrf_call_hd_live_SUITE:endpoint_bridge_hd, chappe_mrf_call_hd_live_SUITE:ivr_bridge_g722_phone, chappe_mrf_call_hd_live_SUITE:ivr_bridge_pcmu_phone | A caller bridged from an endpoint, to a phone or to another endpoint, keeps the codec it was answered with and sees no re-INVITE. When the new party takes that codec the audio passes through unchanged, so a G.722 or Opus caller stays in wideband; when it takes another one, rtpengine converts between the two. |
-| MRF-34 | MUST | barge-in | platform | pass | chappe_mrf_SUITE:play_barge_in | play/3 given terminators stops the prompt at the first of those keys the caller presses and returns that key, and a list of files stops there; stop_play/1,2 stops what the endpoint plays, or a prompt sent but not started yet once it starts. Without terminators play/3 returns ok as before. |
+| MRF-34 | MUST | barge-in | platform | pass | chappe_mrf_SUITE:play_barge_in, chappe_mrf_SUITE:stop_play_list | play/3 given terminators stops the prompt at the first of those keys the caller presses and returns that key, and a list of files stops there; stop_play/1,2 stops what the endpoint plays, a prompt sent but not started yet once it starts, and the rest of a list, also between two files. Without terminators play/3 returns ok as before. |
 | MRF-35 | MUST | hold-music | platform | pass | chappe_mrf_SUITE:hold_and_other_apps, chappe_mrf_SUITE:hold_ends, chappe_mrf_SUITE:hold_kept_on_failed_bridge, chappe_mrf_SUITE:hold_kept_on_failed_stop, chappe_mrf_SUITE:hold_music, chappe_mrf_SUITE:hold_through_bridge | hold/2 has rtpengine play music to the endpoint's caller, on the anchored call that carries the endpoint, until unhold/1: the music given or the application's hold_music. FreeSWITCH gets no command for it. An application that puts media on the channel sent while held stops the music first, any other leaves it, stop_play is an unhold, and the owner hears {unheld, Why} whenever a hold ends other than by unhold/1. A stop rtpengine fails keeps the hold and is the request's error. A bridge keeps the music while the new party rings, and the hold when it fails. rtpengine's refusal of the file is hold/2's result, and a call with direct media is refused. modify(Ep, hold) still sends uuid_hold. |
 | MRF-36 | MUST | voicemail | platform | pass | chappe_mrf_SUITE:record_voicemail | record/3 takes a beep, the keys that end the message and the file's rate, for that recording only; without them the command is as before. |
+| MRF-37 | MUST | whisper | platform | pass | chappe_mrf_SUITE:fs_whisper, chappe_mrf_SUITE:fs_whisper_moved, chappe_mrf_SUITE:native_whisper, chappe_mrf_SUITE:whisper_rehomed, chappe_mrf_SUITE:whisper_target_leaves | whisper/3 makes a member (the supervisor) heard by one other member only, while it still hears the whole room; a member who joins next does not hear it either, a whisper to another member moves it, and unwhisper/2 has every member hear it again. When the target or the supervisor leaves, the whisper ends and the receivers get {whisper_ended, Supervisor, Target}; a supervisor whose target left stays unheard by every member. A supervisor moved to another room (transfer/3, a cluster move) takes its whisper along: heard there by its target only when the target is in, else by nobody, and the receivers get {whisper_ended, Supervisor, Target}. Both backends. |
+| MRF-38 | MUST | rollout | platform | pass | chappe_mrf_SUITE:backend_setting_checked, chappe_mrf_SUITE:backend_setting_rate, chappe_mrf_SUITE:conference_backend_setting, chappe_mrf_SUITE:rooms_by_backend | A room started without a backend option runs on the chappe_mrf setting conference_backend (native by default), read as the room starts: changing it routes the rooms started next and leaves the running ones on their backend. rooms/0 lists the rooms running on the node by backend. A backend that is not native, fs or a backend module refuses the room as it starts. |

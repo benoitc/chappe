@@ -239,10 +239,18 @@ var_block(Vars) ->
 
 %% ---- native ----
 
-%% Dial Target for op Key: a helper makes the endpoint and starts its
-%% bridge; the endpoint is the room's.
--spec native(binary(), term(), map(), #state{}) -> {ok, #state{}}.
-native(Target, Key, Cfg, #state{entity = E} = S) ->
+%% Dial Target for op Key: native SIP UAC by default, or FreeSWITCH
+%% endpoint bridge when dial_endpoint / dial / dial_profile / dial_mode => fs
+%% is configured.
+-spec native(binary(), term(), map(), #state{}) ->
+    {ok | {error, term()}, #state{}}.
+native(Target, Key, Cfg, S) ->
+    case chappe_mrf_conf_refer_uac:is_uac(S) of
+        true -> chappe_mrf_conf_refer_uac:start(Target, Key, Cfg, S);
+        false -> native_fs(Target, Key, Cfg, S)
+    end.
+
+native_fs(Target, Key, Cfg, #state{entity = E} = S) ->
     Conf = self(),
     Dial = [
         var_block(dial_vars(Cfg#{entity => E}) ++ marks(Key, S)),
@@ -351,6 +359,8 @@ answered(Ep, E, S) ->
 
 %% a dial that ended before its party was in: the referrer hears St, the
 %% room is left as it was
+failed({uac, _} = DK, E, St, S) ->
+    chappe_mrf_conf_refer_uac:fail(DK, E, St, S);
 failed({ep, Ep} = DK, #{key := Key} = E, St, #state{mod = Mod} = S) ->
     _ = cancel(E),
     %% out of the mixer, quietly: the room never showed it
@@ -539,6 +549,8 @@ event(Key, {inner, St}, #state{refer_ops = Ops} = S) ->
     S#state{
         refer_ops = chappe_mrf_conf_refer_op:set_data(Key, #{inner => St}, Ops)
     };
+event(Key, {uac, Ev}, S) ->
+    chappe_mrf_conf_refer_uac:event(Key, Ev, S);
 event(_Key, _Ev, S) ->
     S.
 

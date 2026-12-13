@@ -280,13 +280,7 @@ muted(_Id, _Mute, {error, _} = Err, _S) ->
     Err.
 
 hangup(_Id, #{rtpe := _, ep := Ep, joining := dialed_out}, _S) ->
-    %% the endpoint a REFER dialed the party from is the room's: its
-    %% channel goes, and the party's call with it (hangup_after_bridge)
-    _ = chappe_mrf_lib:later(fun() -> chappe_mrf:destroy(Ep) end),
-    ok;
-hangup(_Id, #{rtpe := _}, _S) ->
-    %% an endpoint of the app: out of the room, its channel stays
-    ok;
+    chappe_mrf_lib:later(fun() -> chappe_mrf:destroy(Ep) end);
 hangup(_Id, #{dialog := D}, _S) ->
     chappe_mrf_lib:destroy_later(D);
 hangup(_Id, _Mb, _S) ->
@@ -295,10 +289,7 @@ hangup(_Id, _Mb, _S) ->
 %% a member gone to another room keeps its call: only its mixer session
 %% goes; an endpoint's rtpengine session, the room's, is deleted by a job
 %% (the delete waits on rtpengine, up to its client's tries)
-left(#{session := MS}, transferred) ->
-    _ = chappe_sip_media:leave(MS),
-    ok;
-left(#{session := MS, rtpe := RS}, _Why) ->
+left(#{session := MS, rtpe := RS}, Why) when Why =/= transferred ->
     _ = chappe_sip_media:leave(MS),
     chappe_mrf_lib:later(fun() -> chappe_sip_media:stop(RS) end);
 left(#{session := MS}, _Why) ->
@@ -361,10 +352,11 @@ handover(#{rtpe := _}) ->
 handover(_Mb) ->
     {error, not_member}.
 
-%% A REFER brings Target in: an endpoint bridges to it, and joins the
-%% mixer once it answered (chappe_mrf_conf_refer_dial).
 dial(Target, Key, Cfg, S) ->
-    chappe_mrf_conf_refer_dial:native(Target, Key, Cfg, S).
+    #native{rate = R, endpoint_params = P} = chappe_mrf_conf_backend:bstate(S),
+    chappe_mrf_conf_refer_dial:native(
+        Target, Key, Cfg#{native => #{rate => R, params => P}}, S
+    ).
 
 %% The loopback INVITE of a native join reached this node: the mixer
 %% answers its offer, and the dialog is the conference's. Runs in the
@@ -692,6 +684,9 @@ ep_joined(Id, J, S) ->
 %% an endpoint member: its node plays the file (a path on the node)
 play_leg(#{ep := Ep, rtpe := _}, File) ->
     chappe_mrf_lib:later(fun() -> chappe_mrf:play(Ep, File) end);
+%% a native UAC-dialed member: rtpengine plays the file to the party
+play_leg(#{rtpe := RS, dialog := _}, File) ->
+    chappe_sip_media:play(RS, #{file => File});
 %% rtpengine plays the file to the caller of the member's call
 play_leg(#{b2b := B2b}, File) ->
     case chappe_sip_b2b:info(B2b) of

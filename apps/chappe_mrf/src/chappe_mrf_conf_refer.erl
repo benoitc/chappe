@@ -194,19 +194,7 @@ info(Msg, S) ->
 %% call's Replaces of a member), and how a target is dialed.
 -spec setup(map(), #state{}) -> #state{}.
 setup(Opts, S) ->
-    Dial = maps:from_list(
-        [
-            {K, V}
-         || {O, K} <- [
-                {dial, dial},
-                {dial_profile, profile},
-                {dial_codecs, codecs},
-                {dial_timeout, timeout},
-                {dial_endpoint, endpoint}
-            ],
-            {ok, V} <- [maps:find(O, Opts)]
-        ]
-    ),
+    Dial = chappe_mrf_conf_refer_uac:dial_opts(Opts),
     Codecs = chappe_mrf_conf_refer_dial:default_codecs(Opts),
     S#state{
         refer_policy = maps:get(refer_policy, Opts, undefined),
@@ -339,22 +327,9 @@ focus_only(transfer, _S) -> {reject, 403};
 focus_only(_Action, _S) -> ok.
 
 check_action(add, #{target := Target} = Info, S) ->
-    case
-        {
-            chappe_mrf_conf_refer_dial:dialable(Target) andalso
-                not is_room(Target, Info, S),
-            chappe_mrf_conf_refer_dial:dial_headers(Info)
-        }
-    of
-        {true, {ok, Headers}} ->
-            case add_data(Target, Headers, S) of
-                {ok, Data} -> {add, key(Info), Data};
-                error -> {reject, 403}
-            end;
-        _ ->
-            %% hostile to a dial string, the room itself (a loop), or a
-            %% Replaces FreeSWITCH could not carry as it was given
-            {reject, 403}
+    case not is_room(Target, Info, S) andalso check_add(Target, Info, S) of
+        {ok, Data} -> {add, key(Info), Data};
+        _ -> {reject, 403}
     end;
 check_action(remove, #{origin := Origin, target := Target}, S) ->
     case resolve(Target, S) of
@@ -380,8 +355,22 @@ check_action(refer, #{target := Target, nested := Nested} = Info, S) ->
             {refer, key(Info), Data}
     end.
 
-%% whether a URI is the room's own: its conference URI, or the URI the
-%% REFER was sent to
+check_add(Target, Info, S) ->
+    case chappe_mrf_conf_refer_uac:is_uac(S) of
+        true ->
+            chappe_mrf_conf_refer_uac:check_add(Target, Info);
+        false ->
+            case
+                {
+                    chappe_mrf_conf_refer_dial:dialable(Target),
+                    chappe_mrf_conf_refer_dial:dial_headers(Info)
+                }
+            of
+                {true, {ok, Headers}} -> add_data(Target, Headers, S);
+                _ -> error
+            end
+    end.
+
 is_room(Uri, Info, #state{entity = E}) ->
     Aor = chappe_mrf_conf_refer_op:aor(Uri),
     lists:member(Aor, [
@@ -427,7 +416,10 @@ add_data(Target, Headers, S) ->
 %% string the policy saw
 dial_cfg(#state{dial = Dial, entity = E}, Data) ->
     Base = maps:merge(#{endpoint => #{}}, Dial#{entity => E}),
-    maps:merge(Base, maps:with([replaces, referred_by, dial_string], Data)).
+    maps:merge(
+        Base,
+        maps:with([replaces, referred_by, referred_by_raw, dial_string], Data)
+    ).
 
 %% The room's policy, given Info with every policy key; without one every
 %% REFER is refused. It runs in the room: one that crashes (a clause that
