@@ -2731,11 +2731,11 @@ owner_death_kills_channel(Config) ->
     _ = fs_cmd(<<"uuid_kill ", Uuid/binary>>),
     _ = ua_event(Ua, bye).
 
-%% No node to send the caller to: 503.
+%% No FreeSWITCH node to send the caller to: 503.
 no_node(Config) ->
     Test = self(),
     ok = chappe_sip:invite(fun(Req, Res) ->
-        Test ! {result, chappe_mrf:connect_caller(Req, Res, #{})}
+        Test ! {result, chappe_mrf:connect_caller(Req, Res, #{backend => fs})}
     end),
     Ua = ?F:ua_call(?config(ep, Config), #{}),
     {ok, 503} = ua_final(Ua),
@@ -2743,7 +2743,9 @@ no_node(Config) ->
         {result, {error, no_node}} -> ok
     after 5000 -> ct:fail(no_result)
     end,
-    ?assertEqual({error, no_node}, chappe_mrf:create_endpoint(#{})).
+    ?assertEqual(
+        {error, no_node}, chappe_mrf:create_endpoint(#{backend => fs})
+    ).
 
 %% create_endpoint/1, then bridge/2 moves the caller onto it: the new
 %% channel's dialog gets rtpengine's offer for the caller, the old

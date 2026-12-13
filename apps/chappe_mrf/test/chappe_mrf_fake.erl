@@ -43,6 +43,7 @@
 -export([esl_start/0, esl_stop/1]).
 -export([rtpe_start/1, rtpe_stop/1, rtpe_fail/2]).
 -export([ua_call/2, ua_bye/1, ua_refer/2, ua_rtp/2, ua_rtp/3, callee_start/1]).
+-export([ua_dtmf/2, ua_rtp_events/2]).
 -export([pick/0, sdp/2, hdr/2, body/1]).
 
 -define(RTPE_NODE, chappe_mrf_fake_rtpe).
@@ -1102,6 +1103,16 @@ ua_rtp(Ua, To, Ms) ->
     Ua ! {rtp, To, Ms},
     ok.
 
+%% send one RFC 4733 telephone-event digit (PT 101) to the far end
+ua_dtmf(Ua, Digit) ->
+    Ua ! {dtmf, Digit},
+    ok.
+
+%% forward every received RTP packet as {ua, Ua, {rtp_pkt, Bin}}
+ua_rtp_events(Ua, Bool) ->
+    Ua ! {rtp_events, Bool},
+    ok.
+
 ua_wait(#{sock := Sock, parent := Parent, engine := EP, invite := Inv} = U) ->
     receive
         {udp, Sock, _, _, <<"SIP/2.0 1", _/binary>>} ->
@@ -1181,10 +1192,16 @@ ua_up(
             ua_up(U);
         {udp, Sock, _, _, _} ->
             ua_up(U);
-        {udp, Rtp, _, _, _} when not map_get(heard, U) ->
+        {udp, Rtp, _, _, Bin} when not map_get(heard, U) ->
             Parent ! {ua, self(), rtp},
+            _ =
+                maps:get(rtp_events, U, false) andalso
+                    (Parent ! {ua, self(), {rtp_pkt, Bin}}),
             ua_up(U#{heard := true});
-        {udp, Rtp, _, _, _} ->
+        {udp, Rtp, _, _, Bin} ->
+            _ =
+                maps:get(rtp_events, U, false) andalso
+                    (Parent ! {ua, self(), {rtp_pkt, Bin}}),
             ua_up(U);
         bye ->
             ok = gen_udp:send(
@@ -1208,8 +1225,28 @@ ua_up(
             ua_up(U);
         {rtp, To, Ms} ->
             send_rtp(Rtp, To, Ms),
-            ua_up(U)
+            ua_up(U);
+        {dtmf, Digit} ->
+            Seq0 = maps:get(dtmf_seq, U, 100),
+            Ts0 = maps:get(dtmf_ts, U, 1600),
+            Seq1 = send_dtmf_digit(Rtp, maps:get(remote, D), Digit, Seq0, Ts0),
+            ua_up(U#{dtmf_seq => Seq1, dtmf_ts => Ts0 + 1600});
+        {rtp_events, Bool} ->
+            ua_up(U#{rtp_events => Bool})
     end.
+
+send_dtmf_digit(Rtp, {Ip, Port}, <<Char>>, Seq, Ts) ->
+    {ok, Code} = chappe_audio_dtmf:digit_to_event(Char),
+    Ssrc = 16#11223344,
+    P1 =
+        <<2:2, 0:1, 0:1, 0:4, 1:1, 101:7, Seq:16, Ts:32, Ssrc:32, Code:8, 0:1,
+            0:1, 10:6, 160:16>>,
+    P2 =
+        <<2:2, 0:1, 0:1, 0:4, 0:1, 101:7, (Seq + 1):16, Ts:32, Ssrc:32, Code:8,
+            1:1, 0:1, 10:6, 800:16>>,
+    ok = gen_udp:send(Rtp, Ip, Port, P1),
+    ok = gen_udp:send(Rtp, Ip, Port, P2),
+    Seq + 2.
 
 ua_done(_U) ->
     receive
