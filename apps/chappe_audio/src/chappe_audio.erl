@@ -38,10 +38,10 @@
 -export([listen/1, child_spec/1, listener_info/1, stop_listener/1]).
 -export([open/1, open/2, close/1, info/1, ref/1, set_owner/2, send_text/2]).
 -export([streams/1, levels/2]).
--export([rtp_receiver/1]).
+-export([rtp_receiver/1, endpoint/1]).
 
 -export_type([listener/0, stream/0, listen_opts/0, open_opts/0]).
--export_type([rtp_opts/0]).
+-export_type([rtp_opts/0, ep_opts/0]).
 
 -type listener() :: pid() | atom() | {atom(), node()}.
 -type stream() :: pid().
@@ -137,6 +137,8 @@
     srtcp_out => chappe_audio_srtp:ctx() | undefined,
     rtpmap => chappe_audio_rtp:rtpmap()
 }.
+
+-type ep_opts() :: chappe_audio_ep:opts().
 
 -spec listen(listen_opts()) -> {ok, listener()} | {error, term()}.
 listen(Opts) when is_map(Opts) ->
@@ -283,6 +285,15 @@ rtp_receiver(Opts) when is_map(Opts) ->
     catch
         exit:{noproc, _} -> {error, not_started}
     end.
+
+%% Start a bidirectional RTP media endpoint (chappe_audio_ep) under the
+%% chappe_audio application: its UDP port is chappe_audio_ep:port/1, and
+%% it stops with its owner or on chappe_audio_ep:stop/1.
+-spec endpoint(ep_opts()) -> {ok, pid()} | {error, term()}.
+endpoint(Opts) when is_map(Opts) ->
+    chappe_audio_ep:start(Opts);
+endpoint(_) ->
+    {error, badarg}.
 
 %% ---- argument checks, in the caller ----
 

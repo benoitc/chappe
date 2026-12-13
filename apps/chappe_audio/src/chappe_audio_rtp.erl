@@ -750,7 +750,7 @@ decode(pcmu, Payload) ->
 decode(pcma, Payload) ->
     {ok, 8000, chappe_audio_pcm:decode(alaw, Payload)};
 decode({l16, Rate}, Payload) when byte_size(Payload) rem 2 =:= 0 ->
-    {ok, Rate, <<<<V:16/little-signed>> || <<V:16/big-signed>> <= Payload>>};
+    {ok, Rate, chappe_audio_pcm:l16_from_net(Payload)};
 decode({l16, _Rate}, _Payload) ->
     error.
 
