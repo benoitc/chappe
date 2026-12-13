@@ -177,9 +177,9 @@
 -spec start(conf_opts()) -> {ok, conf()} | {error, term()}.
 start(#{ref := Ref}) when not is_binary(Ref) ->
     {error, {bad_option, ref}};
-start(#{rate := Rate}) when Rate =/= 8000, Rate =/= 16000 ->
+start(#{rate := Rate}) when Rate =/= 8000, Rate =/= 16000, Rate =/= 48000 ->
     {error, {bad_option, rate}};
-start(#{rate := 16000, law := _}) ->
+start(#{rate := Rate, law := _}) when Rate =/= 8000 ->
     {error, {bad_option, law}};
 start(#{law := Law}) when Law =/= ulaw, Law =/= alaw ->
     {error, {bad_option, law}};

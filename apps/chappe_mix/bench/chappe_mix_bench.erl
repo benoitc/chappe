@@ -485,8 +485,8 @@ mix_cost(N, K, Load) ->
             {true, _} when K =:= talk -> fun mix_tick_talk/1;
             {true, _} when is_integer(K), K > 0 ->
                 fun(Fs) -> mix_tick_nohear(Fs, K) end;
-            {true, _} when Rate =:= 16000 ->
-                fun mix_tick_l16/1;
+            {true, _} when Rate =/= 8000 ->
+                fun(Fs) -> mix_tick_l16(Rate, Fs) end;
             {true, _} ->
                 fun mix_tick/1;
             {false, true} ->
@@ -516,7 +516,7 @@ plc_cost(Rate, Iter, Load) ->
     Codec =
         case Rate of
             8000 -> ulaw;
-            16000 -> l16
+            _ -> l16
         end,
     N = Rate div 50,
     Frame = bench_encode(Rate, [
@@ -605,11 +605,11 @@ mix_tick(Frames) ->
      || {K, F} <- lists:zip(Ids, Frames)
     ].
 
-%% mix_tick/1 in a 16 kHz room: 320 L16 samples a leg, on payload type 96.
-mix_tick_l16(Frames) ->
+%% mix_tick/1 in a 16 or 48 kHz room: Rate/50 L16 samples a leg, on pt 96.
+mix_tick_l16(Rate, Frames) ->
     Sum = lists:foldl(
         fun(F, Acc) -> chappe_mix_dsp:add(Acc, l16, F) end,
-        chappe_mix_dsp:new(320),
+        chappe_mix_dsp:new(Rate div 50),
         Frames
     ),
     Mixed = chappe_mix_dsp:mixed(Sum),
@@ -1512,6 +1512,8 @@ bench_conf() ->
 
 conf_opt([K]) ->
     conf_opt([K, "true"]);
+conf_opt(["rate", "48000"]) ->
+    {rate, 48000};
 conf_opt(["rate", "16000"]) ->
     {rate, 16000};
 conf_opt(["rate", "8000"]) ->

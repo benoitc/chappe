@@ -34,7 +34,7 @@
 
 -record(native, {
     %% the mixer room's sample rate
-    rate = 8000 :: 8000 | 16000,
+    rate = 8000 :: 8000 | 16000 | 48000,
     anchor_params = #{} :: map(),
     %% rtpengine flags between the mixer and an endpoint's node:
     %% #{offer => map(), answer => map()}
@@ -68,7 +68,7 @@ init(_Name, Opts) ->
 %% 16000 on native (the default backend); any other backend refuses one,
 %% its rate being its own (an fs room's is its profile's).
 -spec check_rate(map()) -> ok | {error, term()}.
-check_rate(#{rate := R}) when R =/= 8000, R =/= 16000 ->
+check_rate(#{rate := R}) when R =/= 8000, R =/= 16000, R =/= 48000 ->
     {error, {bad_option, rate}};
 check_rate(#{rate := _, backend := B}) when B =/= native ->
     {error, {unsupported, rate}};

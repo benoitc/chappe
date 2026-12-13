@@ -24,6 +24,10 @@ says how apps are released.
 
 ### New
 
+- Opt-in 48 kHz fullband conference rooms (`rate => 48000`):
+  `chappe_sip_media` accepts `48000` in room joins and config, negotiates
+  `L16/48000` with `a=ptime:10`, and `mixer_params/2,3` asks rtpengine for
+  `L16/48000/1`, `telephone-event/48000`, and `ptime => 10`.
 - An anchored B2BUA call can now prefer wideband codecs: with the new
   `prefer_wideband` option, a phone that lists PCMU before G.722 or Opus
   is answered with the wideband codec. Only the first offer changes, the
