@@ -6,7 +6,9 @@
 -module(chappe_mrf_ep_native_sdp).
 
 -export([
-    open_audio/4,
+    configure/1,
+    endpoint_net/1,
+    open_audio/5,
     reoffer/5,
     accept_offer/2,
     build_answer/5,
@@ -15,15 +17,97 @@
     map_play_error/1
 ]).
 
+%% ---- native endpoint network configuration ----
+
+-spec configure(map()) -> ok | {error, {bad_option, atom()}}.
+configure(Opts) ->
+    Keys = [native_ip, native_advertise, native_ports],
+    apply_net(Keys, Opts).
+
+apply_net([], _Opts) ->
+    ok;
+apply_net([Key | Rest], Opts) ->
+    case maps:find(Key, Opts) of
+        error ->
+            apply_net(Rest, Opts);
+        {ok, Val} ->
+            case parse_net_opt(Key, Val) of
+                {ok, Parsed} ->
+                    ok = application:set_env(chappe_mrf, Key, Parsed),
+                    apply_net(Rest, Opts);
+                error ->
+                    {error, {bad_option, Key}}
+            end
+    end.
+
+-spec endpoint_net(map()) ->
+    #{
+        ip := inet:ip_address(),
+        advertise := inet:ip_address(),
+        ports := {inet:port_number(), inet:port_number()} | undefined
+    }.
+endpoint_net(Args) ->
+    Ip = resolve_ip(maps:find(ip, Args), native_ip, {127, 0, 0, 1}),
+    Adv = resolve_ip(maps:find(advertise, Args), native_advertise, Ip),
+    Ports = resolve_ports(maps:find(ports, Args)),
+    #{ip => Ip, advertise => Adv, ports => Ports}.
+
+resolve_ip({ok, V}, _EnvKey, Default) ->
+    case parse_ip(V) of
+        {ok, Ip} -> Ip;
+        error -> Default
+    end;
+resolve_ip(error, EnvKey, Default) ->
+    case application:get_env(chappe_mrf, EnvKey) of
+        {ok, V} ->
+            case parse_ip(V) of
+                {ok, Ip} -> Ip;
+                error -> Default
+            end;
+        undefined ->
+            Default
+    end.
+
+resolve_ports({ok, {Lo, Hi}}) when is_integer(Lo), is_integer(Hi) ->
+    {Lo, Hi};
+resolve_ports({ok, undefined}) ->
+    undefined;
+resolve_ports(_) ->
+    case application:get_env(chappe_mrf, native_ports) of
+        {ok, {Lo, Hi}} when is_integer(Lo), is_integer(Hi) -> {Lo, Hi};
+        _ -> undefined
+    end.
+
+parse_net_opt(native_ports, {Lo, Hi}) when
+    is_integer(Lo), is_integer(Hi), Lo > 0, Lo =< Hi, Hi =< 65535
+->
+    {ok, {Lo, Hi}};
+parse_net_opt(native_ports, _) ->
+    error;
+parse_net_opt(_IpKey, Val) ->
+    parse_ip(Val).
+
+parse_ip(Ip) when is_tuple(Ip), tuple_size(Ip) =:= 4 -> {ok, Ip};
+parse_ip(Ip) when is_tuple(Ip), tuple_size(Ip) =:= 8 -> {ok, Ip};
+parse_ip(Bin) when is_binary(Bin) -> parse_ip(binary_to_list(Bin));
+parse_ip(Str) when is_list(Str) ->
+    case inet:parse_address(Str) of
+        {ok, Ip} -> {ok, Ip};
+        {error, _} -> error
+    end;
+parse_ip(_) ->
+    error.
+
 %% ---- SDP and audio worker setup ----
 
 -spec open_audio(
     iodata(),
     8000 | 16000 | 48000,
     inet:ip_address(),
+    inet:ip_address(),
     {inet:port_number(), inet:port_number()} | undefined
 ) -> {ok, pid(), binary()} | {error, term()}.
-open_audio(Offer, Rate, Ip, Ports) ->
+open_audio(Offer, Rate, Ip, Adv, Ports) ->
     case accept_offer(Offer, Rate) of
         {ok,
             #{
@@ -42,7 +126,7 @@ open_audio(Offer, Rate, Ip, Ports) ->
             case chappe_audio:endpoint(Opts) of
                 {ok, Audio} ->
                     Port = chappe_audio_ep:port(Audio),
-                    Answer = build_answer(Offer, Ip, Port, Rate, Parsed),
+                    Answer = build_answer(Offer, Adv, Port, Rate, Parsed),
                     {ok, Audio, Answer};
                 {error, _} = Err ->
                     Err
@@ -56,9 +140,9 @@ open_audio(Offer, Rate, Ip, Ports) ->
     chappe_sip_req:req(),
     chappe_sip_res:res(),
     pid(),
-    #{rate := 8000 | 16000 | 48000, ip := inet:ip_address()}
+    #{rate := 8000 | 16000 | 48000, advertise := inet:ip_address()}
 ) -> ok.
-reoffer(Ev, Req, Res, Audio, #{rate := Rate, ip := Ip}) ->
+reoffer(Ev, Req, Res, Audio, #{rate := Rate, advertise := Adv}) ->
     case chappe_sip_req:body(Req) of
         <<>> when Ev =:= update ->
             _ = chappe_sip_res:send(Res, 200),
@@ -67,7 +151,7 @@ reoffer(Ev, Req, Res, Audio, #{rate := Rate, ip := Ip}) ->
             _ = chappe_sip_res:send(Res, 488),
             ok;
         Offer ->
-            apply_reoffer(Offer, Res, Audio, Rate, Ip)
+            apply_reoffer(Offer, Res, Audio, Rate, Adv)
     end.
 
 apply_reoffer(Offer, Res, Audio, Rate, Ip) ->

@@ -13,13 +13,16 @@
 # Kamailio's SIP port is published on 15070/udp; its dispatcher pings the
 # node at host.docker.internal.
 #
-# fs1 and fs2 are the FreeSWITCH pool (1000 echo, 1001 tone, 1002
-# conference, and `mrf', which the 2000 IVR uses: the dialplan hands it to
-# the node's chappe_mrf listener at host.docker.internal:DEMO_MRF_PORT,
-# default 18084): SIP on 15081 and 15082/udp, advertised as DEMO_IP, ESL on
-# 127.0.0.1:18031 and 18032. _build/demo-media is /media in both and in
-# rtpengine: the IVR's prompts and recordings. Their media goes to
-# rtpengine inside this compose network: rtpengine has a `host' interface (advertised as
+# By default `make demo` runs without FreeSWITCH: 1000 (echo), 1001 (tone),
+# 1002/1003/1005 (conferences) and 2000 (IVR) run natively in chappe on
+# chappe_audio_ep and chappe_mix behind rtpengine.
+#
+# Optional FreeSWITCH pool (`DEMO_FS=1 make demo` or `--profile fs`):
+# fs1 and fs2 run on 15081 and 15082/udp (advertised as DEMO_IP) and ESL
+# on 127.0.0.1:18031 and 18032 for 1004 (demo-hd-fs) and A/B quality runs.
+# _build/demo-media is /media in both and in rtpengine: the IVR's prompts,
+# hold music and recordings. Their media goes to rtpengine inside this
+# compose network: rtpengine has a `host' interface (advertised as
 # DEMO_IP, for the softphones) and a `docker' one (its own address, for
 # FreeSWITCH), and the demo picks the pair per call.
 # --audio-player=play-media encodes the music on hold (the IVR's 7, a
@@ -32,6 +35,7 @@ name: chappe-demo
 
 x-freeswitch: &freeswitch
   image: drachtio/drachtio-freeswitch-mrf@sha256:2f1583c31259fbf38df3df2e0955e2ffda7f6d2410888718de110b568ea9dac3
+  profiles: ["fs"]
   # the image's entrypoint edits its stock tree; this config replaces
   # that tree, so start FreeSWITCH directly
   entrypoint: ["/usr/local/freeswitch/bin/freeswitch"]

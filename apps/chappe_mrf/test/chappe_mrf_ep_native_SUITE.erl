@@ -22,6 +22,7 @@
     hold_and_unhold/1,
     create_endpoint_bridge_and_conf/1,
     wideband_and_fullband/1,
+    native_advertise_sdp/1,
     unsupported_fs_verbs/1
 ]).
 
@@ -39,6 +40,7 @@ all() ->
         hold_and_unhold,
         create_endpoint_bridge_and_conf,
         wideband_and_fullband,
+        native_advertise_sdp,
         unsupported_fs_verbs
     ].
 
@@ -71,6 +73,9 @@ end_per_testcase(_Case, Config) ->
     _ = [chappe_mrf_conf:stop(C) || {_, C} <- chappe_mrf:conferences()],
     _ = application:unset_env(chappe_mrf, endpoint_backend),
     _ = application:unset_env(chappe_mrf, tts),
+    _ = application:unset_env(chappe_mrf, native_ip),
+    _ = application:unset_env(chappe_mrf, native_advertise),
+    _ = application:unset_env(chappe_mrf, native_ports),
     ?F:rtpe_stop(?config(rtpe, Config)),
     _ = chappe_sip:stop(),
     _ = chappe_sip_engine:reset_routes(),
@@ -497,6 +502,25 @@ wideband_and_fullband(Config) ->
         (_) -> false
     end),
     Owner48 ! stop.
+
+native_advertise_sdp(_Config) ->
+    ok = chappe_mrf:start(#{
+        native_ip => "127.0.0.1",
+        native_advertise => "198.51.100.7"
+    }),
+    Offer = chappe_mrf:inactive_sdp(8000),
+    Net = chappe_mrf_ep_native_sdp:endpoint_net(#{}),
+    ?assertEqual({127, 0, 0, 1}, maps:get(ip, Net)),
+    ?assertEqual({198, 51, 100, 7}, maps:get(advertise, Net)),
+    {ok, Audio, Answer} = chappe_mrf_ep_native_sdp:open_audio(
+        Offer, 8000, maps:get(ip, Net), maps:get(advertise, Net), undefined
+    ),
+    ?assertNotEqual(nomatch, binary:match(Answer, <<"c=IN IP4 198.51.100.7">>)),
+    ok = chappe_audio_ep:stop(Audio),
+    ?assertEqual(
+        {error, {bad_option, native_advertise}},
+        chappe_mrf:start(#{native_advertise => "not-an-ip"})
+    ).
 
 unsupported_fs_verbs(Config) ->
     ivr(Config),

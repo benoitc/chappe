@@ -43,6 +43,7 @@
     backend,
     rate,
     ip,
+    advertise,
     ports,
     tts,
     node,

@@ -9,19 +9,29 @@
 %% two private networks anchor), keeps UDP contacts open with OPTIONS, and
 %% pings Kamailio. It serves the JsSIP page of web/ for a browser softphone.
 %%
-%% 1000 (echo), 1001 (a tone) and 1002 (a conference) go to the FreeSWITCH
-%% pool: chappe_esl picks the node (node_select/1, by its load), the call
-%% fails over through the chappe_sip peers of the same names, and its
-%% X-Chappe-Call header comes back in the node's CHANNEL_CREATE, which ties
-%% the FreeSWITCH channel to the call.
+%% By default, every media feature runs natively in Erlang without
+%% FreeSWITCH (chappe_audio_ep and chappe_mix behind rtpengine):
+%%   1000  native echo endpoint (16 kHz wideband)
+%%   1001  native 440 Hz test tone
+%%   1002  conference room `demo-native` (8 kHz on chappe_mix)
+%%   1003  HD conference room `demo-hd` (16 kHz on chappe_mix, focus + UAC REFER)
+%%   1005  HD PIN-gated room `demo-hd-pin` (PIN 4321, native PIN gate)
+%%   2000  native IVR on chappe_mrf (1 bob + MOH, 2 echo, 3 demo-native,
+%%         4 PIN conference, 7 hold with rtpengine MOH, 8 live PCM level tap,
+%%         9 16 kHz voicemail + stereo session recording to chappe_audio_store)
+%%   3001  call to bob recorded through SIPREC to the local SRS
+%%
+%% Set DEMO_FS=1 (`DEMO_FS=1 make demo`) to also start the optional fs1/fs2
+%% FreeSWITCH pool (1004 demo-hd-fs for A/B quality comparison, IVR option 4
+%% on mod_conference, and demo_sbc:nodes/0, drain/1, resume/1).
 %%
 %% From `make demo-shell':
 %%   demo_sbc:calls()        the calls up, with their media mode
 %%   demo_sbc:anchor(CallId) move a call's media into rtpengine
 %%   demo_sbc:direct(CallId) and back out of it
 %%   demo_sbc:peers()        the OPTIONS state of the peers
-%%   demo_sbc:nodes()        the FreeSWITCH nodes, their state and load
-%%   demo_sbc:drain(fs1)     stop sending calls to a node (resume/1 undoes)
+%%   demo_sbc:nodes()        the optional FreeSWITCH nodes (DEMO_FS=1)
+%%   demo_sbc:drain(fs1)     stop sending calls to a FS node (resume/1 undoes)
 %%
 %% 2000 is an IVR on chappe_mrf: the caller lands on a FreeSWITCH endpoint
 %% that plays a menu and collects a digit (a key pressed during the menu
@@ -99,20 +109,21 @@
 %% Start with the settings of File (demo/sbc/demo.config).
 -spec start(file:filename()) -> ok.
 start(File) ->
-    {ok, [Cfg]} = file:consult(File),
+    {ok, [Cfg0]} = file:consult(File),
+    UseFs = use_fs(Cfg0),
+    MediaDir = env("DEMO_MEDIA_DIR", "_build/demo-media"),
+    Cfg = Cfg0#{use_fs => UseFs, media_dir => MediaDir},
     persistent_term:put({?MODULE, cfg}, Cfg),
     {ok, _} = application:ensure_all_started(chappe_sip),
-    %% the FreeSWITCH nodes, registered with chappe_esl when it starts
-    ok = application:load(chappe_esl),
-    ok = application:set_env(chappe_esl, nodes, maps:get(fs_nodes, Cfg, [])),
-    {ok, _} = application:ensure_all_started(chappe_esl),
+    ok = maybe_start_esl(UseFs, Cfg),
     {ok, _} = application:ensure_all_started(chappe_mrf),
-    ok = audio(Cfg),
-    Keeper = keeper(),
+    ok = audio(Cfg, UseFs),
+    Keeper = keeper(UseFs),
     %% the HD rooms send it their events
     persistent_term:put({?MODULE, keeper}, Keeper),
     Ip = env("DEMO_IP", maps:get(ip, Cfg)),
     SipPort = env("DEMO_SIP_PORT", maps:get(sip_port, Cfg)),
+    MediaIp = env("DEMO_MEDIA_IP", "127.0.0.1"),
     ok = chappe_sip:start(#{
         contact => iolist_to_binary(["sip:", Ip, ":", SipPort]),
         ws => #{
@@ -124,22 +135,30 @@ start(File) ->
             %% DEMO_MEDIA_IP (make demo finds it)
             mix => #{
                 ip => {0, 0, 0, 0},
-                advertise => env("DEMO_MEDIA_IP", "127.0.0.1")
+                advertise => MediaIp
             }
         }
     }),
-    {ok, MrfIp} = inet:parse_address(
-        env("DEMO_MRF_IP", maps:get(mrf_ip, Cfg, "127.0.0.1"))
-    ),
-    ok = chappe_mrf:start(#{
-        esl_port => list_to_integer(
-            env("DEMO_MRF_PORT", maps:get(mrf_port, Cfg, 18084))
-        ),
-        esl_ip => MrfIp,
-        esl_allow => mrf_allow(Cfg)
-    }),
-    ok = prompts(env("DEMO_MEDIA_DIR", "_build/demo-media")),
-    ok = music(env("DEMO_MEDIA_DIR", "_build/demo-media")),
+    MrfOpts0 = #{native_ip => {0, 0, 0, 0}, native_advertise => MediaIp},
+    MrfOpts =
+        case UseFs of
+            true ->
+                {ok, MrfIp} = inet:parse_address(
+                    env("DEMO_MRF_IP", maps:get(mrf_ip, Cfg, "127.0.0.1"))
+                ),
+                MrfOpts0#{
+                    esl_port => list_to_integer(
+                        env("DEMO_MRF_PORT", maps:get(mrf_port, Cfg, 18084))
+                    ),
+                    esl_ip => MrfIp,
+                    esl_allow => mrf_allow(Cfg)
+                };
+            false ->
+                MrfOpts0
+        end,
+    ok = chappe_mrf:start(MrfOpts),
+    ok = prompts(MediaDir),
+    ok = music(MediaDir),
     %% the HD rooms: REFERs to their URI (the demo shell's carry this
     %% token as their From user), and SUBSCRIBEs to their roster
     persistent_term:put(
@@ -149,10 +168,13 @@ start(File) ->
     ok = chappe_sip:refer(fun chappe_mrf:focus_refer/2),
     ok = chappe_sip:event_package(<<"conference">>, fun roster_subscribe/2),
     ok = chappe_sip:peer_subscribe(Keeper),
-    _ = [
-        chappe_sip:peer_add(Name, Opts)
-     || {Name, Opts} <- maps:get(peers, Cfg, [])
-    ],
+    Peers =
+        maps:get(peers, Cfg, []) ++
+            case UseFs of
+                true -> maps:get(fs_peers, Cfg, []);
+                false -> []
+            end,
+    _ = [chappe_sip:peer_add(Name, Opts) || {Name, Opts} <- Peers],
     Users = maps:get(users, Cfg),
     Registrar = chappe_sip:registrar(#{
         auth => #{
@@ -174,7 +196,13 @@ start(File) ->
         list_to_integer(env("DEMO_HTTP_PORT", maps:get(http_port, Cfg))),
         filename:join(filename:dirname(File), "web/index.html")
     ),
-    log("demo up: SIP ~s:~s, WS ~s, page http://localhost:~s/", [
+    Mode =
+        case UseFs of
+            true -> "native + FreeSWITCH";
+            false -> "native (no FreeSWITCH)"
+        end,
+    log("demo up (~s): SIP ~s:~s, WS ~s, page http://localhost:~s/", [
+        Mode,
         Ip,
         SipPort,
         env("DEMO_WS_PORT", maps:get(ws_port, Cfg)),
@@ -182,31 +210,53 @@ start(File) ->
     ]),
     ok.
 
-%% chappe_audio: the recording store in recordings/ next to this file,
-%% the FreeSWITCH media folder mapped for adoption, and a fork listener
-%% the nodes reach at host.docker.internal.
-audio(Cfg) ->
-    Media = env("DEMO_MEDIA_DIR", "_build/demo-media"),
-    ok = application:set_env(chappe_mrf, shared_dir, #{
-        freeswitch => "/media", local => Media
-    }),
+use_fs(Cfg) ->
+    case os:getenv("DEMO_FS") of
+        "1" -> true;
+        "true" -> true;
+        "0" -> false;
+        "false" -> false;
+        _ -> maps:get(use_fs, Cfg, false) =:= true
+    end.
+
+maybe_start_esl(false, _Cfg) ->
+    ok;
+maybe_start_esl(true, Cfg) ->
+    ok = application:load(chappe_esl),
+    ok = application:set_env(chappe_esl, nodes, maps:get(fs_nodes, Cfg, [])),
+    {ok, _} = application:ensure_all_started(chappe_esl),
+    ok.
+
+%% chappe_audio: the recording store in recordings/ next to this file;
+%% when FreeSWITCH is enabled, also map its shared media folder and open
+%% the WebSocket audio-fork listener.
+audio(Cfg, UseFs) ->
     {ok, _} = application:ensure_all_started(chappe_audio),
     Dir = env(
         "DEMO_RECORDINGS", maps:get(recordings, Cfg, "demo/sbc/recordings")
     ),
     ok = chappe_audio_store:configure(#{dir => Dir}),
-    Port = list_to_integer(
-        env("DEMO_AUDIO_PORT", maps:get(audio_port, Cfg, 18090))
-    ),
-    {ok, L} = chappe_audio:listen(#{
-        ip => {0, 0, 0, 0},
-        port => Port,
-        url => iolist_to_binary([
-            "ws://host.docker.internal:", integer_to_list(Port)
-        ])
-    }),
-    persistent_term:put({?MODULE, audio}, L),
-    ok.
+    case UseFs of
+        false ->
+            ok;
+        true ->
+            Media = maps:get(media_dir, Cfg),
+            ok = application:set_env(chappe_mrf, shared_dir, #{
+                freeswitch => "/media", local => Media
+            }),
+            Port = list_to_integer(
+                env("DEMO_AUDIO_PORT", maps:get(audio_port, Cfg, 18090))
+            ),
+            {ok, L} = chappe_audio:listen(#{
+                ip => {0, 0, 0, 0},
+                port => Port,
+                url => iolist_to_binary([
+                    "ws://host.docker.internal:", integer_to_list(Port)
+                ])
+            }),
+            persistent_term:put({?MODULE, audio}, L),
+            ok
+    end.
 
 %% The recordings of a call, wherever they were made, from the store.
 -spec recordings(binary()) -> [map()].
@@ -263,7 +313,7 @@ route(User) ->
 %% peers of the pool; FreeSWITCH reaches rtpengine on its docker side
 pool(Ext) ->
     First =
-        case chappe_esl:node_select(#{}) of
+        try chappe_esl:node_select(#{}) of
             {ok, Node} ->
                 case chappe_esl:node_status(Node) of
                     {ok, #{sip_uri := Uri}} when is_binary(Uri) -> [Uri];
@@ -271,6 +321,8 @@ pool(Ext) ->
                 end;
             {error, _} ->
                 []
+        catch
+            _:_ -> []
         end,
     Rest = [
         U
@@ -352,9 +404,21 @@ invite(Keeper, Req, Res) ->
     end.
 
 invite(Keeper, CallId, Called, Ivr, Req, Res) ->
-    case Called =:= Ivr orelse route(Called) of
-        true ->
+    case Called of
+        Ivr ->
             ivr(Req, Res);
+        <<"1000">> ->
+            native_echo(Req, Res, CallId);
+        <<"1001">> ->
+            native_tone(Req, Res, CallId);
+        <<"1002">> ->
+            native_room_call(CallId, <<"demo-native">>, Req, Res);
+        _ ->
+            route_call(Keeper, CallId, Called, Req, Res)
+    end.
+
+route_call(Keeper, CallId, Called, Req, Res) ->
+    case route(Called) of
         {ok, Target, Opts0} ->
             {BSide, Opts1} = take(b_side, Opts0),
             Opts = (bob_music(Called, Opts1))#{
@@ -505,15 +569,75 @@ to_host(BSide) ->
         end,
     #{b => Webrtc#{direction => [host, host]}}.
 
+local_prompt(Name) ->
+    Dir = maps:get(media_dir, persistent_term:get({?MODULE, cfg})),
+    iolist_to_binary(filename:join(Dir, atom_to_list(Name) ++ ".wav")).
+
 prompt(Name) ->
     <<"/media/", (atom_to_binary(Name))/binary, ".wav">>.
 
+native_echo(Req, Res, CallId) ->
+    Opts = #{
+        backend => native,
+        rate => ?PROMPT_RATE,
+        prefer_wideband => true,
+        anchor_params => to_host(undefined)
+    },
+    case chappe_mrf:connect_caller(Req, Res, Opts) of
+        {ok, Ep, B2b} ->
+            ok = chappe_mrf:echo(Ep, true),
+            log("call ~s on native echo (1000)", [CallId]),
+            wait_end(B2b, CallId);
+        {error, Why} ->
+            log("echo call ~s failed: ~p", [CallId, Why])
+    end.
+
+native_tone(Req, Res, CallId) ->
+    Opts = #{backend => native, anchor_params => to_host(undefined)},
+    case chappe_mrf:connect_caller(Req, Res, Opts) of
+        {ok, Ep, B2b} ->
+            log("call ~s on native 440 Hz tone (1001)", [CallId]),
+            tone_loop(Ep, B2b, CallId);
+        {error, Why} ->
+            log("tone call ~s failed: ~p", [CallId, Why])
+    end.
+
+tone_loop(Ep, {_, Ref} = B2b, CallId) ->
+    case chappe_mrf:play(Ep, {tone, {440, 60000}}) of
+        ok ->
+            receive
+                {chappe_sip_b2b, Ref, {done, Why}} ->
+                    log("call ~s ended ~p", [CallId, Why])
+            after 0 ->
+                tone_loop(Ep, B2b, CallId)
+            end;
+        {error, _} ->
+            wait_end(B2b, CallId)
+    end.
+
+native_room_call(CallId, Room, Req, Res) ->
+    {ok, Conf} = chappe_mrf:conference(Room, #{
+        anchor_params => to_host(undefined)
+    }),
+    case chappe_mrf_conf:join(Conf, {call, Req, Res}, #{name => CallId}) of
+        {ok, Member} ->
+            log("call ~s: member ~s of ~s", [CallId, Member, Room]);
+        {error, Why} ->
+            _ = chappe_sip_res:send(Res, 503),
+            log("call ~s: not in ~s: ~p", [CallId, Room, Why])
+    end.
+
 ivr(Req, Res) ->
     CallId = chappe_sip_req:call_id(Req),
-    case chappe_mrf:connect_caller(Req, Res, #{anchor_params => to_fs()}) of
+    Opts = #{
+        backend => native,
+        rate => ?PROMPT_RATE,
+        prefer_wideband => true,
+        anchor_params => to_host(undefined)
+    },
+    case chappe_mrf:connect_caller(Req, Res, Opts) of
         {ok, Ep, B2b} ->
-            {ok, Node} = chappe_mrf:node(Ep),
-            log("call ~s in the IVR on ~p", [CallId, Node]),
+            log("call ~s in native IVR", [CallId]),
             menu(Ep, B2b, CallId, 3);
         {error, Why} ->
             log("IVR call ~s failed: ~p", [CallId, Why])
@@ -525,7 +649,7 @@ menu(_Ep, B2b, CallId, 0) ->
 menu(Ep, B2b, CallId, Tries) ->
     case
         chappe_mrf:play_collect(Ep, #{
-            file => prompt(menu), max => 1, timeout => 8000
+            file => local_prompt(menu), max => 1, timeout => 8000
         })
     of
         {ok, <<"1">>} ->
@@ -535,12 +659,12 @@ menu(Ep, B2b, CallId, Tries) ->
         {ok, <<"3">>} ->
             native_conf(B2b, CallId);
         {ok, <<"4">>} ->
-            fs_conf(B2b, CallId);
+            pin_conf(Ep, B2b, CallId);
         {ok, <<"7">>} ->
             hold(Ep, CallId),
             menu(Ep, B2b, CallId, 3);
         {ok, <<"8">>} ->
-            fork(Ep, CallId),
+            tap_levels(Ep, CallId),
             menu(Ep, B2b, CallId, 3);
         {ok, <<"9">>} ->
             record(Ep, CallId),
@@ -551,7 +675,7 @@ menu(Ep, B2b, CallId, Tries) ->
             log("call ~s left the IVR: ~p", [CallId, Why])
     end.
 
-%% 1: bob takes the call; the IVR's channel goes, the caller sees no
+%% 1: bob takes the call; the IVR's endpoint goes, the caller sees no
 %% re-INVITE
 to_bob(Ep, B2b, CallId) ->
     case route(<<"bob">>) of
@@ -564,20 +688,22 @@ to_bob(Ep, B2b, CallId) ->
                     with_bob(B2b, CallId);
                 {error, Why} ->
                     log("call ~s: bob did not answer: ~p", [CallId, Why]),
-                    _ = chappe_mrf:play(Ep, prompt(sorry)),
+                    _ = chappe_mrf:play(Ep, local_prompt(sorry)),
                     menu(Ep, B2b, CallId, 3)
             end;
         {error, _} ->
-            _ = chappe_mrf:play(Ep, prompt(sorry)),
+            _ = chappe_mrf:play(Ep, local_prompt(sorry)),
             menu(Ep, B2b, CallId, 3)
     end.
 
-%% 2: a new endpoint that echoes; the caller moves onto it
+%% 2: a second native endpoint that echoes; the caller moves onto it
 echo(B2b, CallId) ->
-    {ok, Echo} = chappe_mrf:create_endpoint(#{}),
-    ok = chappe_mrf:bridge(B2b, Echo, #{anchor_params => to_fs()}),
-    log("call ~s: on an echo endpoint", [CallId]),
-    _ = spawn(fun() -> chappe_mrf:execute(Echo, <<"echo">>, <<>>) end),
+    {ok, Echo} = chappe_mrf:create_endpoint(#{
+        backend => native, rate => ?PROMPT_RATE
+    }),
+    ok = chappe_mrf:bridge(B2b, Echo, #{anchor_params => to_host(undefined)}),
+    ok = chappe_mrf:echo(Echo, true),
+    log("call ~s: on a native echo endpoint", [CallId]),
     wait_end(B2b, CallId).
 
 %% 3: the room on chappe_mix (it outlives every caller)
@@ -589,7 +715,32 @@ native_conf(B2b, CallId) ->
     log("call ~s: member ~s of demo-native", [CallId, Member]),
     wait_end(B2b, CallId).
 
-%% 4: the room on FreeSWITCH, PIN 1234
+%% 4: PIN-gated conference (PIN 1234): native demo-pin by default, or
+%% FreeSWITCH demo-fs when DEMO_FS=1
+pin_conf(Ep, B2b, CallId) ->
+    case maps:get(use_fs, persistent_term:get({?MODULE, cfg}), false) of
+        true ->
+            fs_conf(B2b, CallId);
+        false ->
+            {ok, Conf} = chappe_mrf:conference(<<"demo-pin">>, #{
+                anchor_params => to_host(undefined)
+            }),
+            Opts = #{
+                pin => <<"1234">>,
+                pin_prompt => local_prompt(pin),
+                endpoint => Ep,
+                name => CallId
+            },
+            case chappe_mrf_conf:join(Conf, B2b, Opts) of
+                {ok, Member} ->
+                    log("call ~s: member ~s of demo-pin", [CallId, Member]),
+                    wait_end(B2b, CallId);
+                {error, Why} ->
+                    log("call ~s: not in demo-pin: ~p", [CallId, Why]),
+                    chappe_sip_b2b:hangup(B2b, #{})
+            end
+    end.
+
 fs_conf(B2b, CallId) ->
     {ok, Conf} = chappe_mrf:conference(<<"demo-fs">>, #{
         backend => fs, bridge => #{anchor_params => to_fs()}
@@ -605,8 +756,7 @@ fs_conf(B2b, CallId) ->
     end.
 
 %% 7: hold the caller for 10 s with the demo's music: rtpengine plays
-%% it in the caller's codec, so an HD phone hears it in wideband, and
-%% FreeSWITCH is told nothing. A hangup meanwhile ends it.
+%% it in the caller's codec, so an HD phone hears it in wideband.
 hold(Ep, CallId) ->
     case chappe_mrf:hold(Ep, #{music => ?HOLD_MUSIC}) of
         ok ->
@@ -620,55 +770,47 @@ hold(Ep, CallId) ->
             log("call ~s: no hold: ~p", [CallId, Why])
     end.
 
-%% 8: fork the caller's audio into chappe_audio for 10 s: a process
-%% prints its level twice a second, and the stream is written to the
-%% store. The fork and the stream both default to 16 kHz mono, so the
-%% stored file plays at the right speed.
-fork(Ep, CallId) ->
+%% 8: tap the caller's live PCM frames for 10 s: print the level twice a
+%% second as a bar, and record the clip to chappe_audio_store.
+tap_levels(Ep, CallId) ->
     Ref = call_ref(Ep),
-    Printer = spawn(fun() -> levels(CallId, Ref, 0, []) end),
-    {ok, Stream, Url} = chappe_audio:open(
-        persistent_term:get({?MODULE, audio}), #{
-            ref => Ref, owner => Printer, store => default
-        }
-    ),
-    _ = chappe_mrf:play(Ep, prompt(speak)),
-    Meta = iolist_to_binary(["{\"call\":\"", Ref, "\"}"]),
-    case chappe_mrf:fork_audio_start(Ep, Url, #{metadata => Meta}) of
+    _ = chappe_mrf:play(Ep, local_prompt(speak)),
+    Printer = spawn(fun() -> tap_loop(CallId, Ref, 0, []) end),
+    Rec = chappe_mrf:record_session(Ep, store, #{store => default}),
+    case chappe_mrf:tap(Ep, Printer) of
         ok ->
-            log("call ~s: forking to ~s", [
-                CallId, hd(binary:split(Url, <<"?">>))
-            ]),
-            timer:sleep(10000),
-            _ = chappe_mrf:fork_audio_stop(Ep);
+            log("call ~s: tapping live PCM for 10 s", [CallId]),
+            receive
+                {chappe_mrf, Ep, {hangup, _}} -> ok
+            after 10000 -> ok
+            end,
+            _ = chappe_mrf:untap(Ep, Printer),
+            Printer ! stop,
+            session_stored(Ep, CallId, store, Rec);
         {error, Why} ->
-            log("call ~s: no fork: ~p", [CallId, Why]),
-            chappe_audio:close(Stream)
+            Printer ! stop,
+            log("call ~s: no tap: ~p", [CallId, Why])
     end.
 
-%% The fork's events: a level line every 25 frames (500 ms), the loudest
+%% Live PCM tap events: a level line every 25 frames (500 ms), the loudest
 %% of them, drawn as a bar.
-levels(CallId, Ref, N, Lv) ->
+tap_loop(CallId, Ref, N, Lv) ->
     receive
-        {chappe_audio, _, {connected, #{peer := Peer}}} ->
-            log("call ~s: fork connected from ~p", [CallId, Peer]),
-            levels(CallId, Ref, N, Lv);
-        {chappe_audio, _, {text, Meta}} ->
-            log("call ~s: fork metadata ~s", [CallId, Meta]),
-            levels(CallId, Ref, N, Lv);
-        {chappe_audio, _, {frame, Pcm}} when N =:= 24 ->
+        {chappe_audio_ep, _, {pcm, _Rate, Pcm}} when N =:= 24 ->
             Db = lists:max([
                 db(L)
              || L <- [hd(chappe_audio:levels(Pcm, 1)) | Lv]
             ]),
             Bar = lists:duplicate(max(0, round((Db + 60) / 2)), $#),
             log("call ~s: ~6.1f dBFS ~s", [CallId, Db, Bar]),
-            levels(CallId, Ref, 0, []);
-        {chappe_audio, _, {frame, Pcm}} ->
-            levels(CallId, Ref, N + 1, [hd(chappe_audio:levels(Pcm, 1)) | Lv]);
-        {chappe_audio, _, {closed, Why}} ->
-            log("call ~s: fork closed (~p); recordings: ~p", [
-                CallId, Why, recordings(Ref)
+            tap_loop(CallId, Ref, 0, []);
+        {chappe_audio_ep, _, {pcm, _Rate, Pcm}} ->
+            tap_loop(CallId, Ref, N + 1, [
+                hd(chappe_audio:levels(Pcm, 1)) | Lv
+            ]);
+        stop ->
+            log("call ~s: tap stopped; recordings: ~p", [
+                CallId, recordings(Ref)
             ])
     end.
 
@@ -682,21 +824,16 @@ call_ref(Ep) ->
     end.
 
 %% 9: a voicemail. After the prompt a beep, then the message until # (or
-%% 30 s, or 5 s of silence), at 16 kHz whatever the caller's codec. It
-%% plays back at once, then is adopted into the store under the call's
-%% call_ref (record/3 with store => default does both at once; the demo
-%% plays the file before moving it). The whole exchange is recorded too,
-%% in stereo: you on the left, the prompt and the playback on the right,
-%% at 16 kHz from an HD phone.
+%% 30 s, or 5 s of silence), at 16 kHz directly into chappe_audio_store.
+%% It plays back from the store at once, while the whole exchange is also
+%% recorded in stereo: you on the left, the prompt and playback on the right.
 record(Ep, CallId) ->
-    Id = binary:encode_hex(crypto:hash(md5, CallId), lowercase),
-    File = <<"/media/msg-", Id/binary, ".wav">>,
-    Session = <<"/media/session-", Id/binary, ".wav">>,
-    Stereo = chappe_mrf:record_session(Ep, Session, #{
+    Stereo = chappe_mrf:record_session(Ep, store, #{
         stereo => true, store => default
     }),
-    _ = chappe_mrf:play(Ep, prompt(record)),
-    Recorded = chappe_mrf:record(Ep, File, #{
+    _ = chappe_mrf:play(Ep, local_prompt(record)),
+    Recorded = chappe_mrf:record(Ep, store, #{
+        store => default,
         beep => true,
         terminators => <<"#">>,
         rate => 16000,
@@ -704,18 +841,20 @@ record(Ep, CallId) ->
         silence_thresh => 200,
         silence_hits => 5
     }),
-    log("call ~s: recorded ~s: ~p", [CallId, File, Recorded]),
-    _ = chappe_mrf:play(Ep, File),
-    session_stored(Ep, CallId, Session, Stereo),
+    log("call ~s: recorded voicemail: ~p", [CallId, Recorded]),
+    _ =
+        case Recorded of
+            {ok, RecId} ->
+                case chappe_audio_store:get(RecId) of
+                    {ok, #{path := Wav}} -> chappe_mrf:play(Ep, Wav);
+                    _ -> ok
+                end;
+            _ ->
+                ok
+        end,
+    session_stored(Ep, CallId, store, Stereo),
     Ref = call_ref(Ep),
-    case chappe_mrf_store:adopt(File, Ref, #{}) of
-        {ok, Rec} ->
-            log("call ~s: message ~s in the store: ~p", [
-                CallId, Rec, recordings(Ref)
-            ]);
-        {error, Why} ->
-            log("call ~s: message not stored: ~p", [CallId, Why])
-    end.
+    log("call ~s: recordings in store: ~p", [CallId, recordings(Ref)]).
 
 %% The stereo session recording stops; the endpoint adopts it once
 %% FreeSWITCH has closed the file, and says so with {recorded, Id}.
@@ -914,16 +1053,20 @@ hd_call(CallId, Room, Backend, Join, Req, Res) ->
             log("call ~s: not in ~s: ~p", [CallId, Room, Why])
     end.
 
-%% A room with a pin: the caller enters it on an endpoint of the pool,
-%% which it reaches through rtpengine as the IVR's callers do, asked by
-%% the hd_pin prompt (16 kHz, so an HD phone hears it in HD), three tries,
-%% and bad_pin before the call ends.
+%% A room with a pin: the caller enters it on a native 16 kHz endpoint
+%% (no FreeSWITCH), asked by the hd_pin prompt, three tries, and bad_pin
+%% before the call ends.
 join_opts(CallId, #{pin := _} = Join) ->
     maps:merge(
         #{
-            pin_prompt => prompt(hd_pin),
-            pin_fail_prompt => prompt(bad_pin),
-            pin_endpoint => #{anchor_params => to_fs()}
+            pin_prompt => local_prompt(hd_pin),
+            pin_fail_prompt => local_prompt(bad_pin),
+            pin_endpoint => #{
+                backend => native,
+                rate => ?PROMPT_RATE,
+                prefer_wideband => true,
+                anchor_params => to_host(undefined)
+            }
         },
         Join#{name => CallId}
     );
@@ -931,34 +1074,50 @@ join_opts(CallId, Join) ->
     Join#{name => CallId}.
 
 %% Every HD room is a focus room (RFC 4575 roster, REFERs to the room's
-%% URI), its events to the keeper, who may REFER and where to, who may
-%% take a member's place (Replaces), and how a party is dialed, with the
-%% codecs chappe_mrf would offer it on the backend the room gets (the
-%% conference_backend setting's, without a backend option: inherit on
-%% fs).
+%% URI). Native rooms dial out via chappe_mrf's built-in SIP UAC (routed
+%% through this node via dial_proxy, with no FreeSWITCH hop); FreeSWITCH
+%% rooms keep the sofia dial fun.
 hd_conf(Room, Backend) ->
-    Opts = hd_backend(Backend),
-    Codecs = chappe_mrf:dial_codecs(Opts),
-    chappe_mrf:conference(Room, Opts#{
-        focus => true,
-        notify => persistent_term:get({?MODULE, keeper}),
-        refer_policy => fun(Info) -> refer_policy(Room, Info) end,
-        replaces_policy => fun(Info) -> replaces_policy(Room, Info) end,
-        dial => fun(Target) -> dial(Room, Codecs, Target) end
-    }).
+    Opts0 = hd_backend(Backend),
+    DialOpts =
+        case Backend of
+            native ->
+                #{dial_proxy => local_sip_uri()};
+            fs ->
+                Codecs = chappe_mrf:dial_codecs(Opts0),
+                #{dial => fun(Target) -> dial(Room, Codecs, Target) end}
+        end,
+    chappe_mrf:conference(
+        Room,
+        maps:merge(
+            Opts0#{
+                focus => true,
+                notify => persistent_term:get({?MODULE, keeper}),
+                refer_policy => fun(Info) -> refer_policy(Room, Info) end,
+                replaces_policy => fun(Info) -> replaces_policy(Room, Info) end
+            },
+            DialOpts
+        )
+    ).
+
+local_sip_uri() ->
+    Cfg = persistent_term:get({?MODULE, cfg}),
+    iolist_to_binary([
+        "sip:",
+        env("DEMO_IP", maps:get(ip, Cfg)),
+        ":",
+        env("DEMO_SIP_PORT", maps:get(sip_port, Cfg))
+    ]).
 
 %% native: chappe_mix at 16 kHz on this host, behind rtpengine; the room
-%% lays the L16 transcoding under these params (its own keys lose). The
-%% endpoint a REFER dials out from joins it from the docker side. No
-%% backend option: the conference_backend setting picks it (native by
-%% default), and the fs options are there for when it says fs.
+%% lays the L16 transcoding under these params (its own keys lose).
 hd_backend(native) ->
     #{
         rate => list_to_integer(env("DEMO_HD_RATE", "16000")),
         anchor_params => to_host(undefined),
-        endpoint_params => #{
-            offer => #{direction => [host, docker]},
-            answer => #{direction => [docker, host]}
+        dial_params => #{
+            offer => #{direction => [host, host]},
+            answer => #{direction => [host, host]}
         },
         profile => <<"wideband">>,
         bridge => #{anchor_params => to_fs()}
@@ -1309,23 +1468,39 @@ switch(CallId, Mode) ->
         [] -> {error, no_call}
     end.
 
-%% The FreeSWITCH nodes: state, then sessions and idle CPU from their
-%% HEARTBEAT.
+%% The optional FreeSWITCH nodes (DEMO_FS=1): state, then sessions and
+%% idle CPU from their HEARTBEAT.
 -spec nodes() -> [{atom(), atom(), map()}].
 nodes() ->
-    [{N, St, load(N)} || {N, St} <- chappe_esl:nodes()].
+    try chappe_esl:nodes() of
+        Ns -> [{N, St, load(N)} || {N, St} <- Ns]
+    catch
+        _:_ -> []
+    end.
 
 load(Node) ->
-    case chappe_esl:node_status(Node) of
+    try chappe_esl:node_status(Node) of
         {ok, #{load := L}} -> maps:with([sessions, max_sessions, idle_cpu], L);
         _ -> #{}
+    catch
+        _:_ -> #{}
     end.
 
 -spec drain(atom()) -> ok | {error, not_found}.
-drain(Node) -> chappe_esl:node_drain(Node).
+drain(Node) ->
+    try
+        chappe_esl:node_drain(Node)
+    catch
+        _:_ -> {error, not_found}
+    end.
 
 -spec resume(atom()) -> ok | {error, not_found}.
-resume(Node) -> chappe_esl:node_resume(Node).
+resume(Node) ->
+    try
+        chappe_esl:node_resume(Node)
+    catch
+        _:_ -> {error, not_found}
+    end.
 
 -spec peers() -> [{term(), atom(), term()}].
 peers() ->
@@ -1342,13 +1517,17 @@ mode(B2b) ->
 
 %% the calls table, and the process that logs peer and hold events; the
 %% start fails if the keeper dies or is not up within 10 s
-keeper() ->
+keeper(UseFs) ->
     Self = self(),
     {Pid, Mon} = spawn_monitor(fun() ->
         _ = ets:new(?CALLS, [named_table, public]),
         _ = ets:new(?FS, [named_table, public]),
-        ok = chappe_esl:node_subscribe(all),
-        ok = chappe_esl:node_events(all),
+        _ =
+            UseFs andalso
+                begin
+                    ok = chappe_esl:node_subscribe(all),
+                    ok = chappe_esl:node_events(all)
+                end,
         Self ! {keeper, self()},
         keep()
     end),

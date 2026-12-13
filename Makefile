@@ -177,6 +177,7 @@ interop-sbc:
 # docker, the chappe node in the foreground on this machine. make demo-shell
 # attaches a shell to it; make demo-down stops the containers.
 DEMO_NODE ?= demo
+DEMO_PROFILE = $(if $(DEMO_FS),--profile fs,)
 DEMO_COMPOSE = docker compose -f demo/sbc/docker-compose.yml
 
 demo:
@@ -184,8 +185,8 @@ demo:
 	mkdir -p _build/demo _build/demo-media
 	chmod 777 _build/demo-media
 	scripts/lab_image.sh rtpengine
-	$(DEMO_COMPOSE) up -d
-	erlc -o _build/demo demo/sbc/src/demo_sbc.erl
+	$(DEMO_COMPOSE) $(DEMO_PROFILE) up -d
+	erlc +warnings_as_errors -o _build/demo demo/sbc/src/demo_sbc.erl
 	DEMO_MEDIA_IP=$$($(DEMO_COMPOSE) exec -T rtpengine getent hosts \
 	    host.docker.internal | awk '{print $$1}') \
 	erl -noshell -sname $(DEMO_NODE)@localhost -setcookie chappe-demo \
@@ -216,7 +217,7 @@ demo-shell:
 	    -remsh $(DEMO_NODE)@localhost
 
 demo-down:
-	$(DEMO_COMPOSE) down
+	$(DEMO_COMPOSE) --profile fs down
 
 # Three chappe nodes on chappe_cluster in docker (demo/cluster/README.md):
 # one registrar, one conference room and one trunk pinger across them.
