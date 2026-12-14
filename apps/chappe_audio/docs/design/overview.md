@@ -124,6 +124,15 @@ the SIP and asks chappe_audio for one receiver per recorded stream with
   store or the registry never drops a live stream
   ([decision 0011](https://github.com/benoitc/chappe/blob/main/docs/decisions/0011-chappe-audio-leaf.md)).
 
+## Real-Time Text (RFC 4103)
+
+`chappe_audio:rtt/1` starts a `chappe_audio_rtt` UDP RTP worker under
+`chappe_audio_rtt_sup` for bidirectional T.140 (`t140/1000`) and RFC 2198
+redundancy (`red/1000`). `chappe_audio_rtt_codec` owns UTF-8 codepoint-safe
+chunking, RED packing/unpacking, 16-bit sequence wraparound, lossless recovery
+within the redundancy window, and `U+FFFD` missing-text reporting on
+unrecoverable packet loss.
+
 ## The store
 
 `chappe_audio_store` is the API and the behaviour. Calls that write go to
