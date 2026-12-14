@@ -27,7 +27,7 @@
 -spec listen(inet:port_number(), chappe_esl:listener_opts()) ->
     ok | {error, term()}.
 listen(Port, ListenerOpts) ->
-    case chappe_esl:start_listener(Port, ?MODULE, [], ListenerOpts) of
+    try chappe_esl:start_listener(Port, ?MODULE, [], ListenerOpts) of
         {ok, _} ->
             persistent_term:put(?LISTENER, {Port, ListenerOpts}),
             ok;
@@ -35,6 +35,9 @@ listen(Port, ListenerOpts) ->
             running(Port, ListenerOpts);
         {error, _} = Err ->
             Err
+    catch
+        exit:{noproc, _} -> {error, esl_not_started};
+        error:undef -> {error, esl_not_started}
     end.
 
 running(Port, Opts) ->

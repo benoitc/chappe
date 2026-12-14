@@ -1026,15 +1026,25 @@ candidates(#{node := Node}) ->
     [{Node, U} || U <- [sip_uri(Node)], U =/= undefined];
 candidates(Opts) ->
     First =
-        case chappe_esl:node_select(maps:get(select, Opts, #{})) of
+        try chappe_esl:node_select(maps:get(select, Opts, #{})) of
             {ok, N} -> [N];
             {error, _} -> []
+        catch
+            _:_ -> []
         end,
-    Up = [N || {N, up} <- chappe_esl:nodes(), not lists:member(N, First)],
+    Nodes =
+        try chappe_esl:nodes() of
+            Ns -> Ns
+        catch
+            _:_ -> []
+        end,
+    Up = [N || {N, up} <- Nodes, not lists:member(N, First)],
     [{N, U} || N <- First ++ Up, U <- [sip_uri(N)], U =/= undefined].
 
 sip_uri(Node) ->
-    case chappe_esl:node_status(Node) of
+    try chappe_esl:node_status(Node) of
         {ok, #{sip_uri := Uri}} when is_binary(Uri) -> Uri;
         _ -> undefined
+    catch
+        _:_ -> undefined
     end.

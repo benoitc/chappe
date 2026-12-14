@@ -40,7 +40,17 @@
 -define(JOIN_FAIL_PROMPT, <<"tone_stream://%(500,500,480,620);loops=3">>).
 %% the connect_caller/3 options pin_endpoint may give
 -define(ENDPOINT_KEYS, [
-    node, select, targets, user, attach_timeout, anchor_params
+    backend,
+    rate,
+    ip,
+    ports,
+    tts,
+    node,
+    select,
+    targets,
+    user,
+    attach_timeout,
+    anchor_params
 ]).
 
 %% The PIN options of a join, checked in the caller before anything
@@ -70,13 +80,27 @@ valid(K, N) when K =:= pin_tries; K =:= pin_timeout ->
 valid(K, F) when
     K =:= pin_prompt; K =:= pin_fail_prompt; K =:= join_fail_prompt
 ->
-    text(F) =/= error;
+    prompt_ok(F);
 valid(pin_endpoint, M) ->
     is_map(M);
 valid(endpoint, Ep) ->
     is_pid(Ep);
 valid(_Key, _Value) ->
     true.
+
+%% a prompt: a non-empty binary/string, or a native chappe_audio_ep source tuple
+prompt_ok({tone, _}) ->
+    true;
+prompt_ok({silence, Ms}) ->
+    is_integer(Ms) andalso Ms >= 0;
+prompt_ok({wav, Bin}) ->
+    is_binary(Bin) andalso Bin =/= <<>>;
+prompt_ok({pcm, Rate, Bin}) ->
+    is_integer(Rate) andalso Rate > 0 andalso is_binary(Bin);
+prompt_ok({file, Path}) ->
+    text(Path) =/= error;
+prompt_ok(F) ->
+    text(F) =/= error.
 
 %% a non-empty binary or string
 text(T) when is_binary(T); is_list(T) ->
