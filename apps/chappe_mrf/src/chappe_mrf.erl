@@ -52,17 +52,19 @@
 -export([stop_detect_fax/1]).
 -export([fork_audio_pause/1, fork_audio_pause/2, fork_audio_resume/1]).
 -export([fork_audio_resume/2, fork_audio_send_text/2, fork_audio_send_text/3]).
+-export([echo/2, tap/2, untap/2]).
 -export([modify/2, destroy/1, uuid/1, node/1, info/1]).
 -export([conference/2, conferences/0, focus_subscribe/2, focus_refer/2]).
 -export([whisper/3, unwhisper/2, rooms/0]).
 -export([dial_codecs/1]).
--export([inactive_sdp/0, loop_target/1]).
+-export([inactive_sdp/0, inactive_sdp/1, loop_target/1, ep_loop_target/1]).
 
 -export_type([endpoint/0]).
 
 -type endpoint() :: chappe_mrf_endpoint:endpoint().
 
 -define(LOOP_PREFIX, "mrf-mix-").
+-define(EP_LOOP_PREFIX, "mrf-ep-").
 %% record options of chappe_mrf's, not FreeSWITCH's
 -define(STORE_OPTS, [store, ref, parties]).
 
@@ -115,10 +117,17 @@ install() ->
 
 loop_middleware(Req, Res, Next) ->
     case loop_token(chappe_sip_req:uri(Req)) of
-        {ok, Token} ->
+        {conf, Token} ->
             case chappe_mrf_registry:lookup({loop, Token}) of
                 {ok, Conf} ->
                     chappe_mrf_conf:loop_invite(Conf, Token, Req, Res);
+                error ->
+                    chappe_sip_res:send(Res, 404)
+            end;
+        {ep, Token} ->
+            case chappe_mrf_registry:lookup({ep_loop, Token}) of
+                {ok, Ep} ->
+                    chappe_mrf_ep_native:loop_invite(Ep, Token, Req, Res);
                 error ->
                     chappe_sip_res:send(Res, 404)
             end;
@@ -129,7 +138,11 @@ loop_middleware(Req, Res, Next) ->
 loop_token(Uri) ->
     case chappe_sip_uri:parse(Uri) of
         {ok, #{user := <<?LOOP_PREFIX, Token/binary>>}} when Token =/= <<>> ->
-            {ok, Token};
+            {conf, Token};
+        {ok, #{user := <<?EP_LOOP_PREFIX, Token/binary>>}} when
+            Token =/= <<>>
+        ->
+            {ep, Token};
         _ ->
             error
     end.
@@ -139,6 +152,12 @@ loop_token(Uri) ->
 loop_target(Token) ->
     {ok, U} = chappe_sip_uri:parse(own_uri()),
     chappe_sip_uri:format(U#{user => <<?LOOP_PREFIX, Token/binary>>}).
+
+%% The URI of a loopback INVITE for a native endpoint.
+-spec ep_loop_target(binary()) -> binary().
+ep_loop_target(Token) ->
+    {ok, U} = chappe_sip_uri:parse(own_uri()),
+    chappe_sip_uri:format(U#{user => <<?EP_LOOP_PREFIX, Token/binary>>}).
 
 own_uri() ->
     case chappe_sip_hdr:name_addr(chappe_sip_b2b:contact()) of
@@ -180,8 +199,10 @@ own_uri() ->
     {ok, endpoint(), chappe_sip_b2b:b2b()} | {error, term()}.
 connect_caller(Req, Res, Opts) ->
     case check_opts(Opts) of
-        ok ->
-            connect(Req, Res, Opts);
+        {ok, native} ->
+            connect_native(Req, Res, Opts);
+        {ok, fs} ->
+            connect_fs(Req, Res, Opts);
         {error, _} = Bad ->
             _ = chappe_sip_res:send(Res, 500),
             Bad
@@ -189,10 +210,29 @@ connect_caller(Req, Res, Opts) ->
 
 %% connect_caller/3's own options, the rest go to create_b2bua/4
 -define(MRF_ONLY_OPTS, [
-    owner, node, select, targets, user, attach_timeout, relay, events
+    owner,
+    backend,
+    rate,
+    ip,
+    ports,
+    tts,
+    node,
+    select,
+    targets,
+    user,
+    attach_timeout,
+    relay,
+    events
 ]).
 
-connect(Req, Res, Opts) ->
+connect_native(Req, Res, Opts) ->
+    Owner = maps:get(owner, Opts, self()),
+    {Id, Rate, Ep} = start_native_ep(Owner, Opts),
+    Notify = maps:get(notify, Opts, Owner),
+    B2bOpts = native_b2b_opts(Rate, Notify, Opts),
+    finish_b2b(Ep, Req, Res, [ep_loop_target(Id)], B2bOpts, Notify, Opts).
+
+connect_fs(Req, Res, Opts) ->
     Owner = maps:get(owner, Opts, self()),
     case candidates(Opts) of
         [] ->
@@ -220,29 +260,30 @@ connect(Req, Res, Opts) ->
                     maps:get(b_headers, Opts, []),
                 notify => Notify
             },
-            case chappe_sip_b2b:create_b2bua(Req, Res, Uris, B2bOpts) of
-                {ok, Legs} ->
-                    {ok, B2b} = chappe_sip_b2b:relay_async(
-                        Legs,
-                        maps:merge(
-                            #{notify => Notify}, maps:get(relay, Opts, #{})
-                        )
-                    ),
-                    ok = chappe_mrf_conf_refer_member:keep_dialog(B2b, Legs),
-                    _ = chappe_mrf_endpoint:bridged(Ep, maps:get(uac, Legs)),
-                    Timeout = maps:get(attach_timeout, Opts, 10000),
-                    case chappe_mrf_endpoint:await(Ep, Timeout) of
-                        {ok, _Uuid} ->
-                            {ok, Ep, B2b};
-                        {error, _} = Err ->
-                            _ = chappe_sip_b2b:hangup(B2b, #{}),
-                            chappe_mrf_endpoint:destroy(Ep),
-                            Err
-                    end;
+            finish_b2b(Ep, Req, Res, Uris, B2bOpts, Notify, Opts)
+    end.
+
+finish_b2b(Ep, Req, Res, Uris, B2bOpts, Notify, Opts) ->
+    case chappe_sip_b2b:create_b2bua(Req, Res, Uris, B2bOpts) of
+        {ok, Legs} ->
+            {ok, B2b} = chappe_sip_b2b:relay_async(
+                Legs,
+                maps:merge(#{notify => Notify}, maps:get(relay, Opts, #{}))
+            ),
+            ok = chappe_mrf_conf_refer_member:keep_dialog(B2b, Legs),
+            _ = chappe_mrf_endpoint:bridged(Ep, maps:get(uac, Legs)),
+            Timeout = maps:get(attach_timeout, Opts, 10000),
+            case chappe_mrf_endpoint:await(Ep, Timeout) of
+                {ok, _Uuid} ->
+                    {ok, Ep, B2b};
                 {error, _} = Err ->
+                    _ = chappe_sip_b2b:hangup(B2b, #{}),
                     chappe_mrf_endpoint:destroy(Ep),
                     Err
-            end
+            end;
+        {error, _} = Err ->
+            chappe_mrf_endpoint:destroy(Ep),
+            Err
     end.
 
 %% An endpoint with no caller: an INVITE from this node to a FreeSWITCH
@@ -256,7 +297,9 @@ connect(Req, Res, Opts) ->
 create_endpoint(Opts) ->
     Owner = maps:get(owner, Opts, self()),
     case check_opts(Opts) of
-        ok ->
+        {ok, native} ->
+            create_native_endpoint(Owner, Opts);
+        {ok, fs} ->
             case candidates(Opts) of
                 [] -> {error, no_node};
                 Cands -> try_endpoint(Cands, Owner, Opts, {error, no_node})
@@ -264,6 +307,28 @@ create_endpoint(Opts) ->
         {error, _} = Bad ->
             Bad
     end.
+
+create_native_endpoint(Owner, Opts) ->
+    {Id, Rate, Ep} = start_native_ep(Owner, Opts),
+    UacOpts = #{
+        local_sdp => maps:get(sdp, Opts, inactive_sdp(Rate)),
+        headers => maps:get(headers, Opts, []),
+        owner => Ep,
+        timeout => maps:get(timeout, Opts, 32000)
+    },
+    case chappe_sip:create_uac(ep_loop_target(Id), UacOpts) of
+        {ok, D} ->
+            finish_uac(Ep, D, Opts);
+        {error, _} = Err ->
+            chappe_mrf_endpoint:destroy(Ep),
+            Err
+    end.
+
+start_native_ep(Owner, Opts) ->
+    Id = chappe_mrf_lib:new_id(),
+    Rate = maps:get(rate, Opts, 8000),
+    {ok, Ep} = chappe_mrf_endpoint:start(native_ep_args(Id, Owner, Rate, Opts)),
+    {Id, Rate, Ep}.
 
 try_endpoint([], _Owner, _Opts, Last) ->
     Last;
@@ -290,35 +355,31 @@ try_endpoint([{Node, Uri} | Rest], Owner, Opts, _Last) ->
         )
     of
         {ok, D} ->
-            ok = chappe_mrf_endpoint:set_dialog(Ep, D),
-            case
-                chappe_mrf_endpoint:await(
-                    Ep, maps:get(attach_timeout, Opts, 10000)
-                )
-            of
-                {ok, _} ->
-                    {ok, Ep};
-                {error, _} = Err ->
-                    chappe_mrf_endpoint:destroy(Ep),
-                    Err
-            end;
+            finish_uac(Ep, D, Opts);
         {error, _} = Err ->
             chappe_mrf_endpoint:destroy(Ep),
             try_endpoint(Rest, Owner, Opts, Err)
+    end.
+
+finish_uac(Ep, D, Opts) ->
+    ok = chappe_mrf_endpoint:set_dialog(Ep, D),
+    case chappe_mrf_endpoint:await(Ep, maps:get(attach_timeout, Opts, 10000)) of
+        {ok, _} ->
+            {ok, Ep};
+        {error, _} = Err ->
+            chappe_mrf_endpoint:destroy(Ep),
+            Err
     end.
 
 %% An SDP offer that sends and expects nothing, for an endpoint not yet
 %% bridged.
 -spec inactive_sdp() -> binary().
 inactive_sdp() ->
-    <<
-        "v=0\r\no=chappe-mrf 1 1 IN IP4 127.0.0.1\r\ns=-\r\n"
-        "c=IN IP4 127.0.0.1\r\nt=0 0\r\n"
-        "m=audio 9 RTP/AVP 0 8 101\r\n"
-        "a=rtpmap:0 PCMU/8000\r\na=rtpmap:8 PCMA/8000\r\n"
-        "a=rtpmap:101 telephone-event/8000\r\na=fmtp:101 0-16\r\n"
-        "a=inactive\r\n"
-    >>.
+    inactive_sdp(8000).
+
+-spec inactive_sdp(8000 | 16000 | 48000) -> binary().
+inactive_sdp(Rate) ->
+    chappe_mrf_ep_native_sdp:inactive_sdp(Rate).
 
 -spec bridge(
     chappe_sip_b2b:b2b(),
@@ -382,8 +443,9 @@ play(Ep, Files) ->
 -spec play(endpoint(), iodata() | [binary()], map()) ->
     ok | {ok, {stopped, binary()}} | {error, term()}.
 play(Ep, Files, Opts) ->
-    with_exec(Ep, <<"playback">>, fun(C) ->
-        chappe_mrf_lib:play(C, Files, Opts)
+    with_exec(Ep, <<"playback">>, fun
+        ({fs, C}) -> chappe_mrf_lib:play(C, Files, Opts);
+        ({native, N}) -> chappe_mrf_ep_native_ops:play(N, Files, Opts)
     end).
 
 %% Stop what the endpoint plays or records now (uuid_break): a prompt,
@@ -441,11 +503,14 @@ unhold(Ep) ->
     {ok, #{ms := non_neg_integer() | undefined, response := binary()}}
     | {error, term()}.
 play_info(Ep, File, Opts) ->
-    with_exec(Ep, <<"playback">>, fun(C) ->
-        case chappe_esl_call:playback(C, File, Opts) of
-            {ok, Ev} -> chappe_mrf_lib:playback_result(Ev);
-            Err -> Err
-        end
+    with_exec(Ep, <<"playback">>, fun
+        ({fs, C}) ->
+            case chappe_esl_call:playback(C, File, Opts) of
+                {ok, Ev} -> chappe_mrf_lib:playback_result(Ev);
+                Err -> Err
+            end;
+        ({native, N}) ->
+            chappe_mrf_ep_native_ops:play_info(N, File, Opts)
     end).
 
 %% Play a prompt and collect digits: {ok, Digits}, <<>> when none came.
@@ -457,8 +522,9 @@ play_info(Ep, File, Opts) ->
 -spec play_collect(endpoint(), map()) ->
     {ok, binary() | chappe_esl_call:digits()} | {error, term()}.
 play_collect(Ep, Opts) ->
-    with_exec(Ep, <<"play_and_get_digits">>, fun(C) ->
-        chappe_esl_call:play_and_get_digits(C, Opts)
+    with_exec(Ep, <<"play_and_get_digits">>, fun
+        ({fs, C}) -> chappe_esl_call:play_and_get_digits(C, Opts);
+        ({native, N}) -> chappe_mrf_play_collect:run(N, Opts)
     end).
 
 %% Record the caller to Path, a file the node writes. Opts: max_secs,
@@ -473,15 +539,18 @@ play_collect(Ep, Opts) ->
 %% FreeSWITCH shares with this node (the shared_dir env). Adopting moves
 %% the file out of that folder: to play the message back first, record
 %% without store and adopt it afterwards (chappe_mrf_store:adopt/3).
--spec record(endpoint(), iodata(), map()) ->
+-spec record(endpoint(), iodata() | store, map()) ->
     ok | {ok, binary()} | {error, term()}.
 record(Ep, Path, Opts) ->
-    with_exec(Ep, <<"record">>, fun(C) ->
-        Fs = maps:without(?STORE_OPTS, Opts),
-        case chappe_mrf_lib:done(chappe_esl_call:record(C, Path, Fs)) of
-            ok -> chappe_mrf_store:recorded(Ep, Path, Opts);
-            Err -> Err
-        end
+    with_exec(Ep, <<"record">>, fun
+        ({fs, C}) ->
+            Fs = maps:without(?STORE_OPTS, Opts),
+            case chappe_mrf_lib:done(chappe_esl_call:record(C, Path, Fs)) of
+                ok -> chappe_mrf_store:recorded(Ep, Path, Opts);
+                Err -> Err
+            end;
+        ({native, N}) ->
+            chappe_mrf_ep_native_ops:record(N, Path, Opts)
     end).
 
 %% Record both directions of the channel to Path until
@@ -502,14 +571,24 @@ record_session(Ep, Path) ->
 %% G.722).
 -spec record_session(endpoint(), iodata(), map()) -> ok | {error, term()}.
 record_session(Ep, Path, Opts) ->
-    with_call(Ep, fun(C) ->
-        chappe_mrf_store:record_session(C, Ep, Path, Opts)
+    with_target(Ep, fun
+        ({fs, C}) ->
+            chappe_mrf_store:record_session(C, Ep, Path, Opts);
+        ({native, N}) ->
+            chappe_mrf_ep_native:media(
+                N, {record_session, iolist_to_binary(Path), Opts}
+            )
     end).
 
 -spec record_session_stop(endpoint(), iodata()) -> ok | {error, term()}.
 record_session_stop(Ep, Path) ->
-    with_call(Ep, fun(C) ->
-        chappe_mrf_store:record_session_stop(C, Ep, Path)
+    with_target(Ep, fun
+        ({fs, C}) ->
+            chappe_mrf_store:record_session_stop(C, Ep, Path);
+        ({native, N}) ->
+            chappe_mrf_ep_native:media(
+                N, {record_session_stop, iolist_to_binary(Path)}
+            )
     end).
 
 %% Say a number, a date, digits... in a language, with the node's mod_say
@@ -517,15 +596,32 @@ record_session_stop(Ep, Path) ->
 %% (language, type, method, gender).
 -spec say(endpoint(), iodata(), map()) -> ok | {error, term()}.
 say(Ep, Text, Opts) ->
-    with_exec(Ep, <<"say">>, fun(C) -> chappe_esl_call:say(C, Text, Opts) end).
+    with_fs_exec(Ep, <<"say">>, fun(C) -> chappe_esl_call:say(C, Text, Opts) end).
 
-%% Speak text with the node's text to speech module. Opts: engine (as
-%% <<"flite">>, or a vendor module) and voice, see chappe_esl_call:speak/3.
--spec speak(endpoint(), iodata(), map()) -> ok | {error, term()}.
+%% Speak text with the node's text to speech module (fs) or a configured
+%% `tts' callback (native). Opts on fs: engine and voice; on native:
+%% tts => fun((binary(), map()) -> {ok, Source | {stream, Rate, Fun}} |
+%% {error, term()}), or configured on the endpoint or chappe_mrf app env.
+-spec speak(endpoint(), iodata(), map()) ->
+    ok | {ok, {stopped, binary()}} | {error, term()}.
 speak(Ep, Text, Opts) ->
-    with_exec(Ep, <<"speak">>, fun(C) ->
-        chappe_esl_call:speak(C, Text, Opts)
-    end).
+    case chappe_mrf_endpoint:info(Ep) of
+        #{backend := native} ->
+            case has_tts(Ep, Opts) of
+                true ->
+                    with_exec(Ep, <<"speak">>, fun({native, N}) ->
+                        chappe_mrf_ep_native_ops:speak(N, Text, Opts)
+                    end);
+                false ->
+                    {error, unsupported}
+            end;
+        #{backend := fs} ->
+            with_fs_exec(Ep, <<"speak">>, fun(C) ->
+                chappe_esl_call:speak(C, Text, Opts)
+            end);
+        Err ->
+            Err
+    end.
 
 %% Listen for the tones of a mod_spandsp descriptor (Name, from the node's
 %% spandsp.conf): the owner gets {chappe_mrf, Ep, {tone, ToneName}} each
@@ -555,7 +651,10 @@ stop_detect_fax(Ep) ->
 
 -spec send_dtmf(endpoint(), iodata()) -> ok | {error, term()}.
 send_dtmf(Ep, Digits) ->
-    with_call(Ep, fun(C) -> chappe_esl_call:send_dtmf(C, Digits) end).
+    with_target(Ep, fun
+        ({fs, C}) -> chappe_esl_call:send_dtmf(C, Digits);
+        ({native, N}) -> chappe_mrf_ep_native:ctl(N, {send_dtmf, Digits})
+    end).
 
 -spec set(endpoint(), iodata(), iodata()) -> ok | {error, term()}.
 set(Ep, Var, Value) ->
@@ -581,15 +680,21 @@ var(Ep, Name) ->
 vars(Ep) ->
     with_call(Ep, fun chappe_esl_call:dump/1).
 
-%% Mute the caller toward the node (read) or the node toward the caller
-%% (write), with uuid_audio; unmute/2 undoes it.
+%% Mute the caller toward the endpoint (read) or the endpoint toward the
+%% caller (write); unmute/2 undoes it.
 -spec mute(endpoint(), read | write) -> ok | {error, term()}.
 mute(Ep, Dir) ->
-    with_call(Ep, fun(C) -> chappe_esl_call:mute(C, Dir) end).
+    with_target(Ep, fun
+        ({fs, C}) -> chappe_esl_call:mute(C, Dir);
+        ({native, N}) -> chappe_mrf_ep_native:ctl(N, {set_mute, Dir, true})
+    end).
 
 -spec unmute(endpoint(), read | write) -> ok | {error, term()}.
 unmute(Ep, Dir) ->
-    with_call(Ep, fun(C) -> chappe_esl_call:unmute(C, Dir) end).
+    with_target(Ep, fun
+        ({fs, C}) -> chappe_esl_call:unmute(C, Dir);
+        ({native, N}) -> chappe_mrf_ep_native:ctl(N, {set_mute, Dir, false})
+    end).
 
 %% An api command on the endpoint's node (over its socket).
 -spec api(endpoint(), iodata()) -> {ok, binary()} | {error, term()}.
@@ -608,7 +713,7 @@ execute(Ep, App, Args) ->
 -spec execute(endpoint(), iodata(), iodata(), chappe_esl_call:exec_opts()) ->
     {ok, chappe_esl_event:event() | binary()} | {error, term()}.
 execute(Ep, App, Args, Opts) ->
-    with_exec(Ep, chappe_mrf_lib:to_bin(App), fun(C) ->
+    with_fs_exec(Ep, chappe_mrf_lib:to_bin(App), fun(C) ->
         chappe_esl_call:exec(C, App, Args, Opts)
     end).
 
@@ -659,6 +764,38 @@ fork_audio_send_text(Ep, Text) ->
 fork_audio_send_text(Ep, Text, Sel) ->
     with_call(Ep, fun(C) ->
         chappe_esl_call:audio_fork_send_text(C, Text, Sel)
+    end).
+
+%% Toggle audio loopback echo on a native endpoint.
+-spec echo(endpoint(), boolean()) -> ok | {error, term()}.
+echo(Ep, true) ->
+    with_exec(Ep, <<"echo">>, fun
+        ({native, N}) -> chappe_mrf_ep_native:ctl(N, {set_echo, true});
+        ({fs, _}) -> {error, unsupported}
+    end);
+echo(Ep, false) ->
+    with_target(Ep, fun
+        ({native, N}) -> chappe_mrf_ep_native:ctl(N, {set_echo, false});
+        ({fs, _}) -> {error, unsupported}
+    end);
+echo(_Ep, _) ->
+    {error, badarg}.
+
+%% Subscribe Pid (or #{pid := Pid, dir => read | write | both}) to live
+%% 20 ms L16 PCM frames on a native endpoint.
+-spec tap(endpoint(), pid() | map()) -> ok | {error, term()}.
+tap(Ep, Target) ->
+    with_target(Ep, fun
+        ({native, N}) -> chappe_mrf_ep_native:ctl(N, {tap, Target});
+        ({fs, _}) -> {error, unsupported}
+    end).
+
+%% Remove a live PCM tap subscriber from a native endpoint.
+-spec untap(endpoint(), pid()) -> ok | {error, term()}.
+untap(Ep, Pid) ->
+    with_target(Ep, fun
+        ({native, N}) -> chappe_mrf_ep_native:ctl(N, {untap, Pid});
+        ({fs, _}) -> {error, unsupported}
     end).
 
 %% Put the channel on hold or take it off (uuid_hold: FreeSWITCH
@@ -803,18 +940,79 @@ check_opts(#{call_ref := Ref} = Opts) ->
         nomatch -> check_opts(maps:remove(call_ref, Opts));
         _ -> {error, {bad_option, call_ref}}
     end;
+check_opts(#{rate := R}) when R =/= 8000, R =/= 16000, R =/= 48000 ->
+    {error, {bad_option, rate}};
+check_opts(#{tts := F}) when not is_function(F, 2) ->
+    {error, {bad_option, tts}};
 check_opts(Opts) ->
-    chappe_mrf_endpoint:check_events(maps:get(events, Opts, [])).
+    case chappe_mrf_endpoint:check_events(maps:get(events, Opts, [])) of
+        ok -> chappe_mrf_endpoint:backend(Opts);
+        {error, _} = Err -> Err
+    end.
+
+native_ep_args(Id, Owner, Rate, Opts) ->
+    Base = #{
+        backend => native,
+        id => Id,
+        token => Id,
+        owner => Owner,
+        rate => Rate,
+        events => maps:get(events, Opts, []),
+        call_ref => maps:get(call_ref, Opts, undefined),
+        tts => maps:get(tts, Opts, undefined)
+    },
+    maps:merge(Base, maps:with([ip, ports, linger], Opts)).
+
+native_b2b_opts(Rate, Notify, Opts) ->
+    AP0 = maps:get(anchor_params, Opts, #{}),
+    AP =
+        case Rate of
+            8000 ->
+                AP0;
+            _ ->
+                chappe_mrf_conf_native:anchor_params(#{
+                    rate => Rate, anchor_params => AP0
+                })
+        end,
+    Base = (maps:without(?MRF_ONLY_OPTS, Opts))#{
+        media => maps:get(media, Opts, anchor),
+        notify => Notify
+    },
+    case map_size(AP) of
+        0 -> Base;
+        _ -> Base#{anchor_params => AP}
+    end.
+
+has_tts(_Ep, #{tts := F}) when is_function(F, 2) ->
+    true;
+has_tts(_Ep, #{tts := _}) ->
+    true;
+has_tts(Ep, _Opts) ->
+    case chappe_mrf_ep_native:tts_fun(Ep) of
+        undefined ->
+            case application:get_env(chappe_mrf, tts) of
+                {ok, _} -> true;
+                undefined -> false
+            end;
+        _ ->
+            true
+    end.
 
 with_call(Ep, Fun) ->
     with(chappe_mrf_endpoint:call(Ep), Fun).
 
-%% with_call/2 for a command that runs App, which plays or records: a
-%% hold ends first (chappe_mrf_endpoint:exec_call/2)
-with_exec(Ep, App, Fun) ->
-    with(chappe_mrf_endpoint:exec_call(Ep, App), Fun).
+with_target(Ep, Fun) ->
+    with(chappe_mrf_endpoint:target(Ep), Fun).
 
-with({ok, Call}, Fun) -> Fun(Call);
+%% with_target/2 for a command that runs App, which plays or records: a
+%% hold ends first (chappe_mrf_endpoint:exec_target/2)
+with_exec(Ep, App, Fun) ->
+    with(chappe_mrf_endpoint:exec_target(Ep, App), Fun).
+
+with_fs_exec(Ep, App, Fun) ->
+    with(chappe_mrf_endpoint:exec_fs(Ep, App), Fun).
+
+with({ok, Handle}, Fun) -> Fun(Handle);
 with({error, _} = Err, _Fun) -> Err.
 
 with_user(Uri, User) ->

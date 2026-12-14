@@ -6,17 +6,16 @@
 %%
 %% rtpengine plays a file to the endpoint's caller, looped, on the
 %% anchored call that carries the endpoint's leg
-%% (chappe_sip_b2b:music_to_peer/2), and blocks what FreeSWITCH sends
-%% meanwhile; FreeSWITCH is told nothing. The endpoint process keeps
-%% whether it is held and asks request/3 what each request does to the
-%% hold. An application that puts media on the channel ends the hold
-%% first (media_app/1), and so does a stop_play, which is then the whole
-%% stop unless its scope is all (the queued applications go too); a
-%% hangup ends it with no stop, as the music goes with the call; any
-%% other application leaves it alone. The owner hears how a hold ended
-%% other than by unhold: {unheld, {exec, App}}, {unheld, stopped},
-%% {unheld, hangup}, or what the call says ended its music: {unheld,
-%% moved | conference | replaced}.
+%% (chappe_sip_b2b:music_to_peer/2), and blocks what the media endpoint
+%% sends meanwhile. The endpoint process keeps whether it is held and
+%% asks request/3 what each request does to the hold. An application that
+%% puts media on the channel ends the hold first (media_app/1), and so
+%% does a stop_play, which is then the whole stop unless its scope is all
+%% (the queued applications go too); a hangup ends it with no stop, as
+%% the music goes with the call; any other application leaves it alone.
+%% The owner hears how a hold ended other than by unhold: {unheld,
+%% {exec, App}}, {unheld, stopped}, {unheld, hangup}, or what the call
+%% says ended its music: {unheld, moved | conference | replaced}.
 %%
 %% The hold is rtpengine's: a stop rtpengine fails keeps the endpoint
 %% held and is the request's error, so unhold/1 may be tried again; a
@@ -29,14 +28,14 @@
 -export_type([req/0, ctx/0]).
 
 %% What the endpoint is asked ({held, Req}): a hold of a file, its end,
-%% the call to run App on, the call to stop the media on (stop_play/1,2
-%% with its scope).
+%% the target to run App on, the target to stop the media on
+%% (stop_play/1,2, with its scope).
 -type req() ::
     {hold, binary()} | unhold | {exec, binary()} | {stop, current | all}.
-%% The endpoint's call, its leg in a call (or none, or an error once it
-%% is gone) and how to tell its owner.
+%% The endpoint's backend target, its leg in a call (or none, or an error
+%% once it is gone) and how to tell its owner.
 -type ctx() :: #{
-    call := chappe_esl_call:call(),
+    target := chappe_mrf_endpoint:target(),
     leg := {ok, chappe_sip_dialog:dialog()} | none | {error, term()},
     notify := fun((term()) -> ok)
 }.
@@ -71,15 +70,11 @@ hold(Ep, Opts) when is_map(Opts) ->
 hold(_Ep, _Opts) ->
     {error, badarg}.
 
-%% chappe_mrf:stop_play/2: uuid_break on the channel, or during a hold
-%% an unhold, with the queued applications broken too for all.
+%% chappe_mrf:stop_play/2: stops playback/recording on the endpoint, or
+%% during a hold ends the hold (with queued media stopped too for all).
 -spec stop_play(pid(), current | all) -> ok | {error, term()}.
 stop_play(Ep, Scope) when Scope =:= current; Scope =:= all ->
-    case chappe_mrf_endpoint:stop_call(Ep, Scope) of
-        {ok, Call} -> chappe_esl_call:break(Call, Scope);
-        held -> ok;
-        {error, _} = Err -> Err
-    end;
+    chappe_mrf_endpoint:stop_play(Ep, Scope);
 stop_play(_Ep, _Scope) ->
     {error, {bad_option, scope}}.
 
@@ -126,28 +121,28 @@ request(unhold, true, Ctx) ->
         ok -> {ok, false};
         Err -> {Err, true}
     end;
-request({exec, _App}, false, #{call := Call}) ->
-    {{ok, Call}, false};
+request({exec, _App}, false, #{target := Target}) ->
+    {{ok, Target}, false};
 request({exec, App}, true, Ctx) ->
     exec(media_app(App), App, Ctx);
-request({stop, _Scope}, false, #{call := Call}) ->
-    {{ok, Call}, false};
-request({stop, Scope}, true, #{call := Call} = Ctx) ->
+request({stop, _Scope}, false, #{target := Target}) ->
+    {{ok, Target}, false};
+request({stop, Scope}, true, #{target := Target} = Ctx) ->
     case ended(stopped, Ctx) of
         ok when Scope =:= current -> {held, false};
-        ok -> {{ok, Call}, false};
+        ok -> {{ok, Target}, false};
         Err -> {Err, true}
     end.
 
 %% App sent while held
-exec(none, _App, #{call := Call}) ->
-    {{ok, Call}, true};
-exec(hangup, _App, #{call := Call, notify := Notify}) ->
+exec(none, _App, #{target := Target}) ->
+    {{ok, Target}, true};
+exec(hangup, _App, #{target := Target, notify := Notify}) ->
     ok = Notify({unheld, hangup}),
-    {{ok, Call}, false};
-exec(media, App, #{call := Call} = Ctx) ->
+    {{ok, Target}, false};
+exec(media, App, #{target := Target} = Ctx) ->
     case ended({exec, App}, Ctx) of
-        ok -> {{ok, Call}, false};
+        ok -> {{ok, Target}, false};
         Err -> {Err, true}
     end.
 
