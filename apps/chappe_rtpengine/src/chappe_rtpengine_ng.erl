@@ -186,11 +186,24 @@ encode_map(Top, Map) ->
 
 ng_value(_Param, _Opt, V) when is_binary(V) -> V;
 ng_value(_Param, _Opt, V) when is_integer(V) -> V;
+ng_value(t38, true, V) when is_atom(V) -> t38_flag(V);
 ng_value(_Param, true, V) when is_atom(V) -> hyphenate(V);
 ng_value(_Param, false, V) when is_atom(V) -> atom_to_binary(V, utf8);
 ng_value(Param, Opt, V) when is_list(V) -> [ng_value(Param, Opt, E) || E <- V];
 ng_value(Param, _Opt, V) when is_map(V) -> encode_map(Param, V);
 ng_value(Param, _Opt, V) -> erlang:error({bad_param, Param, V}).
+
+t38_flag(decode) -> <<"decode">>;
+t38_flag(force) -> <<"force">>;
+t38_flag(stop) -> <<"stop">>;
+t38_flag(fec) -> <<"FEC">>;
+t38_flag(no_ecm) -> <<"no-ECM">>;
+t38_flag(no_v17) -> <<"no-V.17">>;
+t38_flag(no_v27ter) -> <<"no-V.27ter">>;
+t38_flag(no_v29) -> <<"no-V.29">>;
+t38_flag(no_v34) -> <<"no-V.34">>;
+t38_flag(no_iaf) -> <<"no-IAF">>;
+t38_flag(Other) -> hyphenate(Other).
 
 hyphenate(A) ->
     binary:replace(atom_to_binary(A, utf8), <<"_">>, <<"-">>, [global]).

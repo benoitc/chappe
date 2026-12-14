@@ -253,3 +253,25 @@ decode_reply_missing_result_test() ->
         {error, {unexpected_result, undefined}, _},
         chappe_rtpengine_ng:decode_reply(#{<<"sdp">> => <<"v=0">>})
     ).
+
+t38_flags_encode_exact_rtpengine_tokens_test() ->
+    Bin = chappe_rtpengine_ng:encode_command(offer, #{
+        call_id => <<"c-t38">>,
+        from_tag => <<"ft">>,
+        sdp => <<"v=0\r\n">>,
+        t38 => [decode, fec, no_ecm, no_v17, no_v27ter, no_v29, no_v34, no_iaf]
+    }),
+    {ok, Dict} = chappe_rtpengine_bencode:decode(Bin),
+    ?assertEqual(
+        [
+            <<"decode">>,
+            <<"FEC">>,
+            <<"no-ECM">>,
+            <<"no-V.17">>,
+            <<"no-V.27ter">>,
+            <<"no-V.29">>,
+            <<"no-V.34">>,
+            <<"no-IAF">>
+        ],
+        maps:get(<<"T.38">>, Dict)
+    ).

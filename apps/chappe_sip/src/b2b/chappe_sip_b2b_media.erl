@@ -43,6 +43,7 @@
 
 -export([new/2, start/1, stop/1, mode/1, set_mode/2, session/1]).
 -export([set_tag/3, offer/3, offer/4, answer/3, final_answer/3, rejected/3]).
+-export([t38_gateway_offer/3, rejected/4]).
 -export([hook/1, fork_offer/3, fork_offer/4, branch/2, unhold/2]).
 -export([b_flags/1, flags/2, unanswered/1, revert/2]).
 -export([serve/1, call_opts/1, event/2]).
@@ -101,12 +102,11 @@
     %% as sendonly: its leg and those m-lines (from 1), which every answer
     %% to it keeps inactive
     inactive := {leg(), [pos_integer()]} | undefined,
-    %% the call's first offer goes with its wideband codecs first
-    %% (create_b2bua/4's prefer_wideband)
-    prefer_wideband := boolean(),
-    %% the call's first offer is still to come: a session started later
-    %% (set_media/2 back to anchor) is no first offer
-    first_offer := boolean()
+    %% {PreferWideband, FirstOffer}: the call's first offer goes with its
+    %% wideband codecs first when PreferWideband or the peer's flags ask
+    wideband := {boolean(), boolean()},
+    %% T.38 relay and rtpengine gateway state (chappe_sip_b2b_t38)
+    t38 := chappe_sip_b2b_t38:state()
 }.
 %% The media side of a fork branch: whether B is a WebRTC endpoint, the
 %% anchor params of the call with the branch's over them, and the
@@ -154,8 +154,8 @@ new(Init, Opts) ->
         moving => false,
         undo => undefined,
         inactive => undefined,
-        prefer_wideband => maps:get(prefer_wideband, Opts, false),
-        first_offer => true
+        wideband => {maps:get(prefer_wideband, Opts, false), true},
+        t38 => chappe_sip_b2b_t38:new(Opts)
     }.
 
 %% The calling process serves the call of M as its B2BUA, under the
@@ -276,24 +276,29 @@ offer(X, Sdp, M) ->
 -spec offer(leg(), binary(), state(), keep()) ->
     {ok, binary(), state()} | {reject, 300..699}.
 offer(X, Sdp, M0, Keep) ->
-    M = (seen(X, Sdp, chappe_sip_b2b_hold:offered(X, Sdp, Keep, M0)))#{
+    M = (chappe_sip_b2b_t38:seen(
+        X, Sdp, chappe_sip_b2b_hold:offered(X, Sdp, Keep, M0)
+    ))#{
         inactive := undefined
     },
     %% a refusal returns no state: the caller keeps M0, and its hold
-    case run_hook(X, offer, Sdp, M) of
-        {reject, _} = Rej ->
-            Rej;
-        Out ->
-            case anchor_offer(X, Out, M, Keep) of
-                {ok, Out1, M1} ->
-                    %% an offerless INVITE's empty offer is none
-                    #{first_offer := First} = M1,
-                    M2 = M1#{first_offer := First andalso Sdp =:= <<>>},
-                    {ok, Out1, chappe_sip_b2b_music:offered(M2)};
-                Rej ->
-                    Rej
-            end
+    maybe
+        <<_/binary>> = Out ?= run_hook(X, offer, Sdp, M),
+        {ok, MT} ?= chappe_sip_b2b_t38:check_offer(X, Out, M),
+        {ok, Out1, #{wideband := {Pref, First}} = M1} ?=
+            anchor_offer(X, Out, MT, Keep),
+        M2 = M1#{wideband := {Pref, First andalso Sdp =:= <<>>}},
+        {ok, Out1, chappe_sip_b2b_music:offered(M2)}
     end.
+
+%% Retry a refused T.38 offer from leg X through rtpengine's T.38/G.711
+%% gateway (`T.38 => [decode | Flags]').
+-spec t38_gateway_offer(leg(), binary(), state()) ->
+    {ok, binary(), state()} | {reject, 300..699}.
+t38_gateway_offer(X, Offer, M0) ->
+    anchor_offer(
+        X, Offer, chappe_sip_b2b_t38:start_gateway(X, Offer, M0), none
+    ).
 
 %% Leg Y's answer to the other leg's offer.
 -spec answer(leg(), binary(), state()) ->
@@ -302,23 +307,14 @@ answer(Y, Sdp, M) ->
     answer(Y, Sdp, M, #{}).
 
 answer(Y, Sdp, M0, Extra) ->
-    M = seen(Y, Sdp, M0),
-    case run_hook(Y, answer, Sdp, M) of
-        {reject, _} = Rej ->
-            Rej;
-        Out ->
-            Held = chappe_sip_b2b_music:holder_answer(Y, Out, M),
-            case anchor_answer(Y, Held, M, Extra) of
-                {ok, Out1, M1} ->
-                    %% the hold the offer made is announced, then the
-                    %% music follows it
-                    {ok, Out1,
-                        chappe_sip_b2b_music:settle(
-                            chappe_sip_b2b_hold:answered(M1)
-                        )};
-                Rej ->
-                    Rej
-            end
+    M = chappe_sip_b2b_t38:seen(Y, Sdp, M0),
+    maybe
+        <<_/binary>> = Out ?= run_hook(Y, answer, Sdp, M),
+        Held = chappe_sip_b2b_music:holder_answer(Y, Out, M),
+        {ok, Out1, M1} ?= anchor_answer(Y, Held, M, Extra),
+        M2 = chappe_sip_b2b_t38:answered(Y, Out, Out1, M1),
+        {ok, Out1,
+            chappe_sip_b2b_music:settle(chappe_sip_b2b_hold:answered(M2))}
     end.
 
 %% The answer of the winning branch of a fork: anchored, rtpengine takes
@@ -371,7 +367,9 @@ fork_offer(Sdp, [P0 | _] = Ps, M0, Keep) ->
     Keys = [toward(b, branch(P, M0)) || P <- Ps],
     case lists:uniq(Keys) of
         [_, _ | _] = Distinct when map_get(mode, M0) =:= anchor, Sdp =/= <<>> ->
-            M = (seen(a, Sdp, chappe_sip_b2b_hold:offered(a, Sdp, Keep, M0)))#{
+            M = (chappe_sip_b2b_t38:seen(
+                a, Sdp, chappe_sip_b2b_hold:offered(a, Sdp, Keep, M0)
+            ))#{
                 inactive := undefined
             },
             case run_hook(a, offer, Sdp, M) of
@@ -422,18 +420,24 @@ unhold(Leg, #{hold := H} = M) ->
 %% session stays half-open and the next offer fails (glare).
 -spec rejected(leg(), binary(), state()) -> state().
 rejected(Y, LastSdp, M0) ->
-    %% the refused offer changed nothing: a hold it made goes back
-    M = chappe_sip_b2b_hold:undo(M0#{inactive := undefined}),
+    rejected(Y, LastSdp, undefined, M0).
+
+%% rejected/3 with an explicit rejection Reason (e.g. SIP status code) so
+%% a refused T.38 offer notifies the app before rolling back.
+-spec rejected(leg(), binary(), term(), state()) -> state().
+rejected(Y, LastSdp, Reason, M0) ->
+    M1 = chappe_sip_b2b_hold:undo(M0#{inactive := undefined}),
+    M = chappe_sip_b2b_t38:rejected(Y, Reason, M1),
     case M of
         #{session := undefined} ->
             M;
         _ when LastSdp =:= <<>> ->
             chappe_sip_b2b_music:settle(M);
         #{session := S} ->
-            %% Y's last SDP answers as Y's answer would (the holder's
-            %% inactive one goes sendonly, so the music still flows)
             Answer = chappe_sip_b2b_music:holder_answer(Y, LastSdp, M),
-            _ = chappe_sip_media:answer(S, Answer, answer_opts(Y, M)),
+            #{params := AP0} = AOpts = answer_opts(Y, M),
+            AP = chappe_sip_b2b_t38:restore_params(Y, LastSdp, AP0, M1),
+            _ = chappe_sip_media:answer(S, Answer, AOpts#{params := AP}),
             chappe_sip_b2b_music:settle(M#{last := undefined})
     end.
 
@@ -470,13 +474,14 @@ profile_offers(Sdp, Ps, Keys, Distinct, #{session := S} = M0) ->
                 {#{}, M},
                 Sent
             ),
+            #{wideband := {Pref, _}} = M1,
             {ok,
                 [
                     {P#{via => Via}, Out}
                  || {P, Key} <- lists:zip(Ps, Keys),
                     {Via, Out} <- [maps:get(Key, ByKey)]
                 ],
-                M1#{last := undefined, first_offer := false}};
+                M1#{last := undefined, wideband := {Pref, false}}};
         {[Why | _], []} ->
             logger:warning("chappe_sip_b2b: rtpengine offer failed: ~p", [Why]),
             {reject, 500};
@@ -507,7 +512,8 @@ anchor_offer(X, Sdp0, #{session := S} = M0, Keep) ->
             _ -> M0
         end,
     #{params := P0} = Opts = offer_opts(X, M),
-    P = wideband(P0, Keep, M0),
+    P1 = wideband(P0, Keep, M0),
+    P = chappe_sip_b2b_t38:offer_params(P1, M),
     {Sdp, Extra} = keep(Keep, Sdp0, P),
     case
         chappe_sip_media:offer(S, Sdp, Opts#{params := maps:merge(P, Extra)})
@@ -531,7 +537,8 @@ anchor_answer(Y, Sdp, #{last := {Y, Via, Sdp, Out}, via := Via} = M, Extra) when
     %% the same answer again (a 183's SDP repeated in the 2xx)
     {ok, Out, M};
 anchor_answer(Y, Sdp, #{session := S} = M, Extra) ->
-    #{params := P} = Opts = answer_opts(Y, M),
+    #{params := P0} = Opts = answer_opts(Y, M),
+    P = chappe_sip_b2b_t38:answer_params(Y, P0, M),
     case
         chappe_sip_media:answer(S, Sdp, Opts#{params := maps:merge(P, Extra)})
     of
@@ -577,9 +584,9 @@ other(b) -> a.
 %% offer's wideband codecs first) on the call's first offer, when the
 %% call's option or the flags toward the other leg ask for it; never on
 %% a later one, a move or a re-offer, whose party keeps its codec.
-wideband(Flags, none, #{first_offer := true, prefer_wideband := true}) ->
+wideband(Flags, none, #{wideband := {true, true}}) ->
     Flags#{prefer_wideband => true};
-wideband(#{prefer_wideband := true} = Flags, none, #{first_offer := true}) ->
+wideband(#{prefer_wideband := true} = Flags, none, #{wideband := {_, true}}) ->
     Flags;
 wideband(Flags, _Keep, _M) ->
     maps:remove(prefer_wideband, Flags).
@@ -665,36 +672,15 @@ own_profile(Leg, #{proto := Protos}, Base) ->
             Base
     end.
 
-seen(_Leg, <<>>, M) ->
-    M;
-seen(Leg, Sdp, #{webrtc := W, proto := Protos} = M) ->
-    M#{
-        webrtc := W#{Leg => chappe_sip_sdp:webrtc(Sdp)},
-        proto := Protos#{Leg => proto(Sdp)}
-    }.
-
-%% the profile of an SDP's first live m-line
-proto(Sdp) ->
-    case
-        [
-            P
-         || #{port := Port, proto := P} <- element(
-                2, chappe_sip_sdp:parse(Sdp)
-            ),
-            Port =/= 0
-        ]
-    of
-        [P | _] -> P;
-        [] -> undefined
-    end.
-
 %% The offer on its way got no answer the call could take (the app's
 %% hook or rtpengine refused the far leg's): a hold it made goes back, as
 %% for a refused offer, and the music follows.
 -spec unanswered(state()) -> state().
 unanswered(M) ->
     chappe_sip_b2b_music:settle(
-        chappe_sip_b2b_hold:undo(M#{inactive := undefined})
+        chappe_sip_b2b_t38:undo(
+            chappe_sip_b2b_hold:undo(M#{inactive := undefined})
+        )
     ).
 
 %% The media state goes back to Old after a set_media/2 that failed (M,
