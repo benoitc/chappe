@@ -20,6 +20,7 @@
     media_relay_through_session/1,
     interpreter_primitives/1,
     recording_and_dtmf/1,
+    t38_passthrough_and_gateway/1,
     ws_media_relay_through_session/1,
     ws_blob_playback_over_mtu/1
 ]).
@@ -31,6 +32,7 @@ all() ->
         media_relay_through_session,
         interpreter_primitives,
         recording_and_dtmf,
+        t38_passthrough_and_gateway,
         ws_media_relay_through_session,
         ws_blob_playback_over_mtu
     ].
@@ -125,6 +127,105 @@ dtls_srtp_negotiation(_Config) ->
 
     {ok, _} = chappe_rtpengine:delete(chappe_rtpengine_e2e, #{
         call_id => CallId, from_tag => FromTag
+    }),
+    ok.
+
+%% Real Sipwise rtpengine T.38 passthrough (m=image udptl t38 without
+%% transport-protocol override) and T.38 <-> G.711 gateway (`T.38 => [decode]'
+%% rewrites a T.38 offer into G.711 audio and the audio answer back into T.38,
+%% then `T.38 => [stop]' returns to voice).
+t38_passthrough_and_gateway(_Config) ->
+    %% 1. T.38 passthrough
+    {CallId1, F1, T1} = tags(<<"t38-pass">>),
+    {ok, PassOff} = chappe_rtpengine:offer(chappe_rtpengine_e2e, #{
+        call_id => CallId1,
+        from_tag => F1,
+        sdp => t38_sdp(<<"198.51.100.1">>, 49170),
+        ice => remove
+    }),
+    PassOffSdp = chappe_rtpengine_ng:sdp(PassOff),
+    ?assertNotEqual(nomatch, binary:match(PassOffSdp, <<"udptl t38">>)),
+    {ok, PassAns} = chappe_rtpengine:answer(chappe_rtpengine_e2e, #{
+        call_id => CallId1,
+        from_tag => F1,
+        to_tag => T1,
+        sdp => t38_sdp(<<"198.51.100.2">>, 49172),
+        ice => remove
+    }),
+    PassAnsSdp = chappe_rtpengine_ng:sdp(PassAns),
+    ?assertNotEqual(nomatch, binary:match(PassAnsSdp, <<"udptl t38">>)),
+    {ok, _} = chappe_rtpengine:delete(chappe_rtpengine_e2e, #{
+        call_id => CallId1, from_tag => F1
+    }),
+
+    %% 2. T.38 <-> G.711 gateway
+    {CallId2, F2, T2} = tags(<<"t38-gw">>),
+    %% Establish initial audio call
+    {ok, _} = chappe_rtpengine:offer(chappe_rtpengine_e2e, #{
+        call_id => CallId2,
+        from_tag => F2,
+        sdp => sdp(<<"198.51.100.1">>, 40010, <<"RTP/AVP">>, []),
+        transport_protocol => <<"RTP/AVP">>,
+        ice => remove
+    }),
+    {ok, _} = chappe_rtpengine:answer(chappe_rtpengine_e2e, #{
+        call_id => CallId2,
+        from_tag => F2,
+        to_tag => T2,
+        sdp => sdp(<<"198.51.100.2">>, 40012, <<"RTP/AVP">>, []),
+        transport_protocol => <<"RTP/AVP">>,
+        ice => remove
+    }),
+    %% Re-INVITE with T.38 decoded to G.711 audio toward leg B
+    {ok, GwOff} = chappe_rtpengine:offer(chappe_rtpengine_e2e, #{
+        call_id => CallId2,
+        from_tag => F2,
+        to_tag => T2,
+        sdp => t38_sdp(<<"198.51.100.1">>, 49174),
+        transport_protocol => <<"RTP/AVP">>,
+        ice => remove,
+        t38 => [decode, fec, no_ecm]
+    }),
+    GwOffSdp = chappe_rtpengine_ng:sdp(GwOff),
+    ?assertNotEqual(nomatch, binary:match(GwOffSdp, <<"m=audio ">>)),
+    ?assertEqual(nomatch, binary:match(GwOffSdp, <<"udptl">>)),
+    %% Leg B answers G.711 audio; rtpengine rewrites answer back to T.38 for A
+    {ok, GwAns} = chappe_rtpengine:answer(chappe_rtpengine_e2e, #{
+        call_id => CallId2,
+        from_tag => F2,
+        to_tag => T2,
+        sdp => sdp(<<"198.51.100.2">>, 40012, <<"RTP/AVP">>, []),
+        ice => remove
+    }),
+    GwAnsSdp = chappe_rtpengine_ng:sdp(GwAns),
+    ?assertNotEqual(nomatch, binary:match(GwAnsSdp, <<"m=image ">>)),
+    ?assertNotEqual(nomatch, binary:match(GwAnsSdp, <<"udptl t38">>)),
+    %% Stop gateway and return to voice
+    {ok, VoiceOff} = chappe_rtpengine:offer(chappe_rtpengine_e2e, #{
+        call_id => CallId2,
+        from_tag => F2,
+        to_tag => T2,
+        sdp => sdp(<<"198.51.100.1">>, 40010, <<"RTP/AVP">>, []),
+        transport_protocol => <<"RTP/AVP">>,
+        ice => remove,
+        t38 => [stop]
+    }),
+    ?assertNotEqual(
+        nomatch, binary:match(chappe_rtpengine_ng:sdp(VoiceOff), <<"m=audio ">>)
+    ),
+    {ok, VoiceAns} = chappe_rtpengine:answer(chappe_rtpengine_e2e, #{
+        call_id => CallId2,
+        from_tag => F2,
+        to_tag => T2,
+        sdp => sdp(<<"198.51.100.2">>, 40012, <<"RTP/AVP">>, []),
+        transport_protocol => <<"RTP/AVP">>,
+        ice => remove
+    }),
+    ?assertNotEqual(
+        nomatch, binary:match(chappe_rtpengine_ng:sdp(VoiceAns), <<"m=audio ">>)
+    ),
+    {ok, _} = chappe_rtpengine:delete(chappe_rtpengine_e2e, #{
+        call_id => CallId2, from_tag => F2
     }),
     ok.
 
@@ -608,3 +709,25 @@ drain(Sock) ->
         {udp, Sock, _, _, _} -> drain(Sock)
     after 0 -> ok
     end.
+
+t38_sdp(IP, Port) ->
+    iolist_to_binary([
+        <<"v=0\r\n">>,
+        <<"o=- 1545997027 2 IN IP4 ">>,
+        IP,
+        <<"\r\n">>,
+        <<"s=fax\r\n">>,
+        <<"c=IN IP4 ">>,
+        IP,
+        <<"\r\n">>,
+        <<"t=0 0\r\n">>,
+        <<"m=image ">>,
+        integer_to_binary(Port),
+        <<" udptl t38\r\n">>,
+        <<"a=T38FaxVersion:0\r\n">>,
+        <<"a=T38MaxBitRate:14400\r\n">>,
+        <<"a=T38FaxRateManagement:transferredTCF\r\n">>,
+        <<"a=T38FaxMaxBuffer:200\r\n">>,
+        <<"a=T38FaxMaxDatagram:72\r\n">>,
+        <<"a=T38FaxUdpEC:t38UDPRedundancy\r\n">>
+    ]).

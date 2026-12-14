@@ -31,10 +31,15 @@ offered(_X, _Sdp, {move, _}, M) ->
 offered(_X, <<>>, _Keep, M) ->
     M#{undo := undefined};
 offered(X, Sdp, _Keep, #{hold := H} = M) ->
-    New = chappe_sip_sdp:on_hold(Sdp),
-    case maps:get(X, H) of
-        New -> M#{undo := undefined};
-        Old -> M#{hold := H#{X => New}, undo := {X, Old}}
+    case chappe_sip_sdp:is_t38(Sdp) of
+        true ->
+            M#{undo := undefined};
+        false ->
+            New = chappe_sip_sdp:on_hold(Sdp),
+            case maps:get(X, H) of
+                New -> M#{undo := undefined};
+                Old -> M#{hold := H#{X => New}, undo := {X, Old}}
+            end
     end.
 
 %% The offer on its way was answered and the call took the answer: the

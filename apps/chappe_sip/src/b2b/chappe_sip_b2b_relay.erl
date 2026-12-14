@@ -117,13 +117,21 @@ new_media(A) ->
 %% relay/2's own rewrite_sdp, notify, anchor_params and hold_music win
 %% over the ones given to create_b2bua/4
 with_opts(Opts, M) ->
-    Own = maps:with([rewrite_sdp, notify, anchor_params, hold_music], Opts),
+    Own = maps:with(
+        [rewrite_sdp, notify, anchor_params, hold_music, t38], Opts
+    ),
     maps:fold(fun with_opt/3, M, Own).
 
-with_opt(rewrite_sdp, F, M) -> M#{rewrite := chappe_sip_b2b_media:hook(F)};
-with_opt(notify, Pid, M) -> M#{notify := Pid};
-with_opt(anchor_params, P, M) -> M#{params := P};
-with_opt(hold_music, File, M) -> M#{hold_music := File}.
+with_opt(rewrite_sdp, F, M) ->
+    M#{rewrite := chappe_sip_b2b_media:hook(F)};
+with_opt(notify, Pid, M) ->
+    M#{notify := Pid};
+with_opt(anchor_params, P, M) ->
+    M#{params := P};
+with_opt(hold_music, File, M) ->
+    M#{hold_music := File};
+with_opt(t38, Opt, #{t38 := T} = M) ->
+    M#{t38 := chappe_sip_b2b_t38:set_opt(Opt, T)}.
 
 loop(#{a := A, b := B, refs := {RefA, RefB}, ref := Ref, pending := P} = S) ->
     HelperMon = helper_mon(P),
@@ -328,22 +336,10 @@ relayed(_Ref, _Result, S) ->
     S.
 
 %% the other leg answered X's offer, or refused it
-step({answer, X, Res}, {ok, Answer}, #{media := M} = S) ->
-    Y = other(X),
-    case chappe_sip_b2b_media:answer(Y, Answer, M) of
-        {ok, Out, M1} ->
-            _ = chappe_sip_res:send(
-                Res, 200, chappe_sip_b2b_hdr:sdp_reply(Out)
-            ),
-            S#{media := M1};
-        {reject, Code} ->
-            _ = chappe_sip_res:send(Res, Code, #{}),
-            %% the offer failed: a hold it made goes back
-            S#{media := chappe_sip_b2b_media:unanswered(M)}
-    end;
-step({answer, X, Res}, Error, S) ->
-    send_failure(Res, Error),
-    restore(other(X), S);
+step({answer, X, _} = Step, Result, S) ->
+    relay_answer_step(X, Step, Result, S);
+step({t38_gateway, X, _, _} = Step, Result, S) ->
+    relay_answer_step(X, Step, Result, S);
 %% X's offerless re-INVITE: the other leg's offer goes into X's 2xx, and
 %% the answer in X's ACK is awaited
 step({peer_offer, X, Res}, {ok, PeerOffer}, #{media := M} = S) ->
@@ -360,7 +356,7 @@ step({peer_offer, X, Res}, {ok, PeerOffer}, #{media := M} = S) ->
             S
     end;
 step({peer_offer, _X, Res}, Error, S) ->
-    send_failure(Res, Error),
+    chappe_sip_b2b_t38:send_failure(Res, Error),
     S;
 %% set_media/2: A's fresh offer goes to B
 step({switch_offer, From, Old}, {ok, AOffer}, #{media := M, b := B} = S) ->
@@ -418,14 +414,17 @@ restore(Y, #{media := M} = S) ->
     Last = chappe_sip_b2b:remote_sdp(maps:get(Y, S)),
     S#{media := chappe_sip_b2b_media:rejected(Y, Last, M)}.
 
-send_failure(Res, {error, #chappe_sip_error{status = St, reason = Reason}}) when
-    St >= 300
-->
-    _ = chappe_sip_res:send(Res, St, #{reason => Reason}),
-    ok;
-send_failure(Res, _Other) ->
-    _ = chappe_sip_res:send(Res, 500, #{reason => <<"Server Internal Error">>}),
-    ok.
+relay_answer_step(X, Step, Result, #{media := M} = S) ->
+    Peer = maps:get(other(X), S),
+    PeerLast = chappe_sip_b2b:remote_sdp(Peer),
+    case chappe_sip_b2b_t38:relay_step(Step, Result, PeerLast, M) of
+        {done, M1} ->
+            S#{media := M1};
+        {spawn, Next, Sdp, M1} ->
+            spawn_step(Next, fun() -> send_offer(modify, Peer, Sdp) end, S#{
+                media := M1
+            })
+    end.
 
 %% ---- set_media/2 and info/1 ----
 
@@ -437,7 +436,8 @@ handle_call(From, info, #{media := M, pending := P} = S) ->
         winner => maps:get(winner, S),
         parties => chappe_sip_b2b:parties(S),
         codecs => chappe_sip_b2b:codecs(S),
-        music => chappe_sip_b2b_music:playing(M)
+        music => chappe_sip_b2b_music:playing(M),
+        t38 => chappe_sip_b2b_t38:info(M)
     }),
     S;
 handle_call(From, {music, Leg, What}, #{media := M} = S) ->

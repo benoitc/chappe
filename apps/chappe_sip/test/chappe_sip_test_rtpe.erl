@@ -30,7 +30,7 @@ start(Collector) ->
         ]),
         {ok, Port} = inet:port(Sock),
         Self ! {rtpe_port, self(), Port},
-        loop(Sock, Collector)
+        loop(Sock, Collector, #{})
     end),
     Port =
         receive
@@ -65,20 +65,122 @@ marked(Sdp, Command) ->
     Tag = <<"a=rtpe-", (atom_to_binary(Command))/binary, ":">>,
     binary:match(Sdp, Tag) =/= nomatch.
 
-loop(Sock, Collector) ->
+loop(Sock, Collector, State) ->
     receive
         {udp, Sock, Ip, Port, Packet} ->
             [Cookie, Body] = binary:split(Packet, <<" ">>),
             {ok, Cmd} = chappe_rtpengine_bencode:decode(Body),
             ok = slow(Cmd),
             Collector ! {rtpe_cmd, Cmd},
-            Reply = chappe_rtpengine_bencode:encode_to_binary(reply(Cmd)),
+            {Resp, State1} = reply(Cmd, State),
+            Reply = chappe_rtpengine_bencode:encode_to_binary(Resp),
             ok = gen_udp:send(
                 Sock, Ip, Port, <<Cookie/binary, " ", Reply/binary>>
             ),
-            loop(Sock, Collector);
+            loop(Sock, Collector, State1);
         stop ->
             gen_udp:close(Sock)
+    end.
+
+reply(#{<<"x-fail">> := _}, State) ->
+    {#{<<"result">> => <<"error">>, <<"error-reason">> => <<"x-fail">>}, State};
+reply(#{<<"command">> := <<"offer">>, <<"sdp">> := Sdp} = Cmd, State) ->
+    case has(Sdp, <<"a=x-fail">>) of
+        true ->
+            {
+                #{
+                    <<"result">> => <<"error">>,
+                    <<"error-reason">> => <<"x-fail">>
+                },
+                State
+            };
+        false ->
+            CallId = maps:get(<<"call-id">>, Cmd, <<>>),
+            {Mode, OutSdp} = t38_offer(Sdp, maps:get(<<"T.38">>, Cmd, [])),
+            State1 = State#{CallId => Mode},
+            {
+                ok(
+                    via(OutSdp, Cmd),
+                    <<"offer">>,
+                    maps:get(<<"from-tag">>, Cmd, <<>>)
+                ),
+                State1
+            }
+    end;
+reply(#{<<"command">> := <<"answer">>, <<"sdp">> := Sdp} = Cmd, State) ->
+    CallId = maps:get(<<"call-id">>, Cmd, <<>>),
+    OutSdp = t38_answer(Sdp, maps:get(CallId, State, none)),
+    {
+        ok(via(OutSdp, Cmd), <<"answer">>, maps:get(<<"to-tag">>, Cmd, <<>>)),
+        State
+    };
+reply(#{<<"command">> := <<"delete">>} = Cmd, State) ->
+    CallId = maps:get(<<"call-id">>, Cmd, <<>>),
+    {#{<<"result">> => <<"ok">>}, maps:remove(CallId, State)};
+reply(Cmd, State) ->
+    {reply(Cmd), State}.
+
+t38_offer(Sdp, Flags) when is_list(Flags) ->
+    case
+        {
+            lists:member(<<"decode">>, Flags),
+            lists:member(<<"force">>, Flags),
+            lists:member(<<"stop">>, Flags)
+        }
+    of
+        {true, _, _} -> {decode, fake_audio_sdp(Sdp, <<"decode">>)};
+        {_, true, _} -> {force, fake_t38_sdp(Sdp, <<"force">>)};
+        {_, _, true} -> {none, Sdp};
+        _ -> {none, Sdp}
+    end;
+t38_offer(Sdp, _Flags) ->
+    {none, Sdp}.
+
+t38_answer(Sdp, decode) ->
+    case chappe_sip_sdp:is_t38(Sdp) orelse chappe_sip_sdp:t38_rejected(Sdp) of
+        true -> Sdp;
+        false -> fake_t38_sdp(Sdp, <<"decode">>)
+    end;
+t38_answer(Sdp, force) ->
+    case chappe_sip_sdp:is_t38(Sdp) of
+        true -> fake_audio_sdp(Sdp, <<"force">>);
+        false -> Sdp
+    end;
+t38_answer(Sdp, _Mode) ->
+    Sdp.
+
+fake_audio_sdp(Sdp, Tag) ->
+    O = origin_line(Sdp),
+    iolist_to_binary([
+        <<"v=0\r\n">>,
+        O,
+        <<"\r\ns=-\r\nc=IN IP4 127.0.0.1\r\nt=0 0\r\n">>,
+        <<"m=audio 40000 RTP/AVP 0 8\r\n">>,
+        <<"a=rtpmap:0 PCMU/8000\r\na=rtpmap:8 PCMA/8000\r\na=sendrecv\r\n">>,
+        <<"a=rtpe-t38:">>,
+        Tag,
+        <<"\r\n">>
+    ]).
+
+fake_t38_sdp(Sdp, Tag) ->
+    O = origin_line(Sdp),
+    iolist_to_binary([
+        <<"v=0\r\n">>,
+        O,
+        <<"\r\ns=-\r\nc=IN IP4 127.0.0.1\r\nt=0 0\r\n">>,
+        <<"m=image 49170 udptl t38\r\n">>,
+        <<"a=T38FaxVersion:0\r\na=T38MaxBitRate:14400\r\n">>,
+        <<"a=T38FaxRateManagement:transferredTCF\r\n">>,
+        <<"a=T38FaxUdpEC:t38UDPRedundancy\r\n">>,
+        <<"a=rtpe-t38:">>,
+        Tag,
+        <<"\r\n">>
+    ]).
+
+origin_line(Sdp) ->
+    case chappe_sip_sdp:origin(Sdp) of
+        undefined -> <<"o=- 1 1 IN IP4 127.0.0.1">>;
+        O -> <<"o=", O/binary>>
     end.
 
 reply(#{<<"x-fail">> := _}) ->

@@ -279,6 +279,11 @@
 %%                            2xx) is one without the option; see also
 %%                            set_conference/3. Not a boolean: as a bad
 %%                            from
+%%   t38                   => passthrough (default) | reject | gateway | force
+%%                            | #{mode => ..., immediate => boolean(),
+%%                                fallback => boolean(), flags => [atom()]}:
+%%                            T.38 fax relay and rtpengine T.38/G.711
+%%                            gateway policy (see chappe_sip_b2b_t38).
 %%   notify                => pid(): gets {chappe_sip_b2b, Ref, Event}.
 %%                            While B rings it also gets, per branch:
 %%                            {b_request, #{call_id, uri, method, cseq,
@@ -332,9 +337,17 @@ create_b2bua(Req, Res, Uri, Opts) ->
 check_music(Req, Res, Uri, Opts) ->
     case chappe_sip_b2b_music:valid(Opts) of
         true ->
-            check_privacy(Req, Res, Uri, with_call_ref(Req, Opts));
+            check_t38(Req, Res, Uri, Opts);
         false ->
             chappe_sip_b2b_fork:refuse(Res, {bad_option, hold_music}, Opts)
+    end.
+
+check_t38(Req, Res, Uri, Opts) ->
+    case chappe_sip_b2b_t38:valid(Opts) of
+        true ->
+            check_privacy(Req, Res, Uri, with_call_ref(Req, Opts));
+        false ->
+            chappe_sip_b2b_fork:refuse(Res, {bad_option, t38}, Opts)
     end.
 
 %% the call the B2BUA serves: the app's call_ref, else the request's

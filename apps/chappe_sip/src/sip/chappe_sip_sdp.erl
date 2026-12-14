@@ -22,6 +22,7 @@
 -export([set_direction/2, set_directions/3, inactive_audio/1]).
 -export([answered/2, codecs/2]).
 -export([formats/1, split_codec/1, prefer_wideband/1]).
+-export([is_t38/1, t38_rejected/1, t38_params/1]).
 
 -export_type([media/0]).
 
@@ -639,3 +640,17 @@ section_codecs(Fmts, Lines) ->
         Name <- [maps:get(F, Written, static(F))],
         Name =/= undefined
     ].
+
+%% Whether Sdp carries a live (port not 0) ITU-T T.38 image media line.
+-spec is_t38(iodata()) -> boolean().
+is_t38(Sdp) -> chappe_sip_b2b_t38:is_t38(Sdp).
+
+%% Whether Sdp refused T.38 with port 0 (`m=image 0 udptl t38') and carries
+%% no live T.38 stream.
+-spec t38_rejected(iodata()) -> boolean().
+t38_rejected(Sdp) -> chappe_sip_b2b_t38:t38_rejected(Sdp).
+
+%% ITU-T T.38 attributes (`a=T38...') from the first live T.38 section of
+%% Sdp, or undefined when Sdp has no live T.38 stream.
+-spec t38_params(iodata()) -> map() | undefined.
+t38_params(Sdp) -> chappe_sip_b2b_t38:t38_params(Sdp).
