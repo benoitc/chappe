@@ -31,6 +31,7 @@ init(top) ->
         [
             sup(chappe_audio_rtp_sup, chappe_audio_rtp),
             sup(chappe_audio_ep_sup, chappe_audio_ep),
+            sup(chappe_audio_rtt_sup, chappe_audio_rtt),
             #{
                 id => chappe_audio_pg,
                 start => {pg, start_link, [chappe_audio_pg:scope()]}
