@@ -79,13 +79,21 @@
 -spec start(#{
     esl_port => inet:port_number(),
     esl_ip => inet:ip_address(),
-    esl_allow => [string() | binary()]
+    esl_allow => [string() | binary()],
+    native_ip => inet:ip_address() | string() | binary(),
+    native_advertise => inet:ip_address() | string() | binary(),
+    native_ports => {inet:port_number(), inet:port_number()}
 }) -> ok | {error, term()}.
 start(Opts) ->
-    ok = install(),
-    case maps:find(esl_port, Opts) of
-        {ok, Port} -> listen(Port, listener_opts(Opts));
-        error -> ok
+    case chappe_mrf_ep_native_sdp:configure(Opts) of
+        ok ->
+            ok = install(),
+            case maps:find(esl_port, Opts) of
+                {ok, Port} -> listen(Port, listener_opts(Opts));
+                error -> ok
+            end;
+        {error, _} = Err ->
+            Err
     end.
 
 %% Listen for FreeSWITCH outbound sockets on Port.
@@ -214,6 +222,7 @@ connect_caller(Req, Res, Opts) ->
     backend,
     rate,
     ip,
+    advertise,
     ports,
     tts,
     node,
@@ -961,7 +970,7 @@ native_ep_args(Id, Owner, Rate, Opts) ->
         call_ref => maps:get(call_ref, Opts, undefined),
         tts => maps:get(tts, Opts, undefined)
     },
-    maps:merge(Base, maps:with([ip, ports, linger], Opts)).
+    maps:merge(Base, maps:with([ip, advertise, ports, linger], Opts)).
 
 native_b2b_opts(Rate, Notify, Opts) ->
     AP0 = maps:get(anchor_params, Opts, #{}),

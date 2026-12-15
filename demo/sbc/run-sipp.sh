@@ -8,8 +8,8 @@
 # hangs up. Run it while `make demo` is up; watch the demo's log.
 #
 # Usage: demo/sbc/run-sipp.sh [CALLEE]
-#   CALLEE   who alice calls (default bob); 1000, 1001 or 1002 calls the
-#            FreeSWITCH pool and plays no bob
+#   CALLEE   who alice calls (default bob); 1000, 1001 or 1002 calls a
+#            native media extension and plays no bob
 set -eu
 
 HERE=$(cd "$(dirname "$0")" && pwd)

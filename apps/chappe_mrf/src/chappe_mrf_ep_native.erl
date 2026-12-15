@@ -23,8 +23,11 @@
     owner :: pid(),
     owner_mon :: reference(),
     rate = 8000 :: 8000 | 16000 | 48000,
-    ip = {127, 0, 0, 1} :: inet:ip_address(),
-    ports = undefined :: {inet:port_number(), inet:port_number()} | undefined,
+    net :: #{
+        ip := inet:ip_address(),
+        advertise := inet:ip_address(),
+        ports := {inet:port_number(), inet:port_number()} | undefined
+    },
     linger = ?LINGER :: timeout(),
     audio :: pid() | undefined,
     audio_mon :: reference() | undefined,
@@ -110,8 +113,7 @@ init(#{id := Id, owner := Owner} = Args) ->
                 owner = Owner,
                 owner_mon = monitor(process, Owner),
                 rate = maps:get(rate, Args, 8000),
-                ip = maps:get(ip, Args, default_ip()),
-                ports = maps:get(ports, Args, default_ports()),
+                net = chappe_mrf_ep_native_sdp:endpoint_net(Args),
                 linger = maps:get(linger, Args, ?LINGER),
                 events = maps:get(events, Args, []),
                 call_ref = maps:get(call_ref, Args, undefined),
@@ -124,9 +126,13 @@ init(#{id := Id, owner := Owner} = Args) ->
 waiting(
     {call, From},
     {loop_offer, Token, Offer},
-    #state{token = Token, rate = Rate, ip = Ip, ports = Ports} = Data
+    #state{
+        token = Token,
+        rate = Rate,
+        net = #{ip := Ip, advertise := Adv, ports := Ports}
+    } = Data
 ) ->
-    case chappe_mrf_ep_native_sdp:open_audio(Offer, Rate, Ip, Ports) of
+    case chappe_mrf_ep_native_sdp:open_audio(Offer, Rate, Ip, Adv, Ports) of
         {ok, Audio, Answer} ->
             ok = chappe_mrf_registry:delete({ep_loop, Token}),
             Mon = monitor(process, Audio),
@@ -175,10 +181,15 @@ ready(info, {chappe_sip_b2b, music_to_peer, {ended, Why}}, Data) ->
 ready(
     info,
     {chappe_sip_dialog, D, Ev, Req, Res},
-    #state{uas_dialog = D, audio = Audio, rate = Rate, ip = Ip}
+    #state{
+        uas_dialog = D,
+        audio = Audio,
+        rate = Rate,
+        net = #{advertise := Adv}
+    }
 ) when Ev =:= modify; Ev =:= update ->
     ok = chappe_mrf_ep_native_sdp:reoffer(
-        Ev, Req, Res, Audio, #{rate => Rate, ip => Ip}
+        Ev, Req, Res, Audio, #{rate => Rate, advertise => Adv}
     ),
     keep_state_and_data;
 ready(info, {chappe_sip_dialog, D, destroy, _}, #state{uas_dialog = D} = Data) ->
@@ -529,15 +540,3 @@ info_map(State, Data) ->
         dialog => Data#state.dialog,
         bridged => Data#state.handed
     }.
-
-default_ip() ->
-    case application:get_env(chappe_mrf, native_ip) of
-        {ok, Ip} when is_tuple(Ip) -> Ip;
-        _ -> {127, 0, 0, 1}
-    end.
-
-default_ports() ->
-    case application:get_env(chappe_mrf, native_ports) of
-        {ok, {Lo, Hi}} when is_integer(Lo), is_integer(Hi) -> {Lo, Hi};
-        _ -> undefined
-    end.

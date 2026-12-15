@@ -7,17 +7,19 @@ whether rtpengine anchors the media, and keeps Kamailio and itself pinging
 each other with OPTIONS. Use it to see the SBC features work end to end
 before you build your own.
 
-It also fronts a pool of two FreeSWITCH nodes: `1000` echoes, `1001` plays
-a tone and `1002` joins a conference. `2000` is an IVR built on chappe_mrf:
-a menu that calls bob, echoes, puts you on hold with music, or puts you in
-a conference on chappe_mix or on FreeSWITCH, and takes a message. `1003` and `1004` are two HD (16 kHz)
-conference rooms, one on chappe_mix and one on FreeSWITCH, that take
-REFERs to add and remove members. `1005` is an HD room on chappe_mix that
-asks for a PIN first.
+By default, **no FreeSWITCH container is started**. `1000` echoes, `1001`
+plays a 440 Hz tone and `1002` joins a conference natively on `chappe_audio_ep`
+and `chappe_mix`. `2000` is a native IVR built on `chappe_mrf`: a menu that
+calls bob, echoes, puts you on hold with music, taps your live audio level,
+puts you in a conference, and takes a message. `1003` (`demo-hd`) and `1005`
+(`demo-hd-pin`, PIN `4321`) are HD (16 kHz) rooms on `chappe_mix` with native
+PIN gating and native SIP UAC REFER add/remove. Set `DEMO_FS=1` to also start
+the optional `fs1` and `fs2` FreeSWITCH containers (for `1004` `demo-hd-fs`
+and A/B quality comparison).
 
-The node runs in the foreground of `make demo` on your machine; rtpengine,
-Kamailio and the FreeSWITCH nodes fs1 and fs2 run in docker
-(`docker-compose.yml`). The node's code is one module,
+The node runs in the foreground of `make demo` on your machine; only
+`rtpengine` and `kamailio` run in docker by default (`docker-compose.yml`,
+with `fs1` and `fs2` behind the `fs` profile). The node's code is one module,
 `src/demo_sbc.erl`; its settings, users and passwords are in `demo.config`.
 
 ## Start it
@@ -29,15 +31,20 @@ make demo
 You should see:
 
 ```
-demo: demo up: SIP 127.0.0.1:5060, WS 5066, page http://localhost:5067/
+demo: demo up (native (no FreeSWITCH)): SIP 127.0.0.1:5060, WS 5066, page http://localhost:5067/
 demo: peer kamailio is up
-demo: FreeSWITCH fs1 is up
-demo: peer fs1 is up
 ```
 
-Each FreeSWITCH node is seen twice, under one name: as a chappe_esl node
-(`FreeSWITCH fs1 is up`, its event socket and load) and as a chappe_sip peer
-(`peer fs1 is up`, its OPTIONS).
+To also start the optional FreeSWITCH pool (`fs1` and `fs2`, for `1004`
+`demo-hd-fs`, IVR option `4` on `mod_conference`, and `demo_sbc:nodes/0`):
+
+```sh
+DEMO_FS=1 make demo
+```
+
+With `DEMO_FS=1`, each FreeSWITCH node is seen twice, under one name: as a
+chappe_esl node (`FreeSWITCH fs1 is up`, its event socket and load) and as a
+chappe_sip peer (`peer fs1 is up`, its OPTIONS).
 
 To listen on another address (to call from your phone on the LAN), set
 `DEMO_IP` to your machine's LAN address; rtpengine then advertises it too:
@@ -100,21 +107,14 @@ The mode comes from `chappe_sip_media:bypass/2`:
 
 Hang up from either side: the other side gets the BYE, with its Reason.
 
-## Call the FreeSWITCH pool
+## Call the native media extensions (and optional FreeSWITCH pool)
 
-Call `1000` (echo), `1001` (a tone) or `1002` (a conference) from any
-phone. chappe_esl picks the node with the fewest sessions, the call goes to
-its SIP address with an `X-Chappe-Call` header, and the node's
-CHANNEL_CREATE event brings that header back, so the demo knows the
-FreeSWITCH channel of the call:
+Call `1000` (native 16 kHz echo), `1001` (native 440 Hz tone) or `1002`
+(`demo-native` 8 kHz conference on `chappe_mix`) from any phone. No
+FreeSWITCH container is required.
 
-```
-demo: call 3f2a...@... alice -> 1000 up, media anchor
-demo: call 3f2a...@... is channel 86bb4fb3-... on fs1
-```
-
-These calls are always anchored: FreeSWITCH sends its media to rtpengine
-inside docker, and rtpengine to your phone.
+With `DEMO_FS=1 make demo`, the optional `fs1` and `fs2` FreeSWITCH pool is
+also started for `1004` (`demo-hd-fs`) and A/B testing:
 
 ```erlang
 demo_sbc:calls().
@@ -146,20 +146,19 @@ demo_sbc:resume(fs2).
 
 ## Call the IVR
 
-Dial `2000` from any phone. chappe_mrf bridges the call, anchored in
-rtpengine, to a FreeSWITCH node; the node's `mrf` extension hands the
-channel back to the demo over its event socket, and the demo plays the menu
-and waits for a digit:
+Dial `2000` from any phone. `chappe_mrf` anchors the call in rtpengine
+against a native 16 kHz `chappe_audio_ep` endpoint (no FreeSWITCH), plays the
+menu and waits for a digit:
 
 | digit | what happens |
 |-------|--------------|
-| 1 | bob's phone rings; once he answers, the IVR's channel goes and you talk to bob; while bob holds, you hear music from rtpengine |
-| 2 | you move to a new FreeSWITCH endpoint that echoes you |
+| 1 | bob's phone rings; once he answers, the IVR endpoint goes and you talk to bob; while bob holds, you hear music from rtpengine |
+| 2 | you move to a second native endpoint that echoes you |
 | 3 | you join `demo-native`, a conference on chappe_mix behind rtpengine |
-| 4 | you enter the PIN `1234` and join `demo-fs`, a mod_conference room |
+| 4 | you enter the PIN `1234` and join `demo-pin` (or `demo-fs` with `DEMO_FS=1`) |
 | 7 | you are on hold for 10 s with music from rtpengine, then the menu again |
-| 8 | you speak for 10 s while the demo prints your level, from a fork into chappe_audio |
-| 9 | you leave a message after the beep and press `#` (or stay silent for 5 s); it is recorded at 16 kHz, plays back, then the menu again. The whole exchange is also recorded in stereo: you on the left, the prompt and the playback on the right |
+| 8 | you speak for 10 s while the demo taps live PCM frames and prints your level |
+| 9 | you leave a message after the beep and press `#` (or stay silent for 5 s); it is recorded at 16 kHz into `chappe_audio_store`, plays back, then the menu again. The whole exchange is also recorded in stereo |
 
 The prompts are spoken by macOS `say` when it is there (a tone each
 otherwise), written at 16 kHz to `_build/demo-media`, which is `/media`
