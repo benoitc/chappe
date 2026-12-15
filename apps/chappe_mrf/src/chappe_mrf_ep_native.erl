@@ -42,7 +42,8 @@
     play_label = <<>> :: binary(),
     play_ref :: reference() | undefined,
     session_rec :: {binary(), boolean()} | undefined,
-    tts :: fun((binary(), map()) -> term()) | undefined
+    tts :: fun((binary(), map()) -> term()) | undefined,
+    dsp = #{} :: map()
 }).
 -type state() :: #state{}.
 
@@ -167,36 +168,38 @@ ready({call, From}, {held, Req}, #state{held = Held} = Data) ->
 ready({call, From}, {media, Cmd}, Data) ->
     {Reply, Data1} = handle_media(Cmd, Data),
     {keep_state, Data1, [{reply, From, Reply}]};
-ready({call, From}, {ctl, Cmd}, #state{audio = Audio}) ->
-    {keep_state_and_data, [{reply, From, handle_ctl(Cmd, Audio)}]};
+ready({call, From}, {ctl, Cmd}, Data) ->
+    {Reply, Data1} = dispatch_ctl(Cmd, Data),
+    {keep_state, Data1, [{reply, From, Reply}]};
 ready(cast, {loop_dialog, Token, D}, #state{token = Token} = Data) ->
     {keep_state, Data#state{uas_dialog = D}};
 ready(cast, {loop_failed, Token}, #state{token = Token} = Data) ->
     hungup(<<"CALL_REJECTED">>, Data);
 ready(info, {chappe_audio_ep, Audio, Msg}, #state{audio = Audio} = Data) ->
     audio_msg(Msg, Data);
+ready(info, {chappe_dsp, _W, Ev}, #state{audio = Audio, dsp = Dsp} = Data) ->
+    Dsp1 = chappe_mrf_ep_native_dsp:on_event(
+        Ev, Audio, Dsp, fun(E) -> notify(Data, E) end
+    ),
+    {keep_state, Data#state{dsp = Dsp1}};
 ready(info, {chappe_sip_b2b, music_to_peer, {ended, Why}}, Data) ->
     _ = Data#state.held andalso notify(Data, {unheld, Why}),
     {keep_state, Data#state{held = false}};
 ready(
-    info,
-    {chappe_sip_dialog, D, Ev, Req, Res},
-    #state{
-        uas_dialog = D,
-        audio = Audio,
-        rate = Rate,
-        net = #{advertise := Adv}
-    }
-) when Ev =:= modify; Ev =:= update ->
+    info, {chappe_sip_dialog, D, Ev, Req, Res}, #state{uas_dialog = D} = Data
+) when
+    Ev =:= modify; Ev =:= update
+->
+    #{advertise := Adv} = Data#state.net,
     ok = chappe_mrf_ep_native_sdp:reoffer(
-        Ev, Req, Res, Audio, #{rate => Rate, advertise => Adv}
+        Ev, Req, Res, Data#state.audio, #{
+            rate => Data#state.rate, advertise => Adv
+        }
     ),
     keep_state_and_data;
 ready(info, {chappe_sip_dialog, D, destroy, _}, #state{uas_dialog = D} = Data) ->
     hungup(<<"NORMAL_CLEARING">>, Data#state{uas_dialog = undefined});
-ready(
-    info, {'DOWN', Mon, process, _Pid, _Why}, #state{audio_mon = Mon} = Data
-) ->
+ready(info, {'DOWN', Mon, process, _Pid, _Why}, #state{audio_mon = Mon} = Data) ->
     hungup(<<"MEDIA_GONE">>, Data#state{
         audio = undefined, audio_mon = undefined
     });
@@ -340,6 +343,12 @@ start_session_rec(
 start_session_rec(_Path, _Opts, Data) ->
     {{error, already_recording}, Data}.
 
+dispatch_ctl({dsp, Req}, #state{audio = Audio, rate = Rate, dsp = Dsp} = Data) ->
+    {Reply, Dsp1} = chappe_mrf_ep_native_dsp:ctl(Req, Audio, Rate, Dsp),
+    {Reply, Data#state{dsp = Dsp1}};
+dispatch_ctl(Cmd, #state{audio = Audio} = Data) ->
+    {handle_ctl(Cmd, Audio), Data}.
+
 handle_ctl({send_dtmf, Digits}, Audio) ->
     chappe_audio_ep:send_dtmf(Audio, Digits);
 handle_ctl({set_mute, Dir, Bool}, Audio) ->
@@ -409,10 +418,12 @@ teardown(Data) ->
         end,
     Data1#state{uas_dialog = undefined, dialog = undefined}.
 
-stop_audio_and_rec(#state{audio = undefined} = Data) ->
-    Data;
-stop_audio_and_rec(#state{audio = Audio, audio_mon = Mon} = Data) ->
-    {_, Data1} = finish_session_rec(Data),
+stop_audio_and_rec(#state{audio = undefined, dsp = Dsp} = Data) ->
+    Dsp1 = chappe_mrf_ep_native_dsp:cleanup(undefined, Dsp),
+    Data#state{dsp = Dsp1};
+stop_audio_and_rec(#state{audio = Audio, audio_mon = Mon, dsp = Dsp} = Data) ->
+    Dsp1 = chappe_mrf_ep_native_dsp:cleanup(Audio, Dsp),
+    {_, Data1} = finish_session_rec(Data#state{dsp = Dsp1}),
     _ = Mon =/= undefined andalso demonitor(Mon, [flush]),
     _ = chappe_audio_ep:stop(Audio),
     Data1#state{audio = undefined, audio_mon = undefined}.

@@ -17,6 +17,7 @@ RUN printf 'Acquire::Retries "3";\nAcquire::http::Timeout "30";\nAcquire::https:
         timeout 300 apt-get update \
         && timeout 900 apt-get install -y --no-install-recommends \
             autoconf automake libtool pkg-config libssl-dev cmake rsync \
+            libspandsp-dev libtiff-dev \
         && break; \
         [ "$i" -lt 3 ] || exit 1; sleep $((i * 15)); \
     done \

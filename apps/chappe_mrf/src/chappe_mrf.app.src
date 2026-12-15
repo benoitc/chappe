@@ -13,7 +13,9 @@
         chappe_mrf_conf_sup
     ]},
     {mod, {chappe_mrf_app, []}},
-    {applications, [kernel, stdlib, chappe_sip, chappe_esl, chappe_audio]},
+    {applications, [
+        kernel, stdlib, chappe_sip, chappe_esl, chappe_audio, chappe_dsp
+    ]},
     {optional_applications, [chappe_esl]},
     %% esl_port: the port of the listener the FreeSWITCH dialplan `socket'
     %% application connects back to (started with the app when set);

@@ -49,6 +49,7 @@ under chappe_esl's supervisor.
 | `chappe_mrf_ep_fs` | FreeSWITCH endpoint process: waits for its outbound ESL socket, answers, relays events to the owner. |
 | `chappe_mrf_ep_native` | Native endpoint process: terminates a loopback SIP dialog (`mrf-ep-<token>`) against a `chappe_audio_ep` worker. |
 | `chappe_mrf_ep_native_ops` | Caller-side playback, recording, and optional TTS callback operations on native endpoints. |
+| `chappe_mrf_ep_native_dsp` | Native endpoint DSP wiring (`chappe_dsp`): supervisory tone detection, fax CNG/CED detection, ITU-T V.18 textphones, and Group 3 audio softfax (`rxfax`/`txfax`). |
 | `chappe_mrf_ep_native_sdp` | SDP negotiation, re-INVITE handling, and source/URI normalization for native endpoints. |
 | `chappe_mrf_play_collect` | Pure DTMF play-and-collect FSM and native endpoint runner (`chappe_mrf:play_collect/2`). |
 | `chappe_mrf_hold` | Music on hold of an endpoint: the music `hold/2` plays, and what each request does to a hold the endpoint keeps (rtpengine plays it through `chappe_sip_b2b:music_to_peer/2`). |

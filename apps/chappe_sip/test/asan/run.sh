@@ -108,7 +108,7 @@ docker run --rm "${sec[@]}" \
     # public and fetch over the network
     rsync -a --delete \
         --exclude=.git --exclude=_build --exclude=c_src/build \
-        --exclude=priv/lib \
+        --exclude=priv/lib --exclude=priv/bin \
         /host/ /work/
     cd /work
     exec apps/chappe_sip/test/asan/in_container.sh
