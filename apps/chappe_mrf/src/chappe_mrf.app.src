@@ -5,7 +5,7 @@
     {description,
         "Media resource function: IVR, bridging and conferences on "
         "FreeSWITCH, rtpengine and chappe_mix"},
-    {vsn, "0.1.0"},
+    {vsn, "0.2.0"},
     {registered, [
         chappe_mrf_sup,
         chappe_mrf_registry,

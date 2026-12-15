@@ -6,6 +6,8 @@ says how apps are released.
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-15
+
 ### Breaking
 
 - A fork stream opened without a format now expects 16000 Hz mono, the
@@ -16,6 +18,18 @@ says how apps are released.
 
 ### New
 
+- Native bidirectional RTP endpoints (`chappe_audio_ep`): play WAV files,
+  playlists, in-memory buffers and streaming PCM chunks, synthesize tones
+  and silence (including ETSI and French cadences), exchange RFC 4733
+  DTMF digits, record mono or stereo audio to the recording store with
+  silence detection, echo incoming audio, tap live PCM frames and attach
+  a per-frame detector hook over PCMA, PCMU, L16/16000 and L16/48000 (two
+  10 ms RTP packets per 20 ms tick at 48 kHz).
+- Pure-Erlang RFC 4103 Real-Time Text (`chappe_audio:rtt/1`,
+  `chappe_audio_rtt`, `chappe_audio_rtt_codec`): sends and receives T.140
+  UTF-8 text over RFC 2198 RED redundancy on UDP RTP with 300 ms / 30 cps
+  pacing, trailing redundancy flushes (RFC 4103 section 5.2), lossless
+  recovery within the redundancy window and `U+FFFD` loss markers.
 - The RTP receiver decodes 16-bit linear audio (L16) at the rate its SDP
   gives, 16 kHz for an HD call, besides PCMU and PCMA. A process that takes
   its audio is told the rate before the first frame, and a payload that

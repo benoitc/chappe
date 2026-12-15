@@ -46,9 +46,9 @@ tags. Read this page when you cut a release or publish an app.
 
    ```erlang
    {deps, [
-       {chappe_sip, "~> 0.3.0"},
-       {chappe_esl, "~> 0.2.0"},
-       {chappe_audio, "~> 0.1.0"}
+       {chappe_sip, "~> 0.4.0"},
+       {chappe_esl, "~> 0.3.0"},
+       {chappe_audio, "~> 0.2.0"}
    ]}.
    ```
 
