@@ -1,0 +1,29 @@
+%% Copyright 2026 Benoit Chesneau
+%% SPDX-License-Identifier: Apache-2.0
+
+{application, chappe_dsp, [
+    {description,
+        "Telephony DSP leaf app on libspandsp: tones, fax tones, ITU-T V.18 "
+        "textphones, and Group 3 / T.38 softfax"},
+    {vsn, "0.1.0"},
+    {registered, [
+        chappe_dsp_sup,
+        chappe_dsp_worker_sup
+    ]},
+    {mod, {chappe_dsp_app, []}},
+    {applications, [kernel, stdlib]},
+    {env, []},
+    {licenses, ["Apache-2.0"]},
+    {links, [{"GitHub", "https://github.com/benoitc/chappe"}]},
+    {files, [
+        "src",
+        "c_src/build.sh",
+        "c_src/chappe_dsp_compat.h",
+        "c_src/chappe_dsp_port.c",
+        "rebar.config",
+        "README.md",
+        "LICENSE",
+        "NOTICE",
+        "CHANGELOG.md"
+    ]}
+]}.

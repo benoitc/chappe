@@ -66,7 +66,7 @@ copy_app() {  # copy_app <app> <dest>: the sources, without build output
     mkdir -p "$2"
     tar -C "$ROOT/apps/$1" --exclude=_build --exclude=_checkouts --exclude=doc \
         --exclude=rebar.lock --exclude=./c_src/build --exclude=./priv/lib \
-        -cf - . | tar -C "$2" -xf -
+        --exclude=./priv/bin -cf - . | tar -C "$2" -xf -
 }
 
 WORK="$(mktemp -d)"
@@ -132,7 +132,7 @@ echo "  files:"
     -maxdepth 2) | sort | sed 's/^/    /'
 
 if [ -f "$X/contents/c_src/build.sh" ]; then
-    echo "--- $APP: the NIF from the package"
+    echo "--- $APP: native build from the package"
     # outside any git tree, with git hidden, run as the pre_hooks of
     # rebar.config runs it (so its mode must survive the package)
     SRC="$WORK/hexuser/$APP"
@@ -146,7 +146,11 @@ if [ -f "$X/contents/c_src/build.sh" ]; then
     if command -v unshare >/dev/null 2>&1 && unshare -rn true 2>/dev/null; then
         NONET="unshare -rn"
     fi
-    (cd "$SRC" && env -u SKIP_ENGINE_BUILD PATH="$WORK/nogit:$PATH" \
+    (cd "$SRC" && env -u SKIP_ENGINE_BUILD -u SKIP_DSP_BUILD PATH="$WORK/nogit:$PATH" \
         GIT_CEILING_DIRECTORIES="$WORK" $NONET ./c_src/build.sh)
-    ls -l "$SRC"/priv/lib/*.so
+    if ls "$SRC"/priv/lib/*.so >/dev/null 2>&1; then
+        ls -l "$SRC"/priv/lib/*.so
+    else
+        ls -l "$SRC"/priv/bin/*
+    fi
 fi

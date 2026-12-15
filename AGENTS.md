@@ -28,6 +28,10 @@ apps/chappe_audio/       Audio intake, native RTP media endpoints, RFC 4103
                          for mod_audio_fork and mod_audio_stream, SIPREC RTP
                          intake, chappe_audio_ep, chappe_audio_rtt. SIP-free.
                          Facade module: chappe_audio.
+apps/chappe_dsp/         Telephony DSP leaf app on libspandsp and libtiff in an
+                         isolated C port: European/US tones, fax CNG/CED,
+                         ITU-T V.18 textphones, Group 3 / T.38 softfax, UDPTL.
+                         SIP-free. Facade module: chappe_dsp.
 apps/chappe_cluster/     Ownership across a cluster on Ra (Raft): fenced
                          leases, a small KV with watches, singletons, one
                          Ra group per region. SIP-free. Facade module:
@@ -50,8 +54,8 @@ scripts/                 compliance.escript and compliance/ (requirement
 ```
 
 Layers: leaf (chappe_rtpengine, chappe_mix, chappe_esl, chappe_audio,
-chappe_cluster; see `docs/decisions/0003-leaf-apps.md`), core (chappe_sip),
-orchestration (chappe_mrf). See `docs/architecture.md`.
+chappe_dsp, chappe_cluster; see `docs/decisions/0003-leaf-apps.md`), core
+(chappe_sip), orchestration (chappe_mrf). See `docs/architecture.md`.
 
 Inside the umbrella the apps reference each other by name (no fetched cross
 deps). External deps (`livery`, `ws`, `ra`, `hlc`, `instrument`) are git/hex. Each app is published to hex
@@ -249,7 +253,8 @@ Last checked: 2026-12-15.
 | RFC 3711 SRTP, RFC 4568 SDES | SRTP on the recording server's legs (rtpengine terminates SRTP everywhere else) | `chappe_audio_srtp`, `chappe_sip_sdes` |
 | RFC 4733 DTMF events (updated by RFC 4734, RFC 5244) | telephone-event forwarding in the mixer and native endpoints | `chappe_mix_room`, `chappe_mix_leg`, `chappe_audio_dtmf`, `chappe_audio_ep` |
 | RFC 4103 Real-Time Text (obsoletes RFC 2793), RFC 2198 RED | pure-Erlang T.140 over RED UDP RTP worker and `m=text` SDP negotiation | `chappe_audio_rtt`, `chappe_audio_rtt_codec`, `chappe_sip_rtt_sdp` |
-| ITU-T T.38 Annex D (UDPTL over SIP/SDP) | B2BUA T.38 re-INVITE relay, 488/port-0 fallback, rtpengine T.38/G.711 gateway | `chappe_sip_b2b_t38`, `chappe_rtpengine_ng` |
+| ITU-T T.38 Annex D (UDPTL over SIP/SDP) | B2BUA T.38 re-INVITE relay, 488/port-0 fallback, rtpengine T.38/G.711 gateway, UDPTL PER codec and T.38 terminal softfax | `chappe_sip_b2b_t38`, `chappe_rtpengine_ng`, `chappe_dsp_udptl`, `chappe_dsp` |
+| ITU-T T.30, ITU-T V.18, ETSI ES 201 970 | Group 3 audio softfax, fax CNG/CED detection, European/US call-progress tones and V.18 textphones via libspandsp | `chappe_dsp`, `chappe_dsp_tones`, `chappe_mrf_ep_native_dsp` |
 
 ### Protocols with no RFC
 

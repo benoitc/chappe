@@ -8,6 +8,7 @@ erl_crash.dump
 doc/
 apps/*/priv/lib/*.so
 apps/*/priv/lib/*.dSYM/
+apps/*/priv/bin/
 demo/sbc/recordings/
 cluster_data/
 apps/*/c_src/build/
