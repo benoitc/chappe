@@ -6,6 +6,8 @@ says how apps are released.
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-15
+
 ### New
 
 - Opt-in 48 kHz fullband rooms (`rate => 48000`): every leg speaks `L16/48000`
@@ -75,6 +77,10 @@ says how apps are released.
 - A room given an `ssrc_draw` function that only returned SSRCs already
   in use hung when a leg joined or an SSRC collided: it asked for another
   one forever. It now asks 16 times, then picks a free SSRC itself.
+- A quiet pause right after a loss, or a pause whose comfort noise packet
+  rtpengine swallowed, could misclassify the pause as loss and carry over
+  an extra concealed tick. The dry-run bound now accounts for the buffered
+  depth symmetrically.
 
 ## [0.1.0] - 2026-11-23
 

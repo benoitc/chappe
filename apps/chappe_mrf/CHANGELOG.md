@@ -6,8 +6,16 @@ says how apps are released.
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-15
+
 ### Breaking
 
+- `chappe_esl` is now an optional application at runtime
+  (`optional_applications` in `chappe_mrf.app.src`), so releases that do
+  not use FreeSWITCH can omit `chappe_esl` from their boot list.
+  Endpoints default to the native `chappe_audio_ep` backend when no
+  FreeSWITCH ESL nodes are configured (`backend => fs` selects FreeSWITCH
+  explicitly).
 - A 16 kHz native room now answers a caller that lists PCMU first but
   also offers G.722 or Opus in wideband, whether it dials in directly or
   enters a PIN first; before, it got PCMU. 8 kHz rooms keep the caller's
@@ -153,6 +161,18 @@ says how apps are released.
 
 ### New
 
+- Native FreeSWITCH-free media endpoints (`chappe_audio_ep` backend):
+  prompt playback, barge-in and DTMF collection (`play_collect`),
+  optional product TTS callback hook on `speak/3`, mono and stereo
+  recording with silence detection, echo, live PCM tap, native conference
+  PIN collection and configurable `native_ip`, `native_advertise` and
+  `native_ports` on `chappe_mrf:start/1` (ADR 0018).
+- Native SIP UAC REFER dial-out for `chappe_mix` conferences: dials out
+  directly through `chappe_sip_uac` without FreeSWITCH, carrying
+  `Replaces`, `isfocus` and the full `Referred-By` header unchanged
+  (closes compliance deviation `MRF-23`).
+- `demo/sbc` runs natively without FreeSWITCH by default (`DEMO_FS=1`
+  enables the optional FreeSWITCH compose profile).
 - Native conference rooms now accept opt-in `rate => 48000` (fullband
   `L16/48000` with 10 ms packetization toward rtpengine) alongside `8000` and
   `16000`.

@@ -23,18 +23,20 @@ apps/chappe_mix/         RTP audio conference mixer (G.711, N-1 mix, one
                          process per conference). SIP-free; rtpengine in
                          front handles SRTP and transcoding. Facade module:
                          chappe_mix.
-apps/chappe_audio/       Audio intake and store: a WebSocket sink for
-                         mod_audio_fork and mod_audio_stream, SIPREC RTP
-                         intake, the recording store. SIP-free. Facade
-                         module: chappe_audio.
+apps/chappe_audio/       Audio intake, native RTP media endpoints, RFC 4103
+                         Real-Time Text and the recording store: WebSocket sink
+                         for mod_audio_fork and mod_audio_stream, SIPREC RTP
+                         intake, chappe_audio_ep, chappe_audio_rtt. SIP-free.
+                         Facade module: chappe_audio.
 apps/chappe_cluster/     Ownership across a cluster on Ra (Raft): fenced
                          leases, a small KV with watches, singletons, one
                          Ra group per region. SIP-free. Facade module:
                          chappe_cluster.
 apps/chappe_mrf/         Media resource function (drachtio-fsmrf style):
-                         IVR endpoints on FreeSWITCH, bridging, conferences
-                         on chappe_mix or mod_conference. An orchestration
-                         app. Facade module: chappe_mrf.
+                         native IVR endpoints on chappe_audio_ep (with optional
+                         FreeSWITCH ESL fallback), bridging, conferences on
+                         chappe_mix or mod_conference. An orchestration app.
+                         Facade module: chappe_mrf.
 demo/sbc/                A runnable SBC on chappe_sip and chappe_mrf
                          (`make demo`). CI compiles it (`make demo-compile`).
 demo/cluster/            Three nodes on chappe_cluster: registrar, room,
@@ -178,7 +180,7 @@ that speaks a protocol claims what it implements in
 `apps/<app>/docs/compliance/requirements.tsv` (chappe_cluster speaks none
 and has no matrix), and `make compliance GATE=demo` checks the claims
 against the tests.
-Last checked: 2026-11-24.
+Last checked: 2026-12-15.
 
 ### SIP core
 
@@ -245,7 +247,9 @@ Last checked: 2026-11-24.
 | RFC 3550 RTP and RTCP, RFC 3551 audio profile | mixer legs, the recording receiver | `chappe_mix_leg`, `chappe_mix_rtcp`, `chappe_audio_rtp`, `chappe_audio_rtcp` |
 | RFC 3605 `a=rtcp`, RFC 5761 rtcp-mux, RFC 7022 CNAME | RTCP ports and identity | `chappe_mix_rtp`, `chappe_sip_media_mix_sdp`, `chappe_audio_rtp_rtcp` |
 | RFC 3711 SRTP, RFC 4568 SDES | SRTP on the recording server's legs (rtpengine terminates SRTP everywhere else) | `chappe_audio_srtp`, `chappe_sip_sdes` |
-| RFC 4733 DTMF events (updated by RFC 4734, RFC 5244) | telephone-event forwarding in the mixer | `chappe_mix_room`, `chappe_mix_leg` |
+| RFC 4733 DTMF events (updated by RFC 4734, RFC 5244) | telephone-event forwarding in the mixer and native endpoints | `chappe_mix_room`, `chappe_mix_leg`, `chappe_audio_dtmf`, `chappe_audio_ep` |
+| RFC 4103 Real-Time Text (obsoletes RFC 2793), RFC 2198 RED | pure-Erlang T.140 over RED UDP RTP worker and `m=text` SDP negotiation | `chappe_audio_rtt`, `chappe_audio_rtt_codec`, `chappe_sip_rtt_sdp` |
+| ITU-T T.38 Annex D (UDPTL over SIP/SDP) | B2BUA T.38 re-INVITE relay, 488/port-0 fallback, rtpengine T.38/G.711 gateway | `chappe_sip_b2b_t38`, `chappe_rtpengine_ng` |
 
 ### Protocols with no RFC
 
@@ -324,6 +328,8 @@ current RFC, section by section.
 | RFC 6455 WebSocket | RFC 7936, RFC 8307, RFC 8441 | RFC 8441 bootstraps WebSocket over HTTP/2. |
 | RFC 8866 SDP | (citations) | The code still cites RFC 4566, which RFC 8866 obsoletes, with RFC 4566 section numbers. |
 | RFC 7616 digest | (citations) | `chappe_sip_digest` and two requirement rows still cite RFC 2617, which RFC 7616 obsoletes. |
+| RFC 4103 Real-Time Text | RFC 9071 | Multiparty RTT mixer formatting (point-to-point RTT implemented first). |
+| RFC 2198 RED | RFC 6354 | Forward-shifted RTP redundancy payloads. |
 
 A newer version found later goes in this table, with what is known to
 differ, and needs the diff in step 2 before any code changes.

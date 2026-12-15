@@ -3,7 +3,7 @@
 
 {application, chappe_mix, [
     {description, "RTP audio conference mixer"},
-    {vsn, "0.1.0"},
+    {vsn, "0.2.0"},
     {registered, [chappe_mix_sup, chappe_mix_conf_sup]},
     {mod, {chappe_mix_app, []}},
     {applications, [kernel, stdlib, crypto]},

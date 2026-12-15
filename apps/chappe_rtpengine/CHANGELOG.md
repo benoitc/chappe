@@ -6,8 +6,14 @@ says how apps are released.
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-15
+
 ### New
 
+- T.38 NG flags on offers (`t38` option): encodes rtpengine's `T.38`
+  tokens (`decode`, `force`, `stop`, `FEC`, `no-ECM`, `no-V.17`,
+  `no-V.27ter`, `no-V.29`, `no-V.34`, `no-IAF`) so sessions can run T.38
+  passthrough or gateway between T.38 and G.711 audio.
 - Stopping a playback can now name the party it plays to, caller or
   callee, as starting one could. Before, a stop always went to the
   caller's playback.

@@ -6,6 +6,8 @@ says how apps are released.
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-15
+
 ### New
 
 - A session recording can be made in stereo: the caller on the left and

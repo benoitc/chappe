@@ -6,6 +6,8 @@ says how apps are released.
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-15
+
 ### Breaking
 
 - A call into a 16 kHz room now answers a caller that lists PCMU first
@@ -24,6 +26,17 @@ says how apps are released.
 
 ### New
 
+- B2BUA T.38 fax relay and gateway policy (`t38 => passthrough | reject |
+  gateway | force`, or options map): relays mid-call `m=audio` to
+  `m=image udptl t38` re-INVITEs, strips audio-only rtpengine options on
+  UDPTL legs, falls back automatically to the rtpengine T.38/G.711
+  gateway when the peer answers `488`/`606` or `m=image 0`, decodes
+  automatically toward WebRTC peers, emits `{t38, active | rejected |
+  ended}` events and reports T.38 status in `chappe_sip_b2b:info/1`.
+- RFC 4103 Real-Time Text SDP negotiation (`chappe_sip_rtt_sdp`): parses
+  and negotiates `m=text` offers with `t140/1000` and RFC 2198 `red/1000`
+  alongside audio streams, falling back to plain T.140 when RED is
+  absent.
 - Opt-in 48 kHz fullband conference rooms (`rate => 48000`):
   `chappe_sip_media` accepts `48000` in room joins and config, negotiates
   `L16/48000` with `a=ptime:10`, and `mixer_params/2,3` asks rtpengine for
