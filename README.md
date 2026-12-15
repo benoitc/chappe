@@ -18,9 +18,10 @@ network (the optical semaphore telegraph, 1794).
 | chappe_rtpengine | A client for rtpengine's NG control protocol: anchoring, recording, playback, forks. Leaf, SIP-free. | none | [README](apps/chappe_rtpengine/README.md) |
 | chappe_mix | An RTP audio conference mixer: G.711 at 8 kHz or L16 at 16 kHz, N-1 mix, one process per room. Leaf, SIP-free. | none | [README](apps/chappe_mix/README.md) |
 | chappe_esl | A FreeSWITCH Event Socket client: inbound and outbound, a node registry, typed call control. Leaf, SIP-free. | none | [README](apps/chappe_esl/README.md) |
-| chappe_audio | Takes a call's audio in and keeps it: a WebSocket sink for audio forks, SIPREC audio, the recording store. Leaf, SIP-free. | none | [README](apps/chappe_audio/README.md) |
+| chappe_audio | Takes a call's audio in and keeps it: a WebSocket sink for audio forks, SIPREC audio, native RTP endpoints, RFC 4103 Real-Time Text, and the recording store. Leaf, SIP-free. | none | [README](apps/chappe_audio/README.md) |
+| chappe_dsp | Telephony DSP leaf app on libspandsp and libtiff in an isolated C port: European/US call-progress tones, fax CNG/CED detection, ITU-T V.18 textphones, and Group 3 / T.38 softfax. Leaf, SIP-free. | none | [README](apps/chappe_dsp/README.md) |
 | chappe_cluster | One owner per key across a region's nodes, on Ra (Raft): fenced leases, a small KV, singletons. Leaf, SIP-free. | none | [README](apps/chappe_cluster/README.md) |
-| chappe_mrf | A media resource function: IVR endpoints on FreeSWITCH, bridging, conferences on chappe_mix or FreeSWITCH. Orchestration. | chappe_sip, chappe_esl, chappe_audio, chappe_cluster (optional) | [README](apps/chappe_mrf/README.md) |
+| chappe_mrf | A media resource function: native IVR/DSP endpoints on chappe_audio and chappe_dsp (with optional FreeSWITCH ESL fallback), bridging, conferences on chappe_mix or FreeSWITCH. Orchestration. | chappe_sip, chappe_audio, chappe_dsp, chappe_esl (optional at runtime), chappe_cluster (optional) | [README](apps/chappe_mrf/README.md) |
 
 Products (an SBC, an AI voice product, a PBX) live in their own repositories
 and depend on these packages. Each app is published to hex on its own.

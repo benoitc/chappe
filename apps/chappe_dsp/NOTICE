@@ -1,0 +1,13 @@
+chappe_dsp
+Copyright 2026 Benoit Chesneau
+Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+Third-party libraries linked dynamically by priv/bin/chappe_dsp_port:
+
+- SpanDSP (libspandsp), Copyright Steve Underwood and contributors.
+  Licensed under the GNU Lesser General Public License version 2.1 (LGPL-2.1).
+  chappe_dsp links libspandsp dynamically in an isolated C port executable and
+  does not vendor or modify SpanDSP source code.
+
+- LibTIFF (libtiff), Copyright Sam Leffler and Silicon Graphics, Inc.
+  Licensed under the LibTIFF (BSD-like) license.

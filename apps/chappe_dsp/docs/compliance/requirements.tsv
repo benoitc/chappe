@@ -1,0 +1,8 @@
+id	source	section	line	keyword	actor	row	tier	text	notes
+DSP-01	ITU-T T.30	4.3	1	MUST	dsp-worker	fax-tone	demo	Detect 1100 Hz CNG calling fax tone and 2100 Hz CED answering fax tone on 8 kHz and wideband PCM.	modem_connect_tones_rx via chappe_dsp_port; wideband frames decimated to 8 kHz
+DSP-02	ETSI ES 201 970	4	1	MUST	dsp-worker	super-tone	demo	Detect cadenced European (French 440 Hz, ETSI 425 Hz, UK) and US supervisory call-progress tones.	super_tone_rx via chappe_dsp_port and built-in chappe_dsp_tones profiles
+DSP-03	ITU-T V.18	Annex A/C/E/F	1	MUST	dsp-worker	v18	demo	Modulate and demodulate ITU-T V.18 textphone streams including French V.23/Minitel, EDT, V.21, DTMF, 50-baud and 45.45-baud Baudot.	v18_tx/v18_rx/v18_put via chappe_dsp_port
+DSP-04	ITU-T T.30	5	1	MUST	dsp-worker	softfax-audio	demo	Transmit and receive Group 3 audio fax pages to and from TIFF files over 8 kHz PCM.	fax_tx/fax_rx + libtiff via chappe_dsp_port
+DSP-05	ITU-T T.38	Annex A	1	MUST	udptl	udptl	demo	Encode and decode ITU-T T.38 UDPTL Basic Aligned PER packets with sequence numbers and secondary redundancy recovery.	pure Erlang chappe_dsp_udptl
+DSP-06	ITU-T T.38	9	1	MUST	dsp-worker	softfax-t38	demo	Transmit and receive ITU-T T.38 terminal fax pages to and from TIFF files over IFP packets.	t38_terminal via chappe_dsp_port
+DSP-07	chappe_dsp	isolation	1	MUST	dsp-worker	isolation	demo	Run libspandsp and libtiff outside the BEAM address space and tear down the OS port when the owner exits.	one chappe_dsp_port OS process per chappe_dsp_worker

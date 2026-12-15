@@ -30,11 +30,13 @@ flowchart TB
         mix[chappe_mix]
         esl[chappe_esl]
         audio[chappe_audio]
+        dsp[chappe_dsp]
         cluster[chappe_cluster]
     end
     mrf --> sip
     mrf --> esl
     mrf --> audio
+    mrf --> dsp
     mrf -. optional .-> cluster
     sip --> rtpe
     sip --> mix
@@ -53,7 +55,7 @@ flowchart TB
 |---|---|---|
 | Leaf | the apps listed in [0003](decisions/0003-leaf-apps.md) | One concern each. Depend on no other chappe app and on nothing SIP. |
 | Core | chappe_sip | The SIP stack. Uses chappe_rtpengine and chappe_mix through its media facade (`chappe_sip_media`), started on demand. Takes SIPREC audio in through chappe_audio when it is installed. Starts chappe_cluster at boot when `cluster => chappe_cluster`. Never uses chappe_esl. |
-| Orchestration | chappe_mrf | Ties SIP to media servers. Depends on chappe_sip, chappe_esl and chappe_audio, and starts chappe_cluster at boot when its `cluster` env is `chappe_cluster`. Nothing in the umbrella depends on it. |
+| Orchestration | chappe_mrf | Ties SIP to media processors. Depends on chappe_sip, chappe_audio, chappe_dsp and optional chappe_esl, and starts chappe_cluster at boot when its `cluster` env is `chappe_cluster`. Nothing in the umbrella depends on it. |
 
 Why the rules exist:
 
