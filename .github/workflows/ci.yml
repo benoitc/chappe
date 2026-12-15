@@ -14,6 +14,7 @@ env:
   # the NIF shim's warnings are errors in CI (c_src/build.sh); local builds
   # only warn
   ENGINE_WERROR: '1'
+  DSP_WERROR: '1'
 
 jobs:
   # ---- Static checks: fail fast ------------------------------------------
@@ -53,8 +54,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        app: [chappe_audio, chappe_esl, chappe_rtpengine, chappe_mix,
-              chappe_cluster, chappe_sip, chappe_mrf]
+        app: [chappe_audio, chappe_dsp, chappe_esl, chappe_rtpengine,
+              chappe_mix, chappe_cluster, chappe_sip, chappe_mrf]
     steps:
       - uses: actions/checkout@v5
       - uses: ./.github/actions/setup-beam
@@ -62,7 +63,7 @@ jobs:
           otp-version: ${{ env.OTP }}
           rebar3-version: ${{ env.REBAR3 }}
       - name: System deps (sofia + instrument)
-        run: scripts/ci_apt.sh pkg-config libssl-dev cmake build-essential
+        run: scripts/ci_apt.sh pkg-config libssl-dev cmake build-essential libspandsp-dev libtiff-dev
       - uses: actions/cache@v5
         with:
           path: ~/.cache/rebar3
@@ -167,13 +168,13 @@ jobs:
           otp-version: ${{ env.OTP }}
           rebar3-version: ${{ env.REBAR3 }}
       - name: System deps (sofia + instrument)
-        run: scripts/ci_apt.sh pkg-config libssl-dev cmake build-essential
+        run: scripts/ci_apt.sh pkg-config libssl-dev cmake build-essential libspandsp-dev libtiff-dev
       - uses: actions/cache@v5
         with:
           path: |
             _build
             ~/.cache/rebar3
-          key: build-otp-${{ env.OTP }}-${{ hashFiles('**/rebar.config', 'apps/chappe_sip/c_src/build.sh') }}
+          key: build-otp-${{ env.OTP }}-${{ hashFiles('**/rebar.config', 'apps/chappe_sip/c_src/build.sh', 'apps/chappe_dsp/c_src/build.sh') }}
       - run: scripts/fetch_deps.sh
       - run: rebar3 compile
       - name: Demos compile against the apps
@@ -198,15 +199,20 @@ jobs:
           otp-version: ${{ env.OTP }}
           rebar3-version: ${{ env.REBAR3 }}
       - name: System deps
-        run: scripts/ci_apt.sh pkg-config libssl-dev cmake build-essential
+        run: scripts/ci_apt.sh pkg-config libssl-dev cmake build-essential libspandsp-dev libtiff-dev
       - uses: actions/cache@v5
         with:
           path: |
             _build
             ~/.cache/rebar3
-          key: build-otp-${{ env.OTP }}-${{ hashFiles('**/rebar.config', 'apps/chappe_sip/c_src/build.sh') }}
+          key: build-otp-${{ env.OTP }}-${{ hashFiles('**/rebar.config', 'apps/chappe_sip/c_src/build.sh', 'apps/chappe_dsp/c_src/build.sh') }}
       - run: scripts/fetch_deps.sh
       - run: rebar3 eunit
+      - name: chappe_dsp C port under ASan + UBSan
+        run: |
+          DSP_WERROR=1 DSP_SANITIZE=address apps/chappe_dsp/c_src/build.sh
+          SKIP_DSP_BUILD=1 rebar3 ct --dir apps/chappe_dsp/test
+          DSP_WERROR=1 apps/chappe_dsp/c_src/build.sh
       # actions/cache saves _build in its post step, after every step;
       # drop the test logs first so no run's results reach a later job
       # (an exclusion pattern under the _build path never matches: the
@@ -227,13 +233,13 @@ jobs:
           otp-version: ${{ env.OTP }}
           rebar3-version: ${{ env.REBAR3 }}
       - name: System deps
-        run: scripts/ci_apt.sh pkg-config libssl-dev cmake build-essential
+        run: scripts/ci_apt.sh pkg-config libssl-dev cmake build-essential libspandsp-dev libtiff-dev
       - uses: actions/cache@v5
         with:
           path: |
             _build
             ~/.cache/rebar3
-          key: build-otp-${{ env.OTP }}-${{ hashFiles('**/rebar.config', 'apps/chappe_sip/c_src/build.sh') }}
+          key: build-otp-${{ env.OTP }}-${{ hashFiles('**/rebar.config', 'apps/chappe_sip/c_src/build.sh', 'apps/chappe_dsp/c_src/build.sh') }}
       # eunit + ct under cover; the gate only ratchets up
       - run: scripts/fetch_deps.sh
       - run: make cover MIN_COVERAGE=${{ env.MIN_COVERAGE }}
@@ -264,13 +270,13 @@ jobs:
           otp-version: ${{ env.OTP }}
           rebar3-version: ${{ env.REBAR3 }}
       - name: System deps
-        run: scripts/ci_apt.sh pkg-config libssl-dev cmake build-essential
+        run: scripts/ci_apt.sh pkg-config libssl-dev cmake build-essential libspandsp-dev libtiff-dev
       - uses: actions/cache@v5
         with:
           path: |
             _build
             ~/.cache/rebar3
-          key: build-otp-${{ env.OTP }}-${{ hashFiles('**/rebar.config', 'apps/chappe_sip/c_src/build.sh') }}
+          key: build-otp-${{ env.OTP }}-${{ hashFiles('**/rebar.config', 'apps/chappe_sip/c_src/build.sh', 'apps/chappe_dsp/c_src/build.sh') }}
       - run: scripts/fetch_deps.sh
       - uses: ./.github/actions/lab-image
         with:
@@ -306,13 +312,13 @@ jobs:
           otp-version: ${{ env.OTP }}
           rebar3-version: ${{ env.REBAR3 }}
       - name: System deps
-        run: scripts/ci_apt.sh pkg-config libssl-dev cmake build-essential
+        run: scripts/ci_apt.sh pkg-config libssl-dev cmake build-essential libspandsp-dev libtiff-dev
       - uses: actions/cache@v5
         with:
           path: |
             _build
             ~/.cache/rebar3
-          key: build-otp-${{ env.OTP }}-${{ hashFiles('**/rebar.config', 'apps/chappe_sip/c_src/build.sh') }}
+          key: build-otp-${{ env.OTP }}-${{ hashFiles('**/rebar.config', 'apps/chappe_sip/c_src/build.sh', 'apps/chappe_dsp/c_src/build.sh') }}
       - run: scripts/fetch_deps.sh
       - uses: ./.github/actions/lab-image
         with:
@@ -358,13 +364,13 @@ jobs:
           otp-version: ${{ env.OTP }}
           rebar3-version: ${{ env.REBAR3 }}
       - name: System deps
-        run: scripts/ci_apt.sh pkg-config libssl-dev cmake build-essential
+        run: scripts/ci_apt.sh pkg-config libssl-dev cmake build-essential libspandsp-dev libtiff-dev
       - uses: actions/cache@v5
         with:
           path: |
             _build
             ~/.cache/rebar3
-          key: build-otp-${{ env.OTP }}-${{ hashFiles('**/rebar.config', 'apps/chappe_sip/c_src/build.sh') }}
+          key: build-otp-${{ env.OTP }}-${{ hashFiles('**/rebar.config', 'apps/chappe_sip/c_src/build.sh', 'apps/chappe_dsp/c_src/build.sh') }}
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
@@ -396,13 +402,13 @@ jobs:
           otp-version: ${{ env.OTP }}
           rebar3-version: ${{ env.REBAR3 }}
       - name: System deps
-        run: scripts/ci_apt.sh pkg-config libssl-dev cmake build-essential
+        run: scripts/ci_apt.sh pkg-config libssl-dev cmake build-essential libspandsp-dev libtiff-dev
       - uses: actions/cache@v5
         with:
           path: |
             _build
             ~/.cache/rebar3
-          key: build-otp-${{ env.OTP }}-${{ hashFiles('**/rebar.config', 'apps/chappe_sip/c_src/build.sh') }}
+          key: build-otp-${{ env.OTP }}-${{ hashFiles('**/rebar.config', 'apps/chappe_sip/c_src/build.sh', 'apps/chappe_dsp/c_src/build.sh') }}
       - run: docker pull drachtio/drachtio-freeswitch-mrf@sha256:2f1583c31259fbf38df3df2e0955e2ffda7f6d2410888718de110b568ea9dac3
       - run: docker pull ghcr.io/kamailio/kamailio-ci:5.8
       - run: scripts/fetch_deps.sh
@@ -446,13 +452,13 @@ jobs:
           otp-version: ${{ env.OTP }}
           rebar3-version: ${{ env.REBAR3 }}
       - name: System deps
-        run: scripts/ci_apt.sh pkg-config libssl-dev cmake build-essential
+        run: scripts/ci_apt.sh pkg-config libssl-dev cmake build-essential libspandsp-dev libtiff-dev
       - uses: actions/cache@v5
         with:
           path: |
             _build
             ~/.cache/rebar3
-          key: build-otp-${{ env.OTP }}-${{ hashFiles('**/rebar.config', 'apps/chappe_sip/c_src/build.sh') }}
+          key: build-otp-${{ env.OTP }}-${{ hashFiles('**/rebar.config', 'apps/chappe_sip/c_src/build.sh', 'apps/chappe_dsp/c_src/build.sh') }}
       - run: scripts/fetch_deps.sh
       - uses: ./.github/actions/lab-image
         with:
@@ -500,13 +506,13 @@ jobs:
           otp-version: ${{ env.OTP }}
           rebar3-version: ${{ env.REBAR3 }}
       - name: System deps
-        run: scripts/ci_apt.sh pkg-config libssl-dev cmake build-essential
+        run: scripts/ci_apt.sh pkg-config libssl-dev cmake build-essential libspandsp-dev libtiff-dev
       - uses: actions/cache@v5
         with:
           path: |
             _build
             ~/.cache/rebar3
-          key: build-otp-${{ env.OTP }}-${{ hashFiles('**/rebar.config', 'apps/chappe_sip/c_src/build.sh') }}
+          key: build-otp-${{ env.OTP }}-${{ hashFiles('**/rebar.config', 'apps/chappe_sip/c_src/build.sh', 'apps/chappe_dsp/c_src/build.sh') }}
       - run: scripts/fetch_deps.sh
       - uses: ./.github/actions/lab-image
         with:
@@ -533,13 +539,13 @@ jobs:
           otp-version: ${{ env.OTP }}
           rebar3-version: ${{ env.REBAR3 }}
       - name: System deps
-        run: scripts/ci_apt.sh pkg-config libssl-dev cmake build-essential
+        run: scripts/ci_apt.sh pkg-config libssl-dev cmake build-essential libspandsp-dev libtiff-dev
       - uses: actions/cache@v5
         with:
           path: |
             _build
             ~/.cache/rebar3
-          key: build-otp-${{ env.OTP }}-${{ hashFiles('**/rebar.config', 'apps/chappe_sip/c_src/build.sh') }}
+          key: build-otp-${{ env.OTP }}-${{ hashFiles('**/rebar.config', 'apps/chappe_sip/c_src/build.sh', 'apps/chappe_dsp/c_src/build.sh') }}
       - run: scripts/fetch_deps.sh
       - uses: ./.github/actions/lab-image
         with:

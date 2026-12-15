@@ -23,6 +23,9 @@
     create_endpoint_bridge_and_conf/1,
     wideband_and_fullband/1,
     native_advertise_sdp/1,
+    detect_tones_native_french/1,
+    detect_fax_native_cng/1,
+    v18_native_french_minitel/1,
     unsupported_fs_verbs/1
 ]).
 
@@ -41,6 +44,9 @@ all() ->
         create_endpoint_bridge_and_conf,
         wideband_and_fullband,
         native_advertise_sdp,
+        detect_tones_native_french,
+        detect_fax_native_cng,
+        v18_native_french_minitel,
         unsupported_fs_verbs
     ].
 
@@ -522,6 +528,151 @@ native_advertise_sdp(_Config) ->
         chappe_mrf:start(#{native_advertise => "not-an-ip"})
     ).
 
+detect_tones_native_french(Config) ->
+    ivr(Config),
+    {Ua, Ep, _B2b, Owner} = call_in(Config),
+    Audio = maps:get(audio, chappe_mrf:info(Ep)),
+    ok = chappe_mrf:detect_tones(Ep, <<"fr">>),
+    On440 = sine_pcm(440, 500),
+    Off500 = binary:copy(<<0, 0>>, 4000),
+    Pcm = iolist_to_binary([On440, Off500, On440, Off500, On440, Off500]),
+    Sender = start_rtp_sender(Audio, Pcm),
+    try
+        {tone, <<"busy">>} = expect_owner(Ep, fun
+            ({tone, <<"busy">>}) -> true;
+            (_) -> false
+        end)
+    after
+        Sender ! stop
+    end,
+    ok = chappe_mrf:stop_detect_tones(Ep),
+    ?F:ua_bye(Ua),
+    Owner ! stop.
+
+detect_fax_native_cng(Config) ->
+    ivr(Config),
+    {Ua, Ep, _B2b, Owner} = call_in(Config),
+    Audio = maps:get(audio, chappe_mrf:info(Ep)),
+    ok = chappe_mrf:detect_fax(Ep, #{tone => cng}),
+    CngOn = sine_pcm(1100, 500),
+    CngOff = binary:copy(<<0, 0>>, 8000 * 3),
+    Sender = start_rtp_sender(
+        Audio, <<CngOn/binary, CngOff/binary, CngOn/binary>>
+    ),
+    try
+        {fax, detected} = expect_owner(Ep, fun
+            ({fax, detected}) -> true;
+            (_) -> false
+        end)
+    after
+        Sender ! stop
+    end,
+    ok = chappe_mrf:stop_detect_fax(Ep),
+    ?F:ua_bye(Ua),
+    Owner ! stop.
+
+v18_native_french_minitel(Config) ->
+    ivr(Config),
+    {Ua, Ep, _B2b, Owner} = call_in(Config),
+    Audio = maps:get(audio, chappe_mrf:info(Ep)),
+    ok = chappe_mrf:start_v18(Ep, #{calling => false, mode => v23}),
+    {ok, Peer} = chappe_dsp:start_v18(#{calling => true, mode => v23}),
+    ok = chappe_dsp:v18_send(Peer, <<"114">>),
+    Pcm = iolist_to_binary([
+        element(2, chappe_dsp:tx_pcm(Peer, 160))
+     || _ <- lists:seq(1, 100)
+    ]),
+    ok = chappe_dsp:stop(Peer),
+    Sender = start_rtp_sender(Audio, Pcm),
+    Got =
+        try
+            collect_v18_owner(Ep, <<"114">>, <<>>, 5000)
+        after
+            Sender ! stop
+        end,
+    ?assertNotEqual(nomatch, binary:match(Got, <<"114">>)),
+    ok = chappe_mrf:send_v18(Ep, <<"OK">>),
+    ok = chappe_mrf:stop_v18(Ep),
+    ?F:ua_bye(Ua),
+    Owner ! stop.
+
+sine_pcm(Freq, Ms) ->
+    Count = 8 * Ms,
+    Step = 2.0 * math:pi() * Freq / 8000,
+    <<
+        <<(round(12000 * math:sin(I * Step))):16/signed-little>>
+     || I <- lists:seq(0, Count - 1)
+    >>.
+
+start_rtp_sender(Audio, Pcm) ->
+    #{port := Port, codec := Codec, pt := Pt} = chappe_audio_ep:info(Audio),
+    Self = self(),
+    Ref = make_ref(),
+    Pid = spawn_link(fun() ->
+        {ok, Sock} = gen_udp:open(0, [binary, {ip, {127, 0, 0, 1}}]),
+        {ok, LocalPort} = inet:port(Sock),
+        Self ! {Ref, LocalPort},
+        try
+            receive
+                go ->
+                    T0 = erlang:monotonic_time(millisecond),
+                    send_rtp_frames(Sock, Port, Codec, Pt, Pcm, 1, 160, T0);
+                stop ->
+                    ok
+            end
+        after
+            gen_udp:close(Sock)
+        end
+    end),
+    receive
+        {Ref, LocalPort} ->
+            ok = chappe_audio_ep:set_remote(Audio, {{127, 0, 0, 1}, LocalPort}),
+            Pid ! go,
+            Pid
+    after 2000 ->
+        ct:fail(rtp_sender_start_timeout)
+    end.
+
+send_rtp_frames(
+    Sock, Port, Codec, Pt, <<Frame:320/binary, Rest/binary>>, Seq, Ts, NextMs
+) ->
+    Payload = encode_rtp_frame(Codec, Frame),
+    Pkt =
+        <<2:2, 0:1, 0:1, 0:4, 0:1, Pt:7, Seq:16, Ts:32, 16#12345678:32,
+            Payload/binary>>,
+    ok = gen_udp:send(Sock, {127, 0, 0, 1}, Port, Pkt),
+    Next1 = NextMs + 20,
+    Wait = max(0, Next1 - erlang:monotonic_time(millisecond)),
+    receive
+        stop ->
+            ok
+    after Wait ->
+        send_rtp_frames(
+            Sock, Port, Codec, Pt, Rest, (Seq + 1) band 16#FFFF, Ts + 160, Next1
+        )
+    end;
+send_rtp_frames(_Sock, _Port, _Codec, _Pt, _Tail, _Seq, _Ts, _NextMs) ->
+    ok.
+
+encode_rtp_frame(pcmu, Frame) -> chappe_audio_pcm:encode(ulaw, Frame);
+encode_rtp_frame(pcma, Frame) -> chappe_audio_pcm:encode(alaw, Frame);
+encode_rtp_frame(l16, Frame) -> chappe_audio_pcm:l16_to_net(Frame).
+
+collect_v18_owner(Ep, Target, Acc, Timeout) ->
+    case binary:match(Acc, Target) of
+        nomatch ->
+            receive
+                {owner, {chappe_mrf, Ep, {v18_text, Chunk}}} ->
+                    collect_v18_owner(
+                        Ep, Target, <<Acc/binary, Chunk/binary>>, Timeout
+                    )
+            after Timeout ->
+                Acc
+            end;
+        _ ->
+            Acc
+    end.
+
 unsupported_fs_verbs(Config) ->
     ivr(Config),
     {_Ua, Ep, _B2b, Owner} = call_in(Config),
@@ -534,10 +685,6 @@ unsupported_fs_verbs(Config) ->
     ?assertEqual({error, unsupported}, chappe_mrf:export(Ep, <<"a">>, <<"b">>)),
     ?assertEqual({error, unsupported}, chappe_mrf:var(Ep, <<"a">>)),
     ?assertEqual({error, unsupported}, chappe_mrf:vars(Ep)),
-    ?assertEqual(
-        {error, unsupported}, chappe_mrf:detect_tones(Ep, <<"fr_busy">>)
-    ),
-    ?assertEqual({error, unsupported}, chappe_mrf:detect_fax(Ep)),
     ?assertEqual(
         {error, unsupported},
         chappe_mrf:fork_audio_start(Ep, <<"ws://127.0.0.1:9999">>, #{})

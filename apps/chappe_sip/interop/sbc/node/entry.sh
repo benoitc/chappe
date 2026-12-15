@@ -14,6 +14,7 @@ case "${1:-}" in
         # the host's macOS build outputs must not reach the Linux build
         rsync -a --delete \
             --exclude=/_build --exclude=c_src/build --exclude=priv/lib \
+            --exclude=priv/bin \
             --exclude=node_modules --exclude=/.claude --exclude=/.git \
             /host/ /work/src/
         cd /work/src

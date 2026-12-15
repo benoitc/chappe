@@ -50,6 +50,7 @@
 -export([export/3, var/2, vars/1, mute/2, unmute/2, say/3, speak/3]).
 -export([detect_tones/2, stop_detect_tones/1, detect_fax/1, detect_fax/2]).
 -export([stop_detect_fax/1]).
+-export([start_v18/2, stop_v18/1, send_v18/2, rxfax/3, txfax/3]).
 -export([fork_audio_pause/1, fork_audio_pause/2, fork_audio_resume/1]).
 -export([fork_audio_resume/2, fork_audio_send_text/2, fork_audio_send_text/3]).
 -export([echo/2, tap/2, untap/2]).
@@ -632,31 +633,92 @@ speak(Ep, Text, Opts) ->
             Err
     end.
 
-%% Listen for the tones of a mod_spandsp descriptor (Name, from the node's
-%% spandsp.conf): the owner gets {chappe_mrf, Ep, {tone, ToneName}} each
-%% time one is heard, until stop_detect_tones/1 or the hangup.
--spec detect_tones(endpoint(), iodata()) -> ok | {error, term()}.
+%% Listen for the tones of a descriptor (Name: profile atom/binary such as
+%% `fr', `etsi', `uk', `us', or custom descriptor list on native endpoints;
+%% spandsp.conf name on FreeSWITCH): the owner gets
+%% {chappe_mrf, Ep, {tone, ToneName}} each time one is heard, until
+%% stop_detect_tones/1 or the hangup.
+-spec detect_tones(
+    endpoint(),
+    chappe_dsp_tones:profile_name() | iodata() | [chappe_dsp_tones:tone_spec()]
+) -> ok | {error, term()}.
 detect_tones(Ep, Name) ->
-    with_call(Ep, fun(C) -> chappe_esl_call:detect_tones(C, Name) end).
+    with_target(Ep, fun
+        ({fs, C}) ->
+            chappe_esl_call:detect_tones(C, Name);
+        ({native, N}) ->
+            chappe_mrf_ep_native:ctl(N, {dsp, {detect_tones, Name}})
+    end).
 
 -spec stop_detect_tones(endpoint()) -> ok | {error, term()}.
 stop_detect_tones(Ep) ->
-    with_call(Ep, fun chappe_esl_call:stop_detect_tones/1).
+    with_target(Ep, fun
+        ({fs, C}) -> chappe_esl_call:stop_detect_tones(C);
+        ({native, N}) -> chappe_mrf_ep_native:ctl(N, {dsp, stop_detect_tones})
+    end).
 
 %% Listen for a fax: the owner gets {chappe_mrf, Ep, {fax, detected}}.
 %% detect_fax/2 takes tone (cng, a calling fax, the default; ced, an
-%% answering one) and timeout (seconds, 0 for none).
+%% answering one; any on native) and timeout (seconds, 0 for none).
 -spec detect_fax(endpoint()) -> ok | {error, term()}.
 detect_fax(Ep) ->
     detect_fax(Ep, #{}).
 
 -spec detect_fax(endpoint(), map()) -> ok | {error, term()}.
 detect_fax(Ep, Opts) ->
-    with_call(Ep, fun(C) -> chappe_esl_call:detect_fax(C, Opts) end).
+    with_target(Ep, fun
+        ({fs, C}) -> chappe_esl_call:detect_fax(C, Opts);
+        ({native, N}) -> chappe_mrf_ep_native:ctl(N, {dsp, {detect_fax, Opts}})
+    end).
 
 -spec stop_detect_fax(endpoint()) -> ok | {error, term()}.
 stop_detect_fax(Ep) ->
-    with_call(Ep, fun chappe_esl_call:stop_detect_fax/1).
+    with_target(Ep, fun
+        ({fs, C}) -> chappe_esl_call:stop_detect_fax(C);
+        ({native, N}) -> chappe_mrf_ep_native:ctl(N, {dsp, stop_detect_fax})
+    end).
+
+%% Start an ITU-T V.18 textphone session on a native endpoint (auto, v23,
+%% edt, v21, dtmf, baudot50, baudot45, bell103, v18). Received text arrives
+%% at the owner as {chappe_mrf, Ep, {v18_text, Bin}}.
+-spec start_v18(endpoint(), map()) -> ok | {error, term()}.
+start_v18(Ep, Opts) when is_map(Opts) ->
+    with_exec(Ep, <<"v18">>, fun
+        ({native, N}) -> chappe_mrf_ep_native:ctl(N, {dsp, {start_v18, Opts}});
+        ({fs, _}) -> {error, unsupported}
+    end).
+
+%% Queue text for transmission on an active V.18 session.
+-spec send_v18(endpoint(), iodata()) -> ok | {error, term()}.
+send_v18(Ep, Text) ->
+    with_target(Ep, fun
+        ({native, N}) -> chappe_mrf_ep_native:ctl(N, {dsp, {send_v18, Text}});
+        ({fs, _}) -> {error, unsupported}
+    end).
+
+%% Stop an active V.18 session on a native endpoint.
+-spec stop_v18(endpoint()) -> ok | {error, term()}.
+stop_v18(Ep) ->
+    with_target(Ep, fun
+        ({native, N}) -> chappe_mrf_ep_native:ctl(N, {dsp, stop_v18});
+        ({fs, _}) -> {error, unsupported}
+    end).
+
+%% Receive a Group 3 audio fax to a TIFF file at Path on a native endpoint.
+-spec rxfax(endpoint(), iodata(), map()) -> {ok, map()} | {error, term()}.
+rxfax(Ep, Path, Opts) when is_map(Opts) ->
+    with_exec(Ep, <<"rxfax">>, fun
+        ({native, N}) -> chappe_mrf_ep_native_dsp:run_fax(N, rx, Path, Opts);
+        ({fs, _}) -> {error, unsupported}
+    end).
+
+%% Transmit a Group 3 audio fax from a TIFF file at Path on a native endpoint.
+-spec txfax(endpoint(), iodata(), map()) -> {ok, map()} | {error, term()}.
+txfax(Ep, Path, Opts) when is_map(Opts) ->
+    with_exec(Ep, <<"txfax">>, fun
+        ({native, N}) -> chappe_mrf_ep_native_dsp:run_fax(N, tx, Path, Opts);
+        ({fs, _}) -> {error, unsupported}
+    end).
 
 -spec send_dtmf(endpoint(), iodata()) -> ok | {error, term()}.
 send_dtmf(Ep, Digits) ->
