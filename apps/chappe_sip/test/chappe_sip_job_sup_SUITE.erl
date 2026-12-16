@@ -110,7 +110,15 @@ job_crash_isolated_and_early_update_recovers(_Config) ->
     EMon = make_ref(),
     W0 = #{
         early_up => #{ref => Ref, a_txn => 999999, mon => EMon},
-        media => chappe_sip_b2b_media:new(#{}),
+        media => chappe_sip_b2b_media:new(
+            #{
+                mode => passthrough,
+                call_id => <<"c1">>,
+                a_tag => <<"a1">>,
+                ref => Ref
+            },
+            #{}
+        ),
         b_sdp => <<>>
     },
     {matched, W1} = chappe_sip_b2b_early:down(EMon, boom, W0),
