@@ -32,6 +32,14 @@ start_relay(Args) ->
 
 init(top) ->
     Children = [
+        #{
+            id => chappe_sip_b2b_hunt,
+            start => {chappe_sip_b2b_hunt, start_link, []},
+            restart => permanent,
+            shutdown => 5000,
+            type => worker,
+            modules => [chappe_sip_b2b_hunt]
+        },
         dynamic(?RELAYS, relays),
         dynamic(?TRANSFERS, transfers)
     ],

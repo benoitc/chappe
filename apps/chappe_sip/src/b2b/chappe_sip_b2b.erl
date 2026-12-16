@@ -779,21 +779,21 @@ b2b_wait(
             ),
             pracked(W#{prack_wait := false, prack_deadline := undefined});
         {chappe_sip_cancel, ATxn, CancelReq} ->
-            %% RFC 3326 2: the CANCEL to B carries A's Reason
-            cancel_b(W, chappe_sip_b2b_hdr:reason_headers(CancelReq)),
-            _ = chappe_sip_b2b_early:cleanup(
-                chappe_sip_b2b_fork:demonitor_all(
-                    chappe_sip_b2b_fork:clear_queue(W)
-                )
-            ),
-            _ = chappe_sip_res:send(Res, 487, #{
-                reason => <<"Request Terminated">>
-            }),
-            _ = chappe_sip_b2b_media:stop(maps:get(media, W)),
-            {error, cancelled}
+            cancel_a(CancelReq, W)
     after wait_timeout(W) ->
         on_wait_timeout(W)
     end.
+
+cancel_a(CancelReq, #{res := Res} = W) ->
+    %% RFC 3326 2: the CANCEL to B carries A's Reason
+    cancel_b(W, chappe_sip_b2b_hdr:reason_headers(CancelReq)),
+    _ = chappe_sip_b2b_early:cleanup(
+        chappe_sip_b2b_fork:demonitor_all(chappe_sip_b2b_fork:clear_queue(W))
+    ),
+    ok = chappe_sip_b2b_hunt:erase(chappe_sip_res:req_txn(Res)),
+    _ = chappe_sip_res:send(Res, 487, #{reason => <<"Request Terminated">>}),
+    _ = chappe_sip_b2b_media:stop(maps:get(media, W)),
+    {error, cancelled}.
 
 on_wait_timeout(#{prack_deadline := PD, queue_len := Len} = W) when
     is_integer(PD)
@@ -985,7 +985,7 @@ create_a(
     Winner = chappe_sip_b2b_fork:winner(W),
     case chappe_sip_dialog:create_uas(Req, Res, UasOpts) of
         {ok, ADialog} ->
-            _ = erase(a_side_key(Res)),
+            ok = chappe_sip_b2b_hunt:erase(chappe_sip_res:req_txn(Res)),
             Legs = #{
                 uas => ADialog,
                 uac => BDialog,
@@ -1003,6 +1003,7 @@ create_a(
             },
             {ok, maps:merge(Legs, maps:from_list([{late, true} || late(W)]))};
         {error, Reason} ->
+            ok = chappe_sip_b2b_hunt:erase(chappe_sip_res:req_txn(Res)),
             %% B may be gone already
             _ = destroy_quietly(BDialog, []),
             _ = chappe_sip_b2b_media:stop(M),
@@ -1012,21 +1013,16 @@ create_a(
 leg_contact_params(Leg, Opts) ->
     maps:get(Leg, maps:get(contact_params, Opts, #{}), <<>>).
 
-%% A's To-tag and early leg, kept in the request worker across the
+%% A's To-tag and early leg, kept in chappe_sip_b2b_hunt across the
 %% create_b2bua/4 calls of a hunt (pass_failure => false), so the 1xx a
 %% first target made A see and the 2xx of a later one share a dialog.
-a_side_key(Res) ->
-    {?MODULE, a_side, chappe_sip_res:req_txn(Res)}.
-
 a_side(Res) ->
-    case get(a_side_key(Res)) of
-        undefined -> #{};
-        A -> A
-    end.
+    chappe_sip_b2b_hunt:get(chappe_sip_res:req_txn(Res)).
 
 keep_a_side(#{res := Res} = W) ->
-    _ = put(a_side_key(Res), maps:with([atag, aleg, acseq], W)),
-    ok.
+    chappe_sip_b2b_hunt:put(
+        chappe_sip_res:req_txn(Res), maps:with([atag, aleg, acseq], W)
+    ).
 
 %% A caller behind a NAT sends a Contact it cannot be reached at: the
 %% requests of its dialog (our re-INVITE, BYE) go to where its INVITE came

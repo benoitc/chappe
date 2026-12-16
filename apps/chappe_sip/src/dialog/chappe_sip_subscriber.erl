@@ -105,6 +105,8 @@ callback_mode() -> handle_event_function.
 %% ---- init ----
 
 init(#{owner := Owner, opts := Opts} = Args) ->
+    %% Trap supervisor shutdown exits so terminate/3 always cleans up ETS keys.
+    process_flag(trap_exit, true),
     D0 = #{
         uri => maps:get(uri, Args),
         event => maps:get(event, Args),
@@ -113,7 +115,8 @@ init(#{owner := Owner, opts := Opts} = Args) ->
         owner_mon => erlang:monitor(process, Owner),
         dialog => undefined,
         uac => undefined,
-        unsubscribing => false
+        unsubscribing => false,
+        keys => []
     },
     case maps:get(fork, Args, undefined) of
         undefined ->
@@ -144,11 +147,12 @@ new_subscription(D0) ->
         cseq => 1,
         dialog => undefined
     },
-    register_key({CallId, Tag, any}),
-    case send_subscribe(initial, expires(D), D) of
-        {ok, D1} ->
-            {ok, notify_wait, D1, [timer_n(D1)]};
+    D1 = register_key({CallId, Tag, any}, D),
+    case send_subscribe(initial, expires(D1), D1) of
+        {ok, D2} ->
+            {ok, notify_wait, D2, [timer_n(D2)]};
         {error, Reason} ->
+            _ = unregister_all(D1),
             {stop, {subscribe_failed, Reason}}
     end.
 
@@ -194,12 +198,12 @@ handle_event(
 ) ->
     %% nobody listens any more: end the subscription at the notifier too
     _ = do_unsubscribe(D),
-    {stop, normal, D};
+    {stop, normal, unregister_all(D)};
 handle_event(_Type, _Msg, _State, _D) ->
     keep_state_and_data.
 
 terminate(_Reason, _State, D) ->
-    unregister_all(D),
+    _ = unregister_all(D),
     ok.
 
 %% ---- NOTIFY ----
@@ -286,9 +290,9 @@ default(undefined, Default) -> Default;
 default(V, _Default) -> V.
 
 retry(Reason, Secs, D) ->
-    unregister_all(D),
-    tell(D, {retrying, Reason, Secs}),
-    {next_state, retry_wait, D#{dialog := undefined, uac := undefined}, [
+    D1 = unregister_all(D),
+    tell(D1, {retrying, Reason, Secs}),
+    {next_state, retry_wait, D1#{dialog := undefined, uac := undefined}, [
         cancel_n(),
         {{timeout, refresh}, cancel},
         {{timeout, expire}, cancel},
@@ -339,8 +343,8 @@ form_from_2xx(Msg, D) ->
     form(Msg, <<"to">>, chappe_sip_msg:to_tag(Msg), RR, D).
 
 form(Msg, Peer, Tag, RouteSet, #{dialog := undefined} = D) ->
-    register_key({maps:get(call_id, D), maps:get(local_tag, D), Tag}),
-    D#{
+    D1 = register_key({maps:get(call_id, D), maps:get(local_tag, D), Tag}, D),
+    D1#{
         dialog := #{
             remote_tag => Tag,
             remote_addr => chappe_sip_msg:get(Peer, Msg),
@@ -511,9 +515,9 @@ expires(D) ->
 %% ---- the end ----
 
 finish(Reason, D) ->
-    unregister_all(D),
-    tell(D, {terminated, Reason}),
-    {stop, normal, D}.
+    D1 = unregister_all(D),
+    tell(D1, {terminated, Reason}),
+    {stop, normal, D1}.
 
 tell(#{owner := Owner}, Event) ->
     Owner ! {chappe_sip_subscription, self(), Event},
@@ -524,21 +528,16 @@ reply(From, Msg) -> gen_statem:reply(From, Msg).
 
 %% ---- registry ----
 
-register_key(Key) ->
+register_key(Key, #{keys := Keys} = D) ->
     true = ets:insert(?TAB, {Key, self()}),
-    put({?MODULE, keys}, [Key | my_keys()]),
-    ok.
-
-unregister_all(_D) ->
-    _ = [ets:delete_object(?TAB, {K, self()}) || K <- my_keys()],
-    put({?MODULE, keys}, []),
-    ok.
-
-my_keys() ->
-    case get({?MODULE, keys}) of
-        undefined -> [];
-        Ks -> Ks
+    case lists:member(Key, Keys) of
+        true -> D;
+        false -> D#{keys := [Key | Keys]}
     end.
+
+unregister_all(#{keys := Keys} = D) ->
+    _ = [ets:delete_object(?TAB, {K, self()}) || K <- Keys],
+    D#{keys := []}.
 
 %% ---- helpers ----
 
