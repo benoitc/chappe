@@ -747,6 +747,11 @@ b2b_wait(
             abort_b2b(owner_down, 487, <<"Request Terminated">>, W);
         {'DOWN', Mon, process, _Pid, Reason} when is_map_key(Mon, BranchMons) ->
             branch_down(Mon, Reason, W);
+        {'DOWN', Mon, process, _Pid, Reason} ->
+            case chappe_sip_b2b_early:down(Mon, Reason, W) of
+                {matched, W1} -> b2b_wait(W1);
+                {ignore, W1} -> b2b_wait(W1)
+            end;
         {chappe_sip_dialog, BEarly, update, UReq, URes} ->
             %% an UPDATE in an early dialog of B (of a branch, when forking)
             b2b_wait(
@@ -776,8 +781,10 @@ b2b_wait(
         {chappe_sip_cancel, ATxn, CancelReq} ->
             %% RFC 3326 2: the CANCEL to B carries A's Reason
             cancel_b(W, chappe_sip_b2b_hdr:reason_headers(CancelReq)),
-            _ = chappe_sip_b2b_fork:demonitor_all(
-                chappe_sip_b2b_fork:clear_queue(W)
+            _ = chappe_sip_b2b_early:cleanup(
+                chappe_sip_b2b_fork:demonitor_all(
+                    chappe_sip_b2b_fork:clear_queue(W)
+                )
             ),
             _ = chappe_sip_res:send(Res, 487, #{
                 reason => <<"Request Terminated">>
@@ -804,7 +811,9 @@ on_wait_timeout(W) ->
 
 abort_b2b(Reason, Status, Phrase, #{res := Res, opts := Opts} = W) ->
     cancel_b(W, []),
-    _ = chappe_sip_b2b_fork:demonitor_all(chappe_sip_b2b_fork:clear_queue(W)),
+    _ = chappe_sip_b2b_early:cleanup(
+        chappe_sip_b2b_fork:demonitor_all(chappe_sip_b2b_fork:clear_queue(W))
+    ),
     _ =
         maps:get(pass_failure, Opts, true) andalso
             chappe_sip_res:send(Res, Status, #{reason => Phrase}),
@@ -879,7 +888,9 @@ cancel_b(W, Hdrs) ->
 answered(#{prack_wait := {true, true}} = W) ->
     b2b_wait(chappe_sip_b2b_fork:clear_queue(W));
 answered(#{ready := BDialog} = W) ->
-    W1 = chappe_sip_b2b_fork:demonitor_all(chappe_sip_b2b_fork:clear_queue(W)),
+    W1 = chappe_sip_b2b_early:cleanup(
+        chappe_sip_b2b_fork:demonitor_all(chappe_sip_b2b_fork:clear_queue(W))
+    ),
     answer_a(W1, BDialog).
 
 pracked(#{ready := BDialog} = W) when BDialog =/= undefined ->

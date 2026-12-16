@@ -84,7 +84,8 @@ chappe_sip_sup (one_for_one)
 |   |-- chappe_sip_request_sup     (simple_one_for_one: chappe_sip_request_worker)
 |   |-- chappe_sip_dialog_sup      (simple_one_for_one: chappe_sip_dialog_fsm)
 |   |-- chappe_sip_uac_sup         (simple_one_for_one: chappe_sip_uac_fsm)
-|   `-- chappe_sip_proxy_sup       (simple_one_for_one: chappe_sip_proxy_accepted)
+|   |-- chappe_sip_proxy_sup       (simple_one_for_one: chappe_sip_proxy_accepted)
+|   `-- chappe_sip_job_sup         (simple_one_for_one: temporary stack jobs)
 |-- chappe_sip_siprec_sup          (simple_one_for_one: temporary chappe_sip_siprec)
 `-- chappe_sip_regc_sup (one_for_one)
     |-- chappe_sip_regc_pg         pg scope for registration subscribers
@@ -117,7 +118,7 @@ Why the order matters:
 | root | Boot, root supervisor, configuration defaults, metrics | `chappe_sip_app`, `chappe_sip_sup`, `chappe_sip_config`, `chappe_sip_metrics`, `chappe_sip_metrics_http` |
 | `api/` | The facade, the extension points, outbound registration, the registrar | `chappe_sip`, `chappe_sip_handler`, `chappe_sip_middleware`, `chappe_sip_guard`, `chappe_sip_regc`, `chappe_sip_regc_sup`, `chappe_sip_registrar` |
 | `b2b/` | The B2BUA and its helpers: early media, forking, joins, transfers, relays | `chappe_sip_b2b`, `chappe_sip_b2b_sup`, `chappe_sip_b2b_async`, `chappe_sip_b2b_transfer`, `chappe_sip_b2b_relay`, `chappe_sip_b2b_*` |
-| `conn/` | Request workers, the stack supervisor, the location store and its backends (see [registrar](registrar.md)) | `chappe_sip_request_worker`, `chappe_sip_request_sup`, `chappe_sip_stack_sup`, `chappe_sip_registry`, `chappe_sip_registry_keeper`, `chappe_sip_registry_store`, `chappe_sip_registry_contact`, `chappe_sip_registry_sweep`, `chappe_sip_location`, `chappe_sip_location_ets`, `chappe_sip_location_cluster` |
+| `conn/` | Request workers, the stack supervisor, bounded stack jobs, the location store and its backends (see [registrar](registrar.md)) | `chappe_sip_request_worker`, `chappe_sip_request_sup`, `chappe_sip_job_sup`, `chappe_sip_stack_sup`, `chappe_sip_registry`, `chappe_sip_registry_keeper`, `chappe_sip_registry_store`, `chappe_sip_registry_contact`, `chappe_sip_registry_sweep`, `chappe_sip_location`, `chappe_sip_location_ets`, `chappe_sip_location_cluster` |
 | `core/` | Services every layer reports to: call correlation and call records | `chappe_sip_call`, `chappe_sip_cdr` |
 | `dialog/` | Dialogs, session timers, REFER, the subscriber side of events, the NOTIFY router | `chappe_sip_dialog`, `chappe_sip_dialog_fsm` and its `chappe_sip_dialog_*` helpers (`_route`, `_offer`, `_out`, `_sub`, `_st`, `_owner`), `chappe_sip_dialog_index`, `chappe_sip_dialog_sup`, `chappe_sip_session_timer`, `chappe_sip_subscription`, `chappe_sip_refer*`, `chappe_sip_subscriber*`, `chappe_sip_notify_router` |
 | `engine/` | The NIF and the engine, the dispatch policy, the UAS response, listen addresses, HEP for WS | `chappe_sip_engine` and its `chappe_sip_engine_*` helpers (`_opts`, `_backend`, `_events`, `_handles`, `_conns`), `chappe_sip_nif`, `chappe_sip_nif_reload` (replacing the loaded library), `chappe_sip_dispatch`, `chappe_sip_uas_response`, `chappe_sip_binds`, `chappe_sip_bind_uri`, `chappe_sip_hep` |

@@ -353,8 +353,19 @@ forward_ack(Fwd, LegH, Raw) ->
             true -> {ws, LegH};
             false -> udp
         end,
-    _ = spawn(fun() -> forward_ack_run(Fwd, Raw, Arrived) end),
-    ok.
+    case
+        chappe_sip_job_sup:start_ack(fun() ->
+            forward_ack_run(Fwd, Raw, Arrived)
+        end)
+    of
+        {ok, _} ->
+            ok;
+        {error, overloaded} ->
+            logger:warning("chappe_sip: proxy 2xx-ACK dropped (overloaded)"),
+            ok;
+        {error, _} ->
+            ok
+    end.
 
 forward_ack_run(Fwd, Raw, Arrived) ->
     try

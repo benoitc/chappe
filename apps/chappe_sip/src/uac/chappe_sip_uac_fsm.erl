@@ -254,16 +254,14 @@ established(cast, abandon, #data{dialog = Dialog} = D) when
     Dialog =/= undefined
 ->
     %% the 2xx beat the caller's timeout: nobody will use this dialog
-    _ = spawn(fun() -> chappe_sip_dialog:destroy(Dialog) end),
+    _ = chappe_sip_job_sup:destroy_dialog(Dialog, #{}),
     {keep_state, D#data{dialog = undefined}};
 established(cast, abandon, D) ->
     {keep_state, D};
 established(cast, {abandon, _Why, Hdrs}, #data{dialog = Dialog} = D) when
     Dialog =/= undefined
 ->
-    _ = spawn(fun() ->
-        chappe_sip_dialog:destroy(Dialog, #{headers => Hdrs})
-    end),
+    _ = chappe_sip_job_sup:destroy_dialog(Dialog, #{headers => Hdrs}),
     {keep_state, D#data{dialog = undefined}};
 established(cast, {abandon, _, _}, D) ->
     {keep_state, D};

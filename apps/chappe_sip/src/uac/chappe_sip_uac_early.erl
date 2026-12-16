@@ -258,10 +258,5 @@ create_dialog(DialogArgs) ->
 %% a dialog whose 2xx we could not ACK is not handed to the app; its BYE
 %% may wait for Timer F, so not here
 drop_dialog(Dialog) ->
-    spawn(fun() ->
-        try
-            chappe_sip_dialog:destroy(Dialog)
-        catch
-            exit:_ -> ok
-        end
-    end).
+    _ = chappe_sip_job_sup:destroy_dialog(Dialog, #{}),
+    ok.

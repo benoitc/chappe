@@ -120,7 +120,7 @@ lend_reply(plain, Keep, _Conference) -> {ok, Keep}.
 
 handed_over(D, M) ->
     _ = chappe_sip_b2b_media:stop(M),
-    _ = spawn(fun() -> chappe_sip_b2b:destroy_quietly(D, []) end),
+    _ = chappe_sip_job_sup:destroy_dialog(D, #{}),
     {done, transferred}.
 
 %% Keep comes back: its events come here again, with the requests this

@@ -55,6 +55,14 @@ init([]) ->
             shutdown => infinity,
             type => supervisor,
             modules => [chappe_sip_proxy_sup]
+        },
+        #{
+            id => chappe_sip_job_sup,
+            start => {chappe_sip_job_sup, start_link, []},
+            restart => permanent,
+            shutdown => infinity,
+            type => supervisor,
+            modules => [chappe_sip_job_sup]
         }
     ],
     {ok, {SupFlags, Children}}.

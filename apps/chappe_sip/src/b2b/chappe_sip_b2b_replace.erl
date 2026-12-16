@@ -379,7 +379,7 @@ abort(Pid, Ref, {Caller, Tag}) ->
     Pid ! abort,
     receive
         {relay_result, Ref, {ok, D, _, _, _}} ->
-            _ = spawn(fun() -> chappe_sip_b2b:destroy_quietly(D, []) end),
+            _ = chappe_sip_job_sup:destroy_dialog(D, #{}),
             ok;
         {relay_result, Ref, _} ->
             ok;
@@ -428,7 +428,7 @@ swap(Leg, New, Answer, Won, Focus, Keeper, #{media := M0, refs := Refs} = S) ->
                 media := chappe_sip_b2b_media:unhold(Leg, M1#{via := undefined})
             }};
         {reject, Code} ->
-            _ = spawn(fun() -> chappe_sip_b2b:destroy_quietly(New, []) end),
+            _ = chappe_sip_job_sup:destroy_dialog(New, #{}),
             {error, {rejected, Code}}
     end.
 
@@ -442,7 +442,7 @@ set_ref(a, R, {_, RefB}) -> {R, RefB};
 set_ref(b, R, {RefA, _}) -> {RefA, R}.
 
 release_old(Old, undefined) ->
-    _ = spawn(fun() -> chappe_sip_b2b:destroy_quietly(Old, []) end),
+    _ = chappe_sip_job_sup:destroy_dialog(Old, #{}),
     ok;
 release_old(Old, Keeper) ->
     try chappe_sip_dialog:set_owner(Old, Keeper) of

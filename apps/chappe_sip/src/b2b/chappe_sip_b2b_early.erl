@@ -15,7 +15,9 @@
 %% (chappe_sip_b2b answers it 488).
 -module(chappe_sip_b2b_early).
 
--export([leg/1, a_request/3, b_update/3, result/3, a_response/4]).
+-export([
+    leg/1, a_request/3, b_update/3, result/3, down/3, cleanup/1, a_response/4
+]).
 
 %% The early leg of A, once the first provisional went out under A's tag.
 %% A WebSocket caller keeps the earlier behaviour (no early leg).
@@ -69,10 +71,27 @@ relay_to_b(TxnH, Offer, #{media := M, bearly := BEarly} = W) ->
         {ok, Sdp, M1} ->
             Parent = self(),
             Ref = make_ref(),
-            _ = spawn(fun() ->
-                Parent ! {chappe_sip_b2b_early, Ref, update(BEarly, Sdp)}
-            end),
-            W#{media := M1, early_up := #{ref => Ref, a_txn => TxnH}};
+            case
+                chappe_sip_job_sup:start_job(
+                    fun() ->
+                        Parent !
+                            {chappe_sip_b2b_early, Ref, update(BEarly, Sdp)}
+                    end,
+                    #{owner => Parent}
+                )
+            of
+                {ok, Pid} ->
+                    Mon = monitor(process, Pid),
+                    W#{
+                        media := M1,
+                        early_up := #{
+                            ref => Ref, a_txn => TxnH, pid => Pid, mon => Mon
+                        }
+                    };
+                {error, _} ->
+                    respond_a(TxnH, 503, <<"Service Unavailable">>, <<>>),
+                    restore(b, W#{media := M1})
+            end;
         {reject, Code} ->
             respond_a(TxnH, Code, <<>>, <<>>),
             W
@@ -91,7 +110,10 @@ update(Dialog, Sdp) ->
 
 %% B answered the UPDATE we relayed from A.
 -spec result(reference(), term(), map()) -> map().
-result(Ref, Result, #{early_up := #{ref := Ref, a_txn := TxnH}} = W0) ->
+result(
+    Ref, Result, #{early_up := #{ref := Ref, a_txn := TxnH} = EU} = W0
+) ->
+    demonitor_eu(EU),
     W = W0#{early_up := undefined},
     case Result of
         {ok, Msg} ->
@@ -108,6 +130,27 @@ result(Ref, Result, #{early_up := #{ref := Ref, a_txn := TxnH}} = W0) ->
     end;
 result(_Ref, _Result, W) ->
     W.
+
+%% The supervised early-UPDATE helper exited before reporting a result.
+-spec down(reference(), term(), map()) -> {matched | ignore, map()}.
+down(Mon, Reason, #{early_up := #{mon := Mon, ref := Ref}} = W) ->
+    {matched, result(Ref, {error, Reason}, W)};
+down(_Mon, _Reason, W) ->
+    {ignore, W}.
+
+%% Release any early-UPDATE helper monitor when leaving b2b_wait.
+-spec cleanup(map()) -> map().
+cleanup(#{early_up := #{} = EU} = W) ->
+    demonitor_eu(EU),
+    W#{early_up := undefined};
+cleanup(W) ->
+    W.
+
+demonitor_eu(#{mon := Mon}) when is_reference(Mon) ->
+    demonitor(Mon, [flush]),
+    ok;
+demonitor_eu(_) ->
+    ok.
 
 answered_by_b(TxnH, Answer, #{media := M} = W) ->
     case chappe_sip_b2b_media:answer(b, Answer, M) of
