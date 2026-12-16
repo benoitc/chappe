@@ -17,6 +17,7 @@ chappe_audio_sup (rest_for_one)
 |-- chappe_audio_adopt_sup         one chappe_audio_adopt per file taken into the store
 |-- chappe_audio_stream_sup        one chappe_audio_stream per fork
 |-- chappe_audio_conn_sup          one chappe_audio_conn per handshake
+|-- chappe_audio_acceptor_sup      one chappe_audio_acceptor per listener
 |-- chappe_audio_listener_sup      one chappe_audio_listener per port
 `-- chappe_audio_listener          the default listener, with the env
 ```
@@ -35,7 +36,7 @@ monitor.
 | `chappe_audio_srtp` | Receive-side SRTP and SRTCP (RFC 3711) for `chappe_audio_rtp`, and SRTCP for its own reports. |
 | `chappe_audio_rtp_rtcp` | Pure: one receiver's RTCP session (its SSRC and CNAME, its sources, where reports go, the next report). |
 | `chappe_audio_rtcp` | Pure RTCP (RFC 3550 6): compound packets, a source's reception statistics, the report interval. |
-| `chappe_audio_listener`, `chappe_audio_conn`, `chappe_audio_http` | The WebSocket listener, one opening handshake, its HTTP/1.1 side. |
+| `chappe_audio_listener`, `chappe_audio_acceptor`, `chappe_audio_conn`, `chappe_audio_http` | The WebSocket listener, its supervised acceptor, one opening handshake, its HTTP/1.1 side. |
 | `chappe_audio_stream`, `chappe_audio_ws`, `chappe_audio_registry` | One fork's stream, its ws_handler, the streams by id. |
 | `chappe_audio_store`, `chappe_audio_store_srv`, `chappe_audio_store_file` | The store API and behaviour, the node's store, the folder backend. |
 | `chappe_audio_writer`, `chappe_audio_adopt` | One recording being written, one finished file taken into the store. |
@@ -45,7 +46,8 @@ monitor.
 
 | Process | Owner | Cleans up | pg | Bound |
 |---|---|---|---|---|
-| listener | its supervisor | its socket, its acceptor (linked) | none | `max_pending` handshakes, `max_pending_per_ip` per address |
+| listener | its supervisor | its socket, its supervised acceptor | none | `max_pending` handshakes, `max_pending_per_ip` per address |
+| acceptor | its listener (monitored) | exits on owner death or socket close | none | `max_pending`, `max_pending_per_ip` |
 | handshake | the listener's acceptor | its socket, unless handed to a stream | none | `handshake_timeout`, `max_handshake` |
 | stream | the app (monitored) | the connection (1001), its writer | `{chappe_audio, Ref}` | `max_queue` events at the owner, `max_frame` per message |
 | writer | its feeder (monitored) | finishes the file when the feeder goes | none | `max_queue`, applied by the sender |

@@ -30,6 +30,7 @@ all() ->
         owner_death,
         stream_crash,
         listener_crash,
+        acceptor_supervision_and_recovery,
         child_spec_restarts,
         handshake_crash,
         set_owner,
@@ -374,6 +375,56 @@ listener_crash(_Config) ->
     {chappe_audio, S, {frame, <<5, 0>>}} = recv(),
     ?assertEqual({error, no_listener}, chappe_audio:open(L, #{})),
     ok = chappe_audio:close(S).
+
+%% The listener's acceptor runs under chappe_audio_acceptor_sup: crashing it
+%% spawns a fresh supervised acceptor without dropping the listener, and
+%% killing the listener immediately tears down the acceptor.
+acceptor_supervision_and_recovery(_Config) ->
+    Before = [
+        P
+     || {_, P, _, _} <- supervisor:which_children(chappe_audio_acceptor_sup),
+        is_pid(P)
+    ],
+    {ok, L} = chappe_audio:listen(#{}),
+    [Acc0] =
+        [
+            P
+         || {_, P, _, _} <- supervisor:which_children(
+                chappe_audio_acceptor_sup
+            ),
+            is_pid(P)
+        ] -- Before,
+    AMon = monitor(process, Acc0),
+    exit(Acc0, kill),
+    {'DOWN', AMon, process, Acc0, killed} = recv(),
+    wait(fun() ->
+        Cur =
+            [
+                P
+             || {_, P, _, _} <- supervisor:which_children(
+                    chappe_audio_acceptor_sup
+                ),
+                is_pid(P)
+            ] -- Before,
+        length(Cur) =:= 1 andalso Cur =/= [Acc0]
+    end),
+    ?assert(is_process_alive(L)),
+    {ok, S, Url} = chappe_audio:open(L, #{}),
+    {ok, _C} = chappe_audio_test_ws:connect(Url),
+    {chappe_audio, S, {connected, _}} = recv(),
+    ok = chappe_audio:close(S),
+    [Acc1] =
+        [
+            P
+         || {_, P, _, _} <- supervisor:which_children(
+                chappe_audio_acceptor_sup
+            ),
+            is_pid(P)
+        ] -- Before,
+    AMon1 = monitor(process, Acc1),
+    exit(L, kill),
+    {'DOWN', AMon1, process, Acc1, normal} = recv(),
+    ok.
 
 %% child_spec/1 puts a listener under the app's own supervisor: it is
 %% restarted when it dies, on the same port and under its registered
