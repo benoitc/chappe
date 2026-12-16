@@ -6,6 +6,15 @@ says how apps are released.
 
 ## [Unreleased]
 
+### Fixed
+
+- `chappe_rtpengine_client` now enforces configurable `max_pending`
+  (default 1024) before framing or sending new NG commands, returning
+  `{error, overloaded}` when saturated, drops retained datagrams on
+  reliable transports, and monitors callers to reclaim pending slots
+  immediately when a caller dies alongside timeout, disconnect, and
+  shutdown cleanup.
+
 ## [0.3.0] - 2026-12-15
 
 ### New

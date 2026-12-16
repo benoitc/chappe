@@ -639,6 +639,7 @@ send_async(Command, Params0, Data) ->
         {ok, Ref} -> {ok, Ref, Data};
         {error, {bad_param, _, _}} = Error -> Error;
         {error, too_large} = Error -> Error;
+        {error, overloaded} = Error -> Error;
         {error, Reason} -> {error, {send_failed, Reason}}
     catch
         exit:_ -> {error, client_down}

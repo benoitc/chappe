@@ -78,6 +78,7 @@
 -define(NG_SUBPROTOCOL, <<"ng.rtpengine.com">>).
 -define(DEFAULT_RESOLVE_INTERVAL, 60000).
 -define(DEFAULT_RESOLVE_AFTER_TIMEOUTS, 2).
+-define(DEFAULT_MAX_PENDING, 1024).
 
 -type opts() :: #{
     host := inet:ip_address() | string() | binary(),
@@ -88,6 +89,7 @@
     timeout => pos_integer(),
     attempts => pos_integer(),
     max_datagram => pos_integer(),
+    max_pending => pos_integer(),
     resolve_interval_ms => pos_integer() | infinity,
     resolve_after_timeouts => pos_integer(),
     resolver => chappe_rtpengine_resolve:resolver()
@@ -101,7 +103,8 @@
     from :: reply_to(),
     datagram :: binary(),
     attempts_left :: non_neg_integer(),
-    tref :: reference()
+    tref :: reference(),
+    caller_mon :: reference() | undefined
 }).
 
 -record(state, {
@@ -112,6 +115,7 @@
     connected = false :: boolean(),
     stream = chappe_rtpengine_stream:new() :: chappe_rtpengine_stream:stream(),
     max_datagram = ?DEFAULT_MAX_DATAGRAM :: pos_integer(),
+    max_pending = ?DEFAULT_MAX_PENDING :: pos_integer(),
     host :: inet:ip_address() | string() | binary(),
     ip :: inet:ip_address() | undefined,
     port :: inet:port_number(),
@@ -120,6 +124,7 @@
     timeout :: pos_integer(),
     attempts :: pos_integer(),
     pending = #{} :: #{binary() => #pending{}},
+    caller_mons = #{} :: #{reference() => binary()},
     resolver :: chappe_rtpengine_resolve:resolver() | undefined,
     resolve_interval = ?DEFAULT_RESOLVE_INTERVAL :: pos_integer() | infinity,
     resolve_after = ?DEFAULT_RESOLVE_AFTER_TIMEOUTS :: pos_integer(),
@@ -131,6 +136,7 @@
         replies => 0,
         retransmits => 0,
         timeouts => 0,
+        overloaded => 0,
         bad_replies => 0,
         unknown_cookies => 0,
         bad_sources => 0,
@@ -199,6 +205,20 @@ init([Name, Opts]) ->
     Transport = maps:get(transport, Opts, udp),
     Timeout = maps:get(timeout, Opts, ?DEFAULT_TIMEOUT),
     Attempts = maps:get(attempts, Opts, ?DEFAULT_ATTEMPTS),
+    DefMaxPending = application:get_env(
+        chappe_rtpengine, max_pending, ?DEFAULT_MAX_PENDING
+    ),
+    MaxPending = maps:get(max_pending, Opts, DefMaxPending),
+    case is_integer(MaxPending) andalso MaxPending > 0 of
+        false ->
+            {stop, {bad_option, max_pending}};
+        true ->
+            init_client(
+                Name, Host, Port, Transport, Timeout, Attempts, MaxPending, Opts
+            )
+    end.
+
+init_client(Name, Host, Port, Transport, Timeout, Attempts, MaxPending, Opts) ->
     State = #state{
         name = Name,
         transport = Transport,
@@ -209,6 +229,7 @@ init([Name, Opts]) ->
         timeout = Timeout,
         attempts = Attempts,
         max_datagram = maps:get(max_datagram, Opts, ?DEFAULT_MAX_DATAGRAM),
+        max_pending = MaxPending,
         resolver = maps:get(resolver, Opts, undefined),
         resolve_interval = maps:get(
             resolve_interval_ms, Opts, ?DEFAULT_RESOLVE_INTERVAL
@@ -247,7 +268,8 @@ handle_call({cmd_async, Body, Pid, Ref}, _From, State0) ->
             {reply, send_error(Reason), State}
     end;
 handle_call(stats, _From, State) ->
-    {reply, State#state.stats, State};
+    {reply, (State#state.stats)#{pending => map_size(State#state.pending)},
+        State};
 handle_call(_Request, _From, State) ->
     {reply, {error, unknown_call}, State}.
 
@@ -329,13 +351,19 @@ handle_info(
         State#state.name, Reason
     ]),
     {noreply, State#state{resolving = undefined}};
+handle_info(
+    {'DOWN', MRef, process, _Pid, _Reason},
+    #state{caller_mons = Mons} = State
+) when is_map_key(MRef, Mons) ->
+    {noreply, drop_caller(MRef, State)};
 handle_info(_Info, State) ->
     {noreply, State}.
 
 terminate(_Reason, #state{pending = Pending} = State) ->
     maps:foreach(
-        fun(_Cookie, #pending{from = From, tref = TRef}) ->
+        fun(_Cookie, #pending{from = From, tref = TRef, caller_mon = Mon}) ->
             erlang:cancel_timer(TRef),
+            demonitor_caller(Mon),
             reply_pending(From, {error, shutdown})
         end,
         Pending
@@ -472,8 +500,9 @@ close_socket(#state{socket = Pid, ws_mref = MRef}) ->
 %% Fail everything in flight, then reconnect in the background.
 drop_connection(State0) ->
     maps:foreach(
-        fun(_Cookie, #pending{from = From, tref = TRef}) ->
+        fun(_Cookie, #pending{from = From, tref = TRef, caller_mon = Mon}) ->
             erlang:cancel_timer(TRef),
+            demonitor_caller(Mon),
             reply_pending(From, {error, closed})
         end,
         State0#state.pending
@@ -486,22 +515,36 @@ drop_connection(State0) ->
         ws_mref = undefined,
         connected = false,
         stream = chappe_rtpengine_stream:new(),
-        pending = #{}
+        pending = #{},
+        caller_mons = #{}
     }.
 
 send_request(_Body, _ReplyTo, #state{connected = false} = State) ->
     {error, not_connected, State};
+send_request(
+    _Body,
+    _ReplyTo,
+    #state{pending = Pending, max_pending = Max} = State
+) when map_size(Pending) >= Max ->
+    {error, overloaded, bump(overloaded, State)};
 send_request(Body, ReplyTo, State0) ->
     Cookie = make_cookie(),
     Datagram = <<Cookie/binary, $\s, Body/binary>>,
     case checked_send(State0, Datagram) of
         ok ->
             TRef = erlang:start_timer(State0#state.timeout, self(), Cookie),
+            Mon = monitor_caller(ReplyTo),
+            Retained =
+                case State0#state.transport of
+                    udp -> Datagram;
+                    _ -> <<>>
+                end,
             Pending = #pending{
                 from = ReplyTo,
-                datagram = Datagram,
+                datagram = Retained,
                 attempts_left = State0#state.attempts - 1,
-                tref = TRef
+                tref = TRef,
+                caller_mon = Mon
             },
             {ok, add_pending(Cookie, Pending, bump(sent, State0))};
         {error, Reason} ->
@@ -511,6 +554,7 @@ send_request(Body, ReplyTo, State0) ->
 %% Refused sends that retrying cannot fix: a UDP datagram over the
 %% configured limit, or one the kernel rejects as too big.
 send_error(too_large) -> {error, too_large};
+send_error(overloaded) -> {error, overloaded};
 send_error(Reason) -> {error, {send_failed, Reason}}.
 
 checked_send(#state{transport = udp, max_datagram = Max}, Datagram) when
@@ -626,8 +670,8 @@ retransmit_or_fail(Cookie, #pending{attempts_left = 0} = Pending, State0) ->
         ]
     ),
     reply_pending(Pending#pending.from, {error, timeout}),
-    State = timed_out(bump(timeouts, State0)),
-    State#state{pending = maps:remove(Cookie, State#state.pending)};
+    State1 = remove_pending(Cookie, Pending, State0),
+    timed_out(bump(timeouts, State1));
 retransmit_or_fail(Cookie, Pending0, State0) ->
     State1 =
         case State0#state.transport of
@@ -671,14 +715,57 @@ timed_out(#state{transport = udp} = State) ->
 timed_out(State) ->
     State.
 
-add_pending(Cookie, Pending, State) ->
-    State#state{pending = maps:put(Cookie, Pending, State#state.pending)}.
+add_pending(
+    Cookie,
+    #pending{caller_mon = Mon} = Pending,
+    #state{pending = P, caller_mons = Mons} = State
+) ->
+    Mons1 =
+        case Mon of
+            undefined -> Mons;
+            _ -> Mons#{Mon => Cookie}
+        end,
+    State#state{pending = P#{Cookie => Pending}, caller_mons = Mons1}.
 
-take_pending(Cookie, State) ->
-    case maps:take(Cookie, State#state.pending) of
-        {Pending, Rest} -> {ok, Pending, State#state{pending = Rest}};
-        error -> error
+take_pending(Cookie, #state{pending = P} = State) ->
+    case maps:take(Cookie, P) of
+        {#pending{caller_mon = Mon} = Pending, Rest} ->
+            demonitor_caller(Mon),
+            Mons1 = remove_mon(Mon, State#state.caller_mons),
+            {ok, Pending, State#state{pending = Rest, caller_mons = Mons1}};
+        error ->
+            error
     end.
+
+remove_pending(Cookie, #pending{caller_mon = Mon}, State) ->
+    demonitor_caller(Mon),
+    State#state{
+        pending = maps:remove(Cookie, State#state.pending),
+        caller_mons = remove_mon(Mon, State#state.caller_mons)
+    }.
+
+drop_caller(MRef, #state{caller_mons = Mons, pending = Pending} = State) ->
+    {Cookie, Mons1} = maps:take(MRef, Mons),
+    case maps:take(Cookie, Pending) of
+        {#pending{tref = TRef}, Rest} ->
+            erlang:cancel_timer(TRef),
+            State#state{pending = Rest, caller_mons = Mons1};
+        error ->
+            State#state{caller_mons = Mons1}
+    end.
+
+monitor_caller({async, Pid, _Ref}) when is_pid(Pid) ->
+    erlang:monitor(process, Pid);
+monitor_caller({Pid, _Tag}) when is_pid(Pid) ->
+    erlang:monitor(process, Pid);
+monitor_caller(_) ->
+    undefined.
+
+demonitor_caller(undefined) -> ok;
+demonitor_caller(Mon) -> erlang:demonitor(Mon, [flush]).
+
+remove_mon(undefined, Mons) -> Mons;
+remove_mon(Mon, Mons) -> maps:remove(Mon, Mons).
 
 -spec bump(atom(), state()) -> state().
 bump(Key, #state{stats = Stats} = State) ->
