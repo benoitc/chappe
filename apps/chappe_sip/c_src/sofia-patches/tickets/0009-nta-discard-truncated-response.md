@@ -1,5 +1,8 @@
 # nta.c, sip_parser.c: discard truncated UDP responses whose Content-Length exceeds the datagram
 
+Upstream version: `freeswitch/sofia-sip` `v1.13.19` (`6dce59d35535e6dd3945c7b0f76dbf1ba884202d`)
+Upstream issue: https://github.com/freeswitch/sofia-sip/issues/372
+
 Hi,
 
 On `freeswitch/sofia-sip` v1.13.19 (commit `6dce59d3`), two issues allow

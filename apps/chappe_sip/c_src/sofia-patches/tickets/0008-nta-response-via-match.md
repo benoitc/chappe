@@ -1,5 +1,8 @@
 # nta.c: check top Via sent-by and reject multi-Via UAC responses
 
+Upstream version: `freeswitch/sofia-sip` `v1.13.19` (`6dce59d35535e6dd3945c7b0f76dbf1ba884202d`)
+Upstream issue: https://github.com/freeswitch/sofia-sip/issues/371
+
 Hi,
 
 In `libsofia-sip-ua/nta/nta.c` (checked on `freeswitch/sofia-sip` v1.13.19,

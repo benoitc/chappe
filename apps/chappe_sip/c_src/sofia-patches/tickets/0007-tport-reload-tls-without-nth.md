@@ -1,5 +1,8 @@
 # tport.c: --disable-nth no longer links (tport_wss_create_ssl_ctx)
 
+Upstream version: `freeswitch/sofia-sip` `v1.13.19` (`6dce59d35535e6dd3945c7b0f76dbf1ba884202d`)
+Upstream issue: https://github.com/freeswitch/sofia-sip/issues/370
+
 Hi,
 
 Since the WSS certificate reload was added to `tport_reload_tls()`,
@@ -33,7 +36,9 @@ sh autogen.sh
 make
 ```
 
-`make` stops in `utils/` linking `sip-options` with the error above.
+`make` stops in `utils/` linking `sip-options` with the error above, and
+`repro/tport_reload_tls.c` fails to link against the resulting
+`libsofia-sip-ua.a`.
 
 **What the patch changes**
 

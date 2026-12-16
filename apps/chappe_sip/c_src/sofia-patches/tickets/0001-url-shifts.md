@@ -1,5 +1,8 @@
 # url.c: shift by more than 31 bits in IS_SYN33, signed shift in IS_EXCLUDED
 
+Upstream version: `freeswitch/sofia-sip` `v1.13.19` (`6dce59d35535e6dd3945c7b0f76dbf1ba884202d`)
+Upstream issue: https://github.com/freeswitch/sofia-sip/issues/364
+
 Hi,
 
 While fuzzing the SIP parser with UBSan we hit two undefined shifts in

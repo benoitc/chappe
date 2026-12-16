@@ -1,10 +1,11 @@
 # sofia-sip patches
 
-`c_src/sofia-sip` is the vendored freeswitch/sofia-sip tree, kept exactly as
-upstream ships it. The few fixes we need before upstream takes them live
-here as patches, applied to a copy of the tree at build time. You need this
-page when a sanitizer or a fuzzer finds a bug inside sofia, or when you
-update the vendored version.
+`c_src/sofia-sip` is the vendored `freeswitch/sofia-sip` tree at tag
+`v1.13.19` (commit `6dce59d35535e6dd3945c7b0f76dbf1ba884202d`), kept
+exactly as upstream ships it. The few fixes we need before upstream takes
+them live here as patches, applied to a copy of the tree at build time.
+You need this page when a sanitizer or a fuzzer finds a bug inside sofia,
+or when you update the vendored version.
 
 ## How it works
 
@@ -25,26 +26,28 @@ from its build system (a cross build), and when you set
 
 ## The patches
 
-| Patch | What it fixes | Upstream ticket |
-|---|---|---|
-| `0001-url-shifts.patch` | undefined shifts in `url.c` (`IS_SYN33`, `IS_EXCLUDED`); a high byte could skip the URL exclusion check | [`tickets/0001-url-shifts.md`](tickets/0001-url-shifts.md), not filed yet |
-| `0002-msg-serialize-null-separator.patch` | member access through a NULL separator in `msg_serialize()` | [`tickets/0002-msg-serialize-null-separator.md`](tickets/0002-msg-serialize-null-separator.md), not filed yet |
-| `0003-url-param-past-end.patch` | `url_param()` read past the end of the parameter string when the last parameter starts with the name looked up but has no `=` | [`tickets/0003-url-param-past-end.md`](tickets/0003-url-param-past-end.md), not filed yet |
-| `0004-msg-date-signed-shift.patch` | undefined shift of a signed `char` in `msg_date.c` when a month name has a high byte | [`tickets/0004-msg-date-signed-shift.md`](tickets/0004-msg-date-signed-shift.md), not filed yet |
-| `0005-nta-timer-a-at-t1.patch` | Timer A/E of a UDP client transaction started at no less than 1 s whatever T1, against RFC 3261 17.1.1.2 and 17.1.2.2 | [`tickets/0005-nta-timer-a-at-t1.md`](tickets/0005-nta-timer-a-at-t1.md), not filed yet |
-| `0006-tport-tls-san-leak.patch` | `tls_post_connection_check()` leaked the decoded subjectAltName of the peer's certificate on every outbound TLS connection | [`tickets/0006-tport-tls-san-leak.md`](tickets/0006-tport-tls-san-leak.md), not filed yet |
-| `0007-tport-reload-tls-without-nth.patch` | `tport_reload_tls()` called the WSS code even when nth (and so ws) is not built, so `--disable-nth` did not link | [`tickets/0007-tport-reload-tls-without-nth.md`](tickets/0007-tport-reload-tls-without-nth.md), not filed yet |
-| `0008-nta-response-via-match.patch` | `agent_recv_response()` and `outgoing_find()` matched responses on branch alone without checking Via `sent-by` (RFC 3261 18.1.2) or discarding multi-Via responses to UAC requests (RFC 3261 8.1.3.3) | [`tickets/0008-nta-response-via-match.md`](tickets/0008-nta-response-via-match.md), not filed yet |
-| `0009-nta-discard-truncated-response.patch` | `agent_recv_response()` omitted `MSG_FLG_ERROR`/`MSG_FLG_TOOLARGE`/`MSG_FLG_TRUNC` checks, delivering UDP responses whose `Content-Length` exceeded the datagram instead of discarding them (RFC 3261 18.3) | [`tickets/0009-nta-discard-truncated-response.md`](tickets/0009-nta-discard-truncated-response.md), not filed yet |
+All patches target `freeswitch/sofia-sip` `v1.13.19`
+(`6dce59d35535e6dd3945c7b0f76dbf1ba884202d`).
+
+| Patch | What it fixes | Minimal repro | Upstream ticket |
+|---|---|---|---|
+| `0001-url-shifts.patch` | undefined shifts in `url.c` (`IS_SYN33`, `IS_EXCLUDED`); a high byte could skip the URL exclusion check | [`repro/url_canonize.c`](repro/url_canonize.c) | [freeswitch/sofia-sip#364](https://github.com/freeswitch/sofia-sip/issues/364) ([notes](tickets/0001-url-shifts.md)) |
+| `0002-msg-serialize-null-separator.patch` | member access through a NULL separator in `msg_serialize()` | [`repro/msg_serialize.c`](repro/msg_serialize.c) | [freeswitch/sofia-sip#365](https://github.com/freeswitch/sofia-sip/issues/365) ([notes](tickets/0002-msg-serialize-null-separator.md)) |
+| `0003-url-param-past-end.patch` | `url_param()` read past the end of the parameter string when the last parameter starts with the name looked up but has no `=` | [`repro/url_param.c`](repro/url_param.c) | [freeswitch/sofia-sip#366](https://github.com/freeswitch/sofia-sip/issues/366) ([notes](tickets/0003-url-param-past-end.md)) |
+| `0004-msg-date-signed-shift.patch` | undefined shift of a signed `char` in `msg_date.c` when a month name has a high byte | [`repro/msg_date.c`](repro/msg_date.c) | [freeswitch/sofia-sip#367](https://github.com/freeswitch/sofia-sip/issues/367) ([notes](tickets/0004-msg-date-signed-shift.md)) |
+| `0005-nta-timer-a-at-t1.patch` | Timer A/E of a UDP client transaction started at no less than 1 s whatever T1, against RFC 3261 17.1.1.2 and 17.1.2.2 | [`repro/nta_timer_a.c`](repro/nta_timer_a.c) | [freeswitch/sofia-sip#368](https://github.com/freeswitch/sofia-sip/issues/368) ([notes](tickets/0005-nta-timer-a-at-t1.md)) |
+| `0006-tport-tls-san-leak.patch` | `tls_post_connection_check()` leaked the decoded subjectAltName of the peer's certificate on every outbound TLS connection | [`repro/tport_tls_san_leak.c`](repro/tport_tls_san_leak.c) | [freeswitch/sofia-sip#369](https://github.com/freeswitch/sofia-sip/issues/369) ([notes](tickets/0006-tport-tls-san-leak.md)) |
+| `0007-tport-reload-tls-without-nth.patch` | `tport_reload_tls()` called the WSS code even when nth (and so ws) is not built, so `--disable-nth` did not link | [`repro/tport_reload_tls.c`](repro/tport_reload_tls.c) | [freeswitch/sofia-sip#370](https://github.com/freeswitch/sofia-sip/issues/370) ([notes](tickets/0007-tport-reload-tls-without-nth.md)) |
+| `0008-nta-response-via-match.patch` | `agent_recv_response()` and `outgoing_find()` matched responses on branch alone without checking Via `sent-by` (RFC 3261 18.1.2) or discarding multi-Via responses to UAC requests (RFC 3261 8.1.3.3) | [`repro/nta_response_via.c`](repro/nta_response_via.c) | [freeswitch/sofia-sip#371](https://github.com/freeswitch/sofia-sip/issues/371) ([notes](tickets/0008-nta-response-via-match.md)) |
+| `0009-nta-discard-truncated-response.patch` | `sip_extract_body()` and `agent_recv_response()` delivered UDP responses whose `Content-Length` exceeded the datagram instead of discarding them (RFC 3261 18.3) | [`repro/nta_truncated_response.c`](repro/nta_truncated_response.c) | [freeswitch/sofia-sip#372](https://github.com/freeswitch/sofia-sip/issues/372) ([notes](tickets/0009-nta-discard-truncated-response.md)) |
 
 0001 and 0002 were found by the libFuzzer targets in `../fuzz` under
 UBSan, 0003 by the NIF fuzz suite (`chappe_sip_nif_fuzz_SUITE`) under ASan,
-0005 by `chappe_sip_engine_opts_SUITE` (its repro needs no sanitizer: link
-it with the same command and the system frameworks or `-lpthread`), 0006 by
-`chappe_sip_tls_SUITE` once `make asan` ran every suite (its repro is a TLS
-handshake, which the ticket describes; there is no program in `repro/`),
-0007 by building with `--disable-nth` (the repro is that build, as the
-ticket says).
+0005 by `chappe_sip_engine_opts_SUITE`, 0006 by `chappe_sip_tls_SUITE` under
+LeakSanitizer, 0007 by building with `--disable-nth`, and 0008 and 0009 by
+RFC 3261 response compliance review. Every `repro/*.c` program is compiled
+and run automatically by `make asan` and `make fuzz`
+(`apps/chappe_sip/test/asan/in_container.sh`).
 
 ## sofia's WebSocket transport
 
