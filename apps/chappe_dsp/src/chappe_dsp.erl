@@ -39,6 +39,13 @@
 
 -export_type([worker/0, rate/0, fax_tone/0, v18_mode/0]).
 
+-define(DEFAULT_MAX_PENDING, 64).
+-define(DEFAULT_MAX_MAILBOX, 512).
+-define(DEFAULT_MAX_OWNER_QUEUE, 512).
+-define(MAX_V18_TEXT_BYTES, 4096).
+-define(MAX_PCM_BYTES, 65536).
+-define(MAX_IFP_BYTES, 16384).
+
 -type worker() :: pid().
 -type rate() :: 8000 | 16000 | 48000.
 -type fax_tone() :: cng | ced | ced_or_preamble | calling | any.
@@ -154,18 +161,40 @@ start_txfax(_, _) ->
     {error, badarg}.
 
 %% Feed signed 16-bit LE PCM samples at the worker's configured sample rate.
--spec rx_pcm(worker(), binary()) -> ok.
+%% Real-time PCM frames are admission-checked against the worker's mailbox
+%% bound and dropped with `{error, overloaded}' when saturated.
+-spec rx_pcm(worker(), binary()) -> ok | {error, overloaded | gone | too_large}.
+rx_pcm(Worker, Pcm) when
+    is_pid(Worker), is_binary(Pcm), byte_size(Pcm) =< ?MAX_PCM_BYTES
+->
+    admit_cast(Worker, {rx_pcm, Pcm});
 rx_pcm(Worker, Pcm) when is_pid(Worker), is_binary(Pcm) ->
-    gen_server:cast(Worker, {rx_pcm, Pcm}).
+    {error, too_large}.
 
 %% Feed signed 16-bit LE PCM samples at an explicit sample rate (8/16/48 kHz).
--spec rx_pcm(worker(), binary(), rate()) -> ok.
+-spec rx_pcm(worker(), binary(), rate()) ->
+    ok | {error, overloaded | gone | too_large}.
+rx_pcm(Worker, Pcm, Rate) when
+    is_pid(Worker),
+    is_binary(Pcm),
+    byte_size(Pcm) =< ?MAX_PCM_BYTES,
+    Rate =:= 8000;
+    is_pid(Worker),
+    is_binary(Pcm),
+    byte_size(Pcm) =< ?MAX_PCM_BYTES,
+    Rate =:= 16000;
+    is_pid(Worker),
+    is_binary(Pcm),
+    byte_size(Pcm) =< ?MAX_PCM_BYTES,
+    Rate =:= 48000
+->
+    admit_cast(Worker, {rx_pcm, Pcm, Rate});
 rx_pcm(Worker, Pcm, Rate) when
     is_pid(Worker), is_binary(Pcm), Rate =:= 8000;
     is_pid(Worker), is_binary(Pcm), Rate =:= 16000;
     is_pid(Worker), is_binary(Pcm), Rate =:= 48000
 ->
-    gen_server:cast(Worker, {rx_pcm, Pcm, Rate}).
+    {error, too_large}.
 
 %% Generate `Samples' of 8 kHz signed 16-bit LE PCM from V.18 or audio fax.
 -spec tx_pcm(worker(), pos_integer()) -> {ok, binary()} | {error, term()}.
@@ -179,21 +208,40 @@ tx_pcm(_, _) ->
 %% Queue UTF-8/ASCII text for transmission on a V.18 worker.
 -spec v18_send(worker(), iodata()) -> ok | {error, term()}.
 v18_send(Worker, Text) when is_pid(Worker) ->
-    call(Worker, {v18_send, iolist_to_binary(Text)}).
+    try iolist_size(Text) of
+        N when N =< ?MAX_V18_TEXT_BYTES ->
+            call(Worker, {v18_send, iolist_to_binary(Text)});
+        _ ->
+            {error, too_large}
+    catch
+        error:badarg -> {error, badarg}
+    end;
+v18_send(_, _) ->
+    {error, badarg}.
 
 %% Feed a received T.38 IFP packet with its 16-bit UDPTL sequence number.
--spec t38_rx(worker(), 0..65535, binary()) -> ok.
+-spec t38_rx(worker(), 0..65535, binary()) ->
+    ok | {error, overloaded | gone | too_large}.
+t38_rx(Worker, Seq, Ifp) when
+    is_pid(Worker),
+    is_integer(Seq),
+    Seq >= 0,
+    Seq =< 65535,
+    is_binary(Ifp),
+    byte_size(Ifp) =< ?MAX_IFP_BYTES
+->
+    admit_cast(Worker, {t38_rx, Seq, Ifp});
 t38_rx(Worker, Seq, Ifp) when
     is_pid(Worker), is_integer(Seq), Seq >= 0, Seq =< 65535, is_binary(Ifp)
 ->
-    gen_server:cast(Worker, {t38_rx, Seq, Ifp}).
+    {error, too_large}.
 
 %% Advance a T.38 terminal timer by `Samples' (at 8 kHz, e.g. 160 = 20 ms).
--spec t38_tick(worker(), pos_integer()) -> ok.
+-spec t38_tick(worker(), pos_integer()) -> ok | {error, overloaded | gone}.
 t38_tick(Worker, Samples) when
     is_pid(Worker), is_integer(Samples), Samples > 0, Samples =< 4096
 ->
-    gen_server:cast(Worker, {t38_tick, Samples}).
+    admit_cast(Worker, {t38_tick, Samples}).
 
 -spec info(worker()) -> map() | {error, term()}.
 info(Worker) when is_pid(Worker) ->
@@ -229,15 +277,72 @@ start_fax(Calling, Path, Opts) ->
     end.
 
 start_worker(Kind, InitCmd, Opts) ->
-    Owner = maps:get(owner, Opts, self()),
-    Args = #{
-        owner => Owner,
-        kind => Kind,
-        init_cmd => InitCmd,
-        rate => maps:get(rate, Opts, 8000),
-        tag => maps:get(tag, Opts, chappe_dsp)
-    },
-    chappe_dsp_worker_sup:start_worker(Args).
+    case check_limits(Opts) of
+        {ok, MaxPending, MaxMailbox, MaxOwnerQ} ->
+            Owner = maps:get(owner, Opts, self()),
+            Args = #{
+                owner => Owner,
+                kind => Kind,
+                init_cmd => InitCmd,
+                rate => maps:get(rate, Opts, 8000),
+                tag => maps:get(tag, Opts, chappe_dsp),
+                max_pending => MaxPending,
+                max_mailbox => MaxMailbox,
+                max_owner_queue => MaxOwnerQ
+            },
+            chappe_dsp_worker_sup:start_worker(Args);
+        {error, _} = Err ->
+            Err
+    end.
+
+check_limits(Opts) ->
+    DefPending = application:get_env(
+        chappe_dsp, max_pending, ?DEFAULT_MAX_PENDING
+    ),
+    DefMailbox = application:get_env(
+        chappe_dsp, max_mailbox, ?DEFAULT_MAX_MAILBOX
+    ),
+    DefOwnerQ = application:get_env(
+        chappe_dsp, max_owner_queue, ?DEFAULT_MAX_OWNER_QUEUE
+    ),
+    MaxPending = maps:get(max_pending, Opts, DefPending),
+    MaxMailbox = maps:get(max_mailbox, Opts, DefMailbox),
+    MaxOwnerQ = maps:get(max_owner_queue, Opts, DefOwnerQ),
+    case
+        {
+            valid_pos(MaxPending),
+            valid_pos(MaxMailbox),
+            valid_pos(MaxOwnerQ)
+        }
+    of
+        {true, true, true} -> {ok, MaxPending, MaxMailbox, MaxOwnerQ};
+        {false, _, _} -> {error, {bad_option, max_pending}};
+        {_, false, _} -> {error, {bad_option, max_mailbox}};
+        {_, _, false} -> {error, {bad_option, max_owner_queue}}
+    end.
+
+valid_pos(N) -> is_integer(N) andalso N > 0.
+
+admit_cast(Worker, Msg) when node(Worker) =:= node() ->
+    Max = worker_max_mailbox(Worker),
+    case erlang:process_info(Worker, message_queue_len) of
+        {message_queue_len, QLen} when QLen < Max ->
+            gen_server:cast(Worker, Msg);
+        {message_queue_len, _} ->
+            {error, overloaded};
+        undefined ->
+            {error, gone}
+    end;
+admit_cast(Worker, Msg) ->
+    gen_server:cast(Worker, Msg).
+
+worker_max_mailbox(Worker) ->
+    try ets:lookup_element(chappe_dsp_limits, Worker, 2) of
+        Max -> Max
+    catch
+        error:badarg ->
+            application:get_env(chappe_dsp, max_mailbox, ?DEFAULT_MAX_MAILBOX)
+    end.
 
 check_rate(#{rate := R}) when R =:= 8000; R =:= 16000; R =:= 48000 ->
     ok;

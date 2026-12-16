@@ -13,6 +13,7 @@ start_link() ->
 
 -spec init([]) -> {ok, {supervisor:sup_flags(), [supervisor:child_spec()]}}.
 init([]) ->
+    _ = ensure_limits_table(),
     Flags = #{strategy => one_for_one, intensity => 5, period => 10},
     Children = [
         #{
@@ -25,3 +26,13 @@ init([]) ->
         }
     ],
     {ok, {Flags, Children}}.
+
+ensure_limits_table() ->
+    case ets:whereis(chappe_dsp_limits) of
+        undefined ->
+            ets:new(chappe_dsp_limits, [
+                named_table, public, set, {read_concurrency, true}
+            ]);
+        Tid ->
+            Tid
+    end.
