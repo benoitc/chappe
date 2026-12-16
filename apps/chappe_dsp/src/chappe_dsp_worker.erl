@@ -12,6 +12,10 @@
 -export([start_link/1]).
 -export([init/1, handle_call/3, handle_cast/2, handle_info/2, terminate/2]).
 
+-define(DEFAULT_MAX_PENDING, 64).
+-define(DEFAULT_MAX_MAILBOX, 512).
+-define(DEFAULT_MAX_OWNER_QUEUE, 512).
+
 -record(state, {
     port :: port() | undefined,
     kind :: atom(),
@@ -19,8 +23,17 @@
     owner :: pid(),
     owner_mon :: reference(),
     tag = chappe_dsp :: atom(),
-    pending = queue:new() :: queue:queue({gen_server:from(), atom()}),
-    stats = #{rx_frames => 0, tx_frames => 0, events => 0} :: map()
+    max_pending = ?DEFAULT_MAX_PENDING :: pos_integer(),
+    max_mailbox = ?DEFAULT_MAX_MAILBOX :: pos_integer(),
+    max_owner_queue = ?DEFAULT_MAX_OWNER_QUEUE :: pos_integer(),
+    pending = queue:new() :: queue:queue(
+        {gen_server:from(), atom(), reference()}
+    ),
+    pending_len = 0 :: non_neg_integer(),
+    abandoned = #{} :: #{reference() => true},
+    stats = #{
+        rx_frames => 0, tx_frames => 0, events => 0, dropped_rx => 0
+    } :: map()
 }).
 -type state() :: #state{}.
 
@@ -39,13 +52,24 @@ init(#{owner := Owner, kind := Kind, init_cmd := InitCmd} = Opts) ->
             true = port_command(Port, InitCmd),
             case await_init(Port) of
                 ok ->
+                    MaxMailbox = maps:get(
+                        max_mailbox, Opts, ?DEFAULT_MAX_MAILBOX
+                    ),
+                    register_limit(MaxMailbox),
                     {ok, #state{
                         port = Port,
                         kind = Kind,
                         rate = maps:get(rate, Opts, 8000),
                         owner = Owner,
                         owner_mon = monitor(process, Owner),
-                        tag = maps:get(tag, Opts, chappe_dsp)
+                        tag = maps:get(tag, Opts, chappe_dsp),
+                        max_pending = maps:get(
+                            max_pending, Opts, ?DEFAULT_MAX_PENDING
+                        ),
+                        max_mailbox = MaxMailbox,
+                        max_owner_queue = maps:get(
+                            max_owner_queue, Opts, ?DEFAULT_MAX_OWNER_QUEUE
+                        )
                     }};
                 {error, Reason} ->
                     safe_close(Port),
@@ -73,19 +97,51 @@ await_init(Port) ->
     {reply, term(), state()}
     | {noreply, state()}
     | {stop, normal, ok, state()}.
-handle_call({tx_pcm, Samples}, From, #state{port = Port, pending = Q} = S) when
+handle_call(
+    {tx_pcm, Samples},
+    From,
+    #state{port = Port, pending_len = Len, max_pending = Max} = S
+) when Port =/= undefined, Len < Max ->
+    enqueue_call(
+        From, tx_pcm, chappe_dsp_proto:encode_tx_pcm(Samples), tx_frames, S
+    );
+handle_call({tx_pcm, _Samples}, _From, #state{port = Port} = S) when
     Port =/= undefined
 ->
-    true = port_command(Port, chappe_dsp_proto:encode_tx_pcm(Samples)),
-    S1 = bump(tx_frames, S#state{pending = queue:in({From, tx_pcm}, Q)}),
-    {noreply, S1};
-handle_call({v18_send, Text}, From, #state{port = Port, pending = Q} = S) when
+    {reply, {error, overloaded}, S};
+handle_call(
+    {v18_send, Text},
+    From,
+    #state{port = Port, pending_len = Len, max_pending = Max} = S
+) when Port =/= undefined, Len < Max ->
+    enqueue_call(
+        From, ack, chappe_dsp_proto:encode_v18_put(Text), undefined, S
+    );
+handle_call({v18_send, _Text}, _From, #state{port = Port} = S) when
     Port =/= undefined
 ->
-    true = port_command(Port, chappe_dsp_proto:encode_v18_put(Text)),
-    {noreply, S#state{pending = queue:in({From, ack}, Q)}};
-handle_call(info, _From, #state{kind = K, rate = R, stats = St} = S) ->
-    {reply, #{kind => K, rate => R, stats => St}, S};
+    {reply, {error, overloaded}, S};
+handle_call(
+    info,
+    _From,
+    #state{
+        kind = K,
+        rate = R,
+        stats = St,
+        pending_len = PLen,
+        max_pending = MaxP,
+        max_mailbox = MaxM
+    } = S
+) ->
+    Info = #{
+        kind => K,
+        rate => R,
+        pending => PLen,
+        max_pending => MaxP,
+        max_mailbox => MaxM,
+        stats => St
+    },
+    {reply, Info, S};
 handle_call(stop, _From, S) ->
     {stop, normal, ok, stop_port(S)};
 handle_call(_Req, _From, S) ->
@@ -95,21 +151,38 @@ handle_call(_Req, _From, S) ->
 handle_cast({rx_pcm, Pcm, Rate}, #state{port = Port} = S) when
     Port =/= undefined
 ->
-    Pcm8 = chappe_dsp_proto:to_8k(Rate, Pcm),
-    send_pcm_chunks(Port, Pcm8),
-    {noreply, bump(rx_frames, S)};
+    case mailbox_overloaded(S) of
+        true ->
+            {noreply, bump(dropped_rx, S)};
+        false ->
+            Pcm8 = chappe_dsp_proto:to_8k(Rate, Pcm),
+            case send_pcm_chunks(Port, Pcm8) of
+                ok -> {noreply, bump(rx_frames, S)};
+                busy -> {noreply, bump(dropped_rx, S)}
+            end
+    end;
 handle_cast({rx_pcm, Pcm}, #state{rate = Rate} = S) ->
     handle_cast({rx_pcm, Pcm, Rate}, S);
 handle_cast({t38_rx, Seq, Ifp}, #state{port = Port} = S) when
     Port =/= undefined
 ->
-    true = port_command(Port, chappe_dsp_proto:encode_t38_rx(Seq, Ifp)),
-    {noreply, bump(rx_frames, S)};
+    case
+        not mailbox_overloaded(S) andalso
+            try_port_cmd(Port, chappe_dsp_proto:encode_t38_rx(Seq, Ifp))
+    of
+        true -> {noreply, bump(rx_frames, S)};
+        false -> {noreply, bump(dropped_rx, S)}
+    end;
 handle_cast({t38_tick, Samples}, #state{port = Port} = S) when
     Port =/= undefined
 ->
-    true = port_command(Port, chappe_dsp_proto:encode_t38_tick(Samples)),
-    {noreply, S};
+    case
+        not mailbox_overloaded(S) andalso
+            try_port_cmd(Port, chappe_dsp_proto:encode_t38_tick(Samples))
+    of
+        true -> {noreply, S};
+        false -> {noreply, bump(dropped_rx, S)}
+    end;
 handle_cast(_Msg, S) ->
     {noreply, S}.
 
@@ -126,11 +199,14 @@ handle_info({Port, {exit_status, Code}}, #state{port = Port} = S) ->
     {stop, normal, S1};
 handle_info({'DOWN', Mon, process, _, _}, #state{owner_mon = Mon} = S) ->
     {stop, normal, stop_port(S)};
+handle_info({'DOWN', Mon, process, _, _}, #state{abandoned = Ab} = S) ->
+    {noreply, S#state{abandoned = Ab#{Mon => true}}};
 handle_info(_Msg, S) ->
     {noreply, S}.
 
 -spec terminate(term(), state()) -> ok.
 terminate(_Reason, S) ->
+    unregister_limit(),
     _ = stop_port(S),
     ok.
 
@@ -140,11 +216,11 @@ on_port_event({tx_pcm, Pcm}, S) ->
     reply_pending(tx_pcm, {ok, Pcm}, S);
 on_port_event(ok, S) ->
     reply_pending(ack, ok, S);
-on_port_event({error, Msg}, #state{pending = Q} = S) ->
+on_port_event({error, Msg}, #state{pending = Q, pending_len = Len} = S) ->
     case queue:out(Q) of
-        {{value, {From, _}}, Q1} ->
-            gen_server:reply(From, {error, Msg}),
-            S#state{pending = Q1};
+        {{value, {From, _, Mon}}, Q1} ->
+            S1 = deliver_reply(From, Mon, {error, Msg}, S),
+            S1#state{pending = Q1, pending_len = max(0, Len - 1)};
         {empty, _} ->
             notify(S, {error, Msg}),
             bump(events, S)
@@ -166,34 +242,112 @@ fax_tone_atom(<<"calling">>) -> calling;
 fax_tone_atom(<<"bell_ans">>) -> bell_ans;
 fax_tone_atom(_) -> unknown.
 
-reply_pending(Expected, Reply, #state{pending = Q} = S) ->
+enqueue_call(
+    {CallerPid, _} = From,
+    Expected,
+    Frame,
+    StatKey,
+    #state{port = Port, pending = Q, pending_len = Len} = S
+) ->
+    case try_port_cmd(Port, Frame) of
+        true ->
+            Mon = monitor(process, CallerPid),
+            S1 = S#state{
+                pending = queue:in({From, Expected, Mon}, Q),
+                pending_len = Len + 1
+            },
+            S2 =
+                case StatKey of
+                    undefined -> S1;
+                    Key -> bump(Key, S1)
+                end,
+            {noreply, S2};
+        false ->
+            {reply, {error, overloaded}, S}
+    end.
+
+reply_pending(
+    Expected, Reply, #state{pending = Q, pending_len = Len} = S
+) ->
     case queue:out(Q) of
-        {{value, {From, Expected}}, Q1} ->
-            gen_server:reply(From, Reply),
-            S#state{pending = Q1};
+        {{value, {From, Expected, Mon}}, Q1} ->
+            S1 = deliver_reply(From, Mon, Reply, S),
+            S1#state{pending = Q1, pending_len = max(0, Len - 1)};
         _ ->
             S
     end.
 
-fail_pending(Err, #state{pending = Q} = S) ->
-    _ = [gen_server:reply(From, Err) || {From, _} <- queue:to_list(Q)],
-    S#state{pending = queue:new()}.
+deliver_reply(From, Mon, Reply, #state{abandoned = Ab} = S) ->
+    demonitor(Mon, [flush]),
+    case maps:take(Mon, Ab) of
+        {true, Ab1} ->
+            S#state{abandoned = Ab1};
+        error ->
+            gen_server:reply(From, Reply),
+            S
+    end.
+
+fail_pending(Err, #state{pending = Q, abandoned = Ab} = S) ->
+    lists:foreach(
+        fun({From, _, Mon}) ->
+            demonitor(Mon, [flush]),
+            case maps:is_key(Mon, Ab) of
+                true -> ok;
+                false -> gen_server:reply(From, Err)
+            end
+        end,
+        queue:to_list(Q)
+    ),
+    S#state{pending = queue:new(), pending_len = 0, abandoned = #{}}.
 
 send_pcm_chunks(_Port, <<>>) ->
     ok;
 send_pcm_chunks(Port, Bin) when byte_size(Bin) > 8192 ->
     <<Chunk:8192/binary, Rest/binary>> = Bin,
-    true = port_command(Port, chappe_dsp_proto:encode_rx_pcm(Chunk)),
-    send_pcm_chunks(Port, Rest);
+    case try_port_cmd(Port, chappe_dsp_proto:encode_rx_pcm(Chunk)) of
+        true -> send_pcm_chunks(Port, Rest);
+        false -> busy
+    end;
 send_pcm_chunks(Port, Bin) ->
-    true = port_command(Port, chappe_dsp_proto:encode_rx_pcm(Bin)),
-    ok.
+    case try_port_cmd(Port, chappe_dsp_proto:encode_rx_pcm(Bin)) of
+        true -> ok;
+        false -> busy
+    end.
+
+try_port_cmd(Port, Frame) ->
+    try
+        port_command(Port, Frame, [nosuspend])
+    catch
+        error:badarg -> false
+    end.
+
+mailbox_overloaded(#state{max_mailbox = Max}) ->
+    case erlang:process_info(self(), message_queue_len) of
+        {message_queue_len, QLen} -> QLen > Max;
+        _ -> false
+    end.
+
+register_limit(MaxMailbox) ->
+    try
+        ets:insert(chappe_dsp_limits, {self(), MaxMailbox}),
+        ok
+    catch
+        error:badarg -> ok
+    end.
+
+unregister_limit() ->
+    try
+        ets:delete(chappe_dsp_limits, self()),
+        ok
+    catch
+        error:badarg -> ok
+    end.
 
 stop_port(#state{port = undefined} = S) ->
     S;
 stop_port(#state{port = Port} = S) ->
     try
-        _ = port_command(Port, chappe_dsp_proto:encode_stop()),
+        _ = port_command(Port, chappe_dsp_proto:encode_stop(), [nosuspend]),
         ok
     catch
         _:_ -> ok
@@ -209,9 +363,20 @@ safe_close(Port) ->
     end,
     ok.
 
-notify(#state{owner = Owner, tag = Tag}, Event) ->
-    Owner ! {Tag, self(), Event},
-    ok.
+notify(#state{owner = Owner, tag = Tag, max_owner_queue = MaxQ}, Event) ->
+    case node(Owner) =:= node() of
+        true ->
+            case erlang:process_info(Owner, message_queue_len) of
+                {message_queue_len, QLen} when QLen < MaxQ ->
+                    Owner ! {Tag, self(), Event},
+                    ok;
+                _ ->
+                    ok
+            end;
+        false ->
+            Owner ! {Tag, self(), Event},
+            ok
+    end.
 
 bump(Key, #state{stats = St} = S) ->
     S#state{stats = St#{Key => maps:get(Key, St, 0) + 1}}.

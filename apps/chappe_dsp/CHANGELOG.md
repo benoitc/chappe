@@ -6,6 +6,15 @@ says how apps are released.
 
 ## [Unreleased]
 
+### Fixed
+
+- `chappe_dsp_worker` now enforces configurable `max_pending` (default 64)
+  for synchronous `tx_pcm`/`v18_send` calls, admission-checks real-time
+  `rx_pcm`/`t38_rx`/`t38_tick` casts against `max_mailbox` (default 512)
+  returning `{error, overloaded}`, rejects oversized payloads at the
+  caller edge, uses non-blocking `port_command` (`nosuspend`), and reclaims
+  abandoned or port-exit pending entries.
+
 ### New
 
 - Initial DSP leaf app wrapping `libspandsp` and `libtiff` in an isolated

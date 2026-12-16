@@ -12,7 +12,9 @@
     v18_european_and_us_textphones/1,
     audio_softfax_loopback/1,
     t38_softfax_loopback_over_udptl/1,
-    owner_exit_cleans_up_port/1
+    owner_exit_cleans_up_port/1,
+    worker_bounds_and_overload/1,
+    worker_port_exit_reclaims_pending/1
 ]).
 
 all() ->
@@ -22,7 +24,9 @@ all() ->
         v18_european_and_us_textphones,
         audio_softfax_loopback,
         t38_softfax_loopback_over_udptl,
-        owner_exit_cleans_up_port
+        owner_exit_cleans_up_port,
+        worker_bounds_and_overload,
+        worker_port_exit_reclaims_pending
     ].
 
 init_per_suite(Config) ->
@@ -310,6 +314,95 @@ owner_exit_cleans_up_port(_Config) ->
     after 3000 ->
         ct:fail(worker_did_not_stop_on_owner_exit)
     end.
+
+%% req: DSP-08
+worker_bounds_and_overload(_Config) ->
+    %% 1. Invalid limits and oversize payloads rejected at the edge.
+    ?assertEqual(
+        {error, {bad_option, max_pending}},
+        chappe_dsp:start_v18(#{max_pending => 0})
+    ),
+    ?assertEqual(
+        {error, {bad_option, max_mailbox}},
+        chappe_dsp:start_v18(#{max_mailbox => 0})
+    ),
+    {ok, W} = chappe_dsp:start_v18(#{
+        mode => v23, max_pending => 2, max_mailbox => 6
+    }),
+    ?assertEqual(
+        {error, too_large}, chappe_dsp:v18_send(W, binary:copy(<<"A">>, 5000))
+    ),
+    ?assertEqual(
+        {error, too_large}, chappe_dsp:rx_pcm(W, binary:copy(<<0>>, 70000))
+    ),
+
+    %% 2. Flood rx_pcm while worker is suspended: admission caps mailbox.
+    Frame = silence_pcm(8000, 20),
+    true = erlang:suspend_process(W),
+    Results = [chappe_dsp:rx_pcm(W, Frame) || _ <- lists:seq(1, 50)],
+    {message_queue_len, QLen} = process_info(W, message_queue_len),
+    true = erlang:resume_process(W),
+    ?assert(QLen =< 6),
+    ?assert(lists:member({error, overloaded}, Results)),
+    ?assert(lists:member(ok, Results)),
+
+    %% 3. Flood concurrent tx_pcm calls past max_pending => 2: reject excess
+    %% while keeping pending count bounded and reclaiming on reply.
+    Self = self(),
+    true = erlang:suspend_process(W),
+    Pids = [
+        spawn_link(fun() ->
+            Self ! {tx_res, self(), chappe_dsp:tx_pcm(W, 160)}
+        end)
+     || _ <- lists:seq(1, 8)
+    ],
+    timer:sleep(30),
+    true = erlang:resume_process(W),
+    TxRes = [
+        receive
+            {tx_res, P, R} -> R
+        after 5000 -> ct:fail(missing_tx_res)
+        end
+     || P <- Pids
+    ],
+    ?assert(lists:member({error, overloaded}, TxRes)),
+    ?assert(
+        lists:any(
+            fun
+                ({ok, _}) -> true;
+                (_) -> false
+            end,
+            TxRes
+        )
+    ),
+    #{pending := 0} = chappe_dsp:info(W),
+    ok = chappe_dsp:stop(W),
+    ?assertEqual({error, gone}, chappe_dsp:rx_pcm(W, Frame)).
+
+%% req: DSP-08
+worker_port_exit_reclaims_pending(_Config) ->
+    {ok, W} = chappe_dsp:start_v18(#{mode => v23, max_pending => 4}),
+    Self = self(),
+    %% Suspend the worker, queue a synchronous call, then kill the underlying
+    %% OS port so pending callers are reclaimed with an error.
+    {links, Links} = process_info(W, links),
+    [Port] = [P || P <- Links, is_port(P)],
+    {os_pid, OsPid} = erlang:port_info(Port, os_pid),
+    true = erlang:suspend_process(W),
+    Caller = spawn_link(fun() ->
+        Self ! {pending_res, chappe_dsp:tx_pcm(W, 160)}
+    end),
+    timer:sleep(30),
+    _ = os:cmd("kill -9 " ++ integer_to_list(OsPid)),
+    true = erlang:resume_process(W),
+    Res =
+        receive
+            {pending_res, R} -> R
+        after 5000 -> ct:fail(pending_caller_hung)
+        end,
+    ?assertMatch({error, _}, Res),
+    _ = Caller,
+    ok.
 
 %% ---- helpers ----
 

@@ -214,7 +214,7 @@ v18_pump_loop(Audio, StreamRef, W) ->
 
 attach_rx(Audio, Name, Worker) ->
     Det = fun(Pcm, W) ->
-        ok = chappe_dsp:rx_pcm(W, Pcm),
+        _ = chappe_dsp:rx_pcm(W, Pcm),
         {[], W}
     end,
     chappe_audio_ep:add_detector(Audio, Name, {Det, Worker}).
