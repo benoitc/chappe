@@ -197,10 +197,59 @@ init([Owner, Opts]) ->
             {stop, Reason}
     end.
 
-handle_event({call, From}, Request, State, Data) ->
-    call(From, Request, State, Data);
-handle_event(info, Info, State, Data) ->
-    info(Info, State, Data).
+handle_event({call, From}, {offer, Params}, S, D) ->
+    call_offer(From, Params, S, D);
+handle_event({call, From}, reoffer_rejected, S, D) ->
+    call_reoffer_rejected(From, S, D);
+handle_event({call, From}, {publish, Params}, S, D) ->
+    call_publish(From, Params, S, D);
+handle_event({call, From}, {answer, Params}, S, D) ->
+    call_answer(From, Params, S, D);
+handle_event({call, From}, query, S, D) ->
+    when_started(From, S, fun() -> send(query, #{}, {From, query}, keep, D) end);
+handle_event({call, From}, {aux, Cmd, Params}, S, D) ->
+    when_started(From, S, fun() -> aux(From, Cmd, Params, D) end);
+handle_event({call, From}, stop, S, D) ->
+    call_stop(From, S, D);
+handle_event({call, From}, {set_owner, Owner}, _S, D) ->
+    call_set_owner(From, Owner, D);
+handle_event({call, From}, info, S, D) ->
+    reply_now(From, info_map(S, D));
+handle_event({call, From}, _Unknown, _S, _D) ->
+    reply_now(From, {error, unknown_call});
+handle_event(info, {chappe_rtpengine_reply, Ref, Res}, S, D) ->
+    client_reply(Ref, Res, S, D);
+handle_event(
+    info, {chappe_rtpengine_pool, {node_down, N}}, S, #data{node = N} = D
+) ->
+    _ =
+        chappe_rtpengine_offer:active(S) andalso
+            notify_owner({node_down, N}, D),
+    keep_state_and_data;
+handle_event(
+    info,
+    {chappe_rtpengine_pool, {node_up, N, Gen}},
+    S,
+    #data{node = N, generation = G} = D
+) when Gen > G ->
+    node_restarted(S, D#data{generation = Gen});
+handle_event(info, {chappe_rtpengine_pool, _Ev}, _S, _D) ->
+    keep_state_and_data;
+handle_event(
+    info, {chappe_rtpengine_dtmf, Id, Ev}, _S, #data{call_id = Id} = D
+) ->
+    notify_owner({dtmf, Ev}, D),
+    keep_state_and_data;
+handle_event(info, {'DOWN', Mon, process, _, _}, S, #data{holds = H} = D) when
+    is_map_key(Mon, H)
+->
+    holder_down(Mon, S, D);
+handle_event(info, {'DOWN', Mon, process, _, _}, S, #data{owner_mon = Mon} = D) ->
+    owner_down(S, D);
+handle_event(info, _Unknown, _S, _D) ->
+    keep_state_and_data;
+handle_event(cast, _Unknown, _S, _D) ->
+    keep_state_and_data.
 
 terminate(_Reason, State, Data) ->
     _ = final_delete(State, Data),
@@ -213,59 +262,48 @@ terminate(_Reason, State, Data) ->
 
 %% calls, by request and then by state
 
-%% offer
-
-call(From, {offer, Params}, idle, Data) ->
+call_offer(From, Params, idle, Data) ->
     first_offer(From, offer, Params, offering, Data);
-call(From, {offer, Params}, established, Data) ->
+call_offer(From, Params, established, Data) ->
     reoffer(From, Params, Data);
-call(From, {offer, _Params}, deleting, _Data) ->
+call_offer(From, _Params, deleting, _Data) ->
     reply_now(From, {error, busy});
-call(From, {offer, _Params}, _State, _Data) ->
+call_offer(From, _Params, _State, _Data) ->
     %% an offer/answer exchange is already open
-    reply_now(From, {error, glare});
-%% re-INVITE rejected by the peer
-call(From, reoffer_rejected, offered, #data{reoffer = true} = Data) ->
+    reply_now(From, {error, glare}).
+
+call_reoffer_rejected(From, offered, #data{reoffer = true} = Data) ->
     Data1 = Data#data{reoffer = false, reoffer_initiator = caller},
     {next_state, established, Data1, [{reply, From, ok}]};
-call(From, reoffer_rejected, _State, _Data) ->
-    reply_now(From, {error, no_reoffer});
-%% publish (one-sided offer; rtpengine writes the answer)
+call_reoffer_rejected(From, _State, _Data) ->
+    reply_now(From, {error, no_reoffer}).
 
-call(From, {publish, Params}, idle, Data) ->
+call_publish(From, Params, idle, Data) ->
     first_offer(From, publish, Params, publishing, Data);
-call(From, {publish, _Params}, _State, _Data) ->
-    reply_now(From, {error, busy});
-%% answer
+call_publish(From, _Params, _State, _Data) ->
+    reply_now(From, {error, busy}).
 
-call(From, {answer, Params}, offered, Data) ->
+call_answer(From, Params, offered, Data) ->
     do_answer(From, Params, answering, Data);
-call(From, {answer, Params}, established, Data) ->
+call_answer(From, Params, established, Data) ->
     %% repeated answer (early media then final, or a fork branch)
     do_answer(From, Params, established, Data);
-call(From, {answer, _Params}, idle, _Data) ->
+call_answer(From, _Params, idle, _Data) ->
     reply_now(From, {error, no_offer});
-call(From, {answer, _Params}, _State, _Data) ->
-    reply_now(From, {error, busy});
-%% query and the auxiliary commands (playback, DTMF, recording, ...)
+call_answer(From, _Params, _State, _Data) ->
+    reply_now(From, {error, busy}).
 
-call(From, query, State, Data) ->
-    case started(State) of
-        ok -> send(query, #{}, {From, query}, keep, Data);
+when_started(From, State, Fun) ->
+    case chappe_rtpengine_offer:started(State) of
+        ok -> Fun();
         Error -> reply_now(From, Error)
-    end;
-call(From, {aux, Command, Params}, State, Data) ->
-    case started(State) of
-        ok -> aux(From, Command, Params, Data);
-        Error -> reply_now(From, Error)
-    end;
-%% stop
+    end.
 
-call(From, stop, idle, _Data) ->
+call_stop(From, idle, _Data) ->
     {stop_and_reply, normal, [{reply, From, ok}]};
-call(From, stop, deleting, _Data) ->
+call_stop(From, deleting, _Data) ->
     reply_now(From, {error, busy});
-call(From, stop, _State, Data) ->
+call_stop(From, _State, Data) ->
     case send_async(delete, chappe_rtpengine_offer:delete_params(#{}), Data) of
         {ok, Ref, Data1} ->
             {next_state, deleting, add_pending(Ref, From, delete, Data1)};
@@ -273,23 +311,16 @@ call(From, stop, _State, Data) ->
             %% cannot reach the client; terminate/3 makes a last
             %% best-effort delete attempt
             {stop_and_reply, normal, [{reply, From, {error, Reason}}]}
-    end;
-%% owner and info
+    end.
 
-call(From, {set_owner, Owner}, _State, Data) ->
+call_set_owner(From, Owner, Data) ->
     demonitor(Data#data.owner_mon, [flush]),
     Data1 = Data#data{owner = Owner, owner_mon = monitor(process, Owner)},
-    {keep_state, Data1, [{reply, From, ok}]};
-call(From, info, State, Data) ->
-    reply_now(From, info_map(State, Data));
-call(From, _Request, _State, _Data) ->
-    reply_now(From, {error, unknown_call}).
+    {keep_state, Data1, [{reply, From, ok}]}.
 
-%% info messages
+%% info handlers
 
-%% client replies
-
-info({chappe_rtpengine_reply, Ref, Result}, State, Data) ->
+client_reply(Ref, Result, State, Data) ->
     case maps:take(Ref, Data#data.pending) of
         {{From, Kind}, Rest} ->
             Data1 = Data#data{pending = Rest},
@@ -297,40 +328,7 @@ info({chappe_rtpengine_reply, Ref, Result}, State, Data) ->
             handle_reply(Kind, From, Result, State, Data2);
         error ->
             keep_state_and_data
-    end;
-%% pool events for the pinned node
-
-info({chappe_rtpengine_pool, {node_down, Node}}, State, #data{node = Node} = D) ->
-    case active(State) of
-        true -> notify_owner({node_down, Node}, D);
-        false -> ok
-    end,
-    keep_state_and_data;
-info(
-    {chappe_rtpengine_pool, {node_up, Node, Gen}},
-    State,
-    #data{node = Node, generation = OldGen} = Data
-) when Gen > OldGen ->
-    node_restarted(State, Data#data{generation = Gen});
-info({chappe_rtpengine_pool, _Event}, _State, _Data) ->
-    keep_state_and_data;
-%% DTMF events for this call (subscription made with dtmf => true)
-
-info({chappe_rtpengine_dtmf, CallId, Event}, _, #data{call_id = CallId} = D) ->
-    notify_owner({dtmf, Event}, D),
-    keep_state_and_data;
-%% a holder of subscriptions exited: its forks are removed
-
-info({'DOWN', Mon, process, _, _}, State, #data{holds = H} = Data) when
-    is_map_key(Mon, H)
-->
-    holder_down(Mon, State, Data);
-%% owner death
-
-info({'DOWN', Mon, process, _, _}, State, #data{owner_mon = Mon} = Data) ->
-    owner_down(State, Data);
-info(_Info, _State, _Data) ->
-    keep_state_and_data.
+    end.
 
 %% Send a command whose reply From waits for (Kind says how to settle
 %% it, reply/5), then move to Next (keep: stay); a send that fails
@@ -359,12 +357,6 @@ first_offer(From, Command, Params, Next, Data) ->
             reply_now(From, Error)
     end.
 
-%% query and the auxiliary commands need a session on the node, and none
-%% goes out while it is being deleted.
-started(idle) -> {error, not_started};
-started(deleting) -> {error, busy};
-started(_State) -> ok.
-
 %% A re-INVITE offer: the stored tags, swapped when the callee offers.
 reoffer(From, Params0, Data) ->
     Initiator = maps:get(initiator, Params0, caller),
@@ -385,7 +377,7 @@ reoffer(From, Params0, Data) ->
     end.
 
 aux(From, Command, Params0, Data) ->
-    {Kind, Params1} = aux_kind(Command, Params0),
+    {Kind, Params1} = chappe_rtpengine_offer:aux_kind(Command, Params0),
     #data{from_tag = FromTag, to_tag = ToTag} = Data,
     case
         chappe_rtpengine_offer:resolve_party(Command, Params1, FromTag, ToTag)
@@ -413,7 +405,9 @@ info_map(State, Data) ->
 %% The pinned node came back with a new generation: the media on it is
 %% gone, the owner hears it once.
 node_restarted(State, Data) ->
-    case active(State) andalso not Data#data.media_lost of
+    case
+        chappe_rtpengine_offer:active(State) andalso not Data#data.media_lost
+    of
         true ->
             notify_owner({node_restarted, Data#data.node}, Data),
             {keep_state, Data#data{media_lost = true}};
@@ -424,7 +418,7 @@ node_restarted(State, Data) ->
 holder_down(Mon, State, #data{holds = Holds} = Data) ->
     {ToTag, Rest} = maps:take(Mon, Holds),
     Data1 = Data#data{holds = Rest},
-    case active(State) of
+    case chappe_rtpengine_offer:active(State) of
         true ->
             case send_async(unsubscribe, #{to_tag => ToTag}, Data1) of
                 {ok, Ref, Data2} ->
@@ -592,8 +586,8 @@ note_media_lost(branch_delete, _Result, _State, Data) ->
     Data;
 note_media_lost(_Kind, Result, State, Data) ->
     case
-        active(State) andalso not Data#data.media_lost andalso
-            is_unknown_call_id(Result)
+        chappe_rtpengine_offer:active(State) andalso not Data#data.media_lost andalso
+            chappe_rtpengine_offer:is_unknown_call_id(Result)
     of
         true ->
             notify_owner({node_restarted, Data#data.node}, Data),
@@ -601,16 +595,6 @@ note_media_lost(_Kind, Result, State, Data) ->
         false ->
             Data
     end.
-
-is_unknown_call_id({error, Reason, _Reply}) when is_binary(Reason) ->
-    binary:match(string:lowercase(Reason), <<"unknown call">>) =/= nomatch;
-is_unknown_call_id(_Result) ->
-    false.
-
-active(State) ->
-    lists:member(State, [
-        offering, offered, answering, established, reoffering, publishing
-    ]).
 
 notify_owner(Event, Data) ->
     Data#data.owner ! {chappe_rtpengine_session, self(), Event},
@@ -645,15 +629,6 @@ send_async(Command, Params0, Data) ->
         exit:_ -> {error, client_down}
     end.
 
-%% a subscription with a holder is answered as any auxiliary command, and
-%% then held (reply/5); the holder is the session's, never rtpengine's
-aux_kind(subscribe_request, #{holder := Holder} = Params) when
-    is_pid(Holder)
-->
-    {{held, Holder}, maps:remove(holder, Params)};
-aux_kind(_Command, Params) ->
-    {aux, maps:remove(holder, Params)}.
-
 %% an unsubscribe of a held subscription releases it
 release(unsubscribe, #{to_tag := ToTag}, #data{holds = Holds} = Data) ->
     Held = [M || {M, T} <- maps:to_list(Holds), T =:= ToTag],
@@ -670,7 +645,7 @@ add_pending(Ref, From, Kind, Data) ->
 final_delete(State, #data{from_tag = FromTag} = Data) when
     FromTag =/= undefined
 ->
-    case active(State) of
+    case chappe_rtpengine_offer:active(State) of
         true ->
             try
                 chappe_rtpengine:delete(

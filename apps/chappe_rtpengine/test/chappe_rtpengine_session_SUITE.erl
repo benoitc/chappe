@@ -43,7 +43,8 @@
     bad_param_keeps_session/1,
     held_subscription_released/1,
     set_owner_moves_the_session/1,
-    stale_node_up_is_ignored/1
+    stale_node_up_is_ignored/1,
+    unknown_messages_handled_explicitly/1
 ]).
 
 all() ->
@@ -75,7 +76,8 @@ all() ->
         bad_param_keeps_session,
         held_subscription_released,
         set_owner_moves_the_session,
-        stale_node_up_is_ignored
+        stale_node_up_is_ignored,
+        unknown_messages_handled_explicitly
     ].
 
 init_per_suite(Config) ->
@@ -1097,6 +1099,20 @@ stale_node_up_is_ignored(Config) ->
         {chappe_rtpengine_session, Sess, {node_restarted, Node}} -> ok
     after 5000 -> error(no_node_restarted_notice)
     end,
+    ok = chappe_rtpengine_session:stop(Sess),
+    wait_dead(Sess),
+    ok.
+
+%% Unknown calls return {error, unknown_call}, and unexpected info/cast
+%% messages leave the session alive and untouched.
+unknown_messages_handled_explicitly(_Config) ->
+    Sess = establish(<<"sess-unk">>, <<"ft-u">>, <<"tt-u">>),
+    ?assertEqual(
+        {error, unknown_call}, gen_statem:call(Sess, unexpected_request)
+    ),
+    Sess ! {unexpected_info, 123},
+    gen_statem:cast(Sess, unexpected_cast),
+    #{state := established} = chappe_rtpengine_session:info(Sess),
     ok = chappe_rtpengine_session:stop(Sess),
     wait_dead(Sess),
     ok.
