@@ -409,16 +409,18 @@ helper_of(Conf) ->
 helper_of(Conf, 0) ->
     ct:fail({no_helper, Conf, links(Conf)});
 helper_of(Conf, N) ->
-    case
-        [
-            P
-         || P <- links(Conf),
-            is_pid(P),
-            node(P) =:= node(Conf),
-            erpc:call(node(Conf), erlang, process_info, [P, initial_call]) =:=
-                {initial_call, {erlang, apply, 2}}
-        ]
-    of
+    Node = node(Conf),
+    Kids = [
+        Pid
+     || {_, Pid, _, _} <- erpc:call(Node, supervisor, which_children, [
+            chappe_mrf_job_sup
+        ]),
+        is_pid(Pid)
+    ],
+    {monitored_by, Mons} = erpc:call(Node, erlang, process_info, [
+        Conf, monitored_by
+    ]),
+    case [P || P <- Kids, lists:member(P, Mons)] of
         [H | _] ->
             H;
         [] ->
