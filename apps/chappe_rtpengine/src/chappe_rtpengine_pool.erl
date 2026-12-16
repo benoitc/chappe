@@ -54,11 +54,14 @@
     consec_failures = 0 :: non_neg_integer(),
     %% unique per add_node/2; tags health timers and ping results
     incarnation :: pos_integer(),
-    health_timer :: reference() | undefined
+    health_timer :: reference() | undefined,
+    ping_pid :: pid() | undefined,
+    ping_mon :: reference() | undefined
 }).
 
 -record(state, {
     nodes = #{} :: #{atom() => #node{}},
+    ping_mons = #{} :: #{reference() => {atom(), pos_integer()}},
     subscribers = #{} :: #{pid() => reference()}
 }).
 
@@ -206,6 +209,7 @@ handle_call({remove_node, Name}, _From, State) ->
     case maps:take(Name, State#state.nodes) of
         {Node, Nodes} ->
             cancel_health(Node),
+            State1 = clear_ping_mon(Node, State#state{nodes = Nodes}),
             case whereis(Name) of
                 undefined ->
                     ok;
@@ -215,7 +219,7 @@ handle_call({remove_node, Name}, _From, State) ->
             ets:delete(?NODES, Name),
             ets:delete(?COUNTERS, Name),
             ets:match_delete(?PINS, {'_', Name, '_'}),
-            {reply, ok, State#state{nodes = Nodes}};
+            {reply, ok, State1};
         error ->
             {reply, {error, not_found}, State}
     end;
@@ -262,10 +266,12 @@ handle_cast({report, Name, timeout}, State) ->
     {noreply, note_failure(Name, State)};
 handle_cast({ping_result, Name, Incarnation, Result}, State) ->
     case current(Name, Incarnation, State) of
-        {ok, _Node} when Result =:= ok ->
-            {noreply, note_success(Name, State)};
-        {ok, _Node} ->
-            {noreply, note_failure(Name, State)};
+        {ok, Node} ->
+            State1 = finish_ping(Node, State),
+            case Result of
+                ok -> {noreply, note_success(Name, State1)};
+                _ -> {noreply, note_failure(Name, State1)}
+            end;
         stale ->
             {noreply, State}
     end;
@@ -274,14 +280,23 @@ handle_cast(_Msg, State) ->
 
 handle_info({health, Name, Incarnation}, State) ->
     case current(Name, Incarnation, State) of
-        {ok, Node} ->
-            spawn_health_ping(Name, Incarnation),
+        {ok, #node{ping_pid = Pid} = Node} when is_pid(Pid) ->
+            %% at most one health ping in flight per node
             {noreply, update_node(schedule_health(Node), State)};
+        {ok, Node} ->
+            {Node1, State1} = start_health_ping(Node, State),
+            {noreply, update_node(schedule_health(Node1), State1)};
         stale ->
             {noreply, State}
     end;
-handle_info({'DOWN', _Mon, process, Pid, _Reason}, State) ->
-    {noreply, drop_subscriber(Pid, State)};
+handle_info({'DOWN', Mon, process, Pid, Reason}, State) ->
+    case maps:take(Mon, State#state.ping_mons) of
+        {{Name, Incarnation}, PingMons} ->
+            State1 = State#state{ping_mons = PingMons},
+            {noreply, ping_down(Name, Incarnation, Reason, State1)};
+        error ->
+            {noreply, drop_subscriber(Pid, State)}
+    end;
 handle_info(_Info, State) ->
     {noreply, State}.
 
@@ -317,19 +332,46 @@ current(Name, Incarnation, State) ->
         _ -> stale
     end.
 
-spawn_health_ping(Name, Incarnation) ->
-    Pool = self(),
-    _ = spawn(fun() ->
-        Result =
-            try chappe_rtpengine_client:cmd(Name, ping) of
-                {ok, _} -> ok;
-                _ -> failure
-            catch
-                exit:_ -> failure
-            end,
-        gen_server:cast(Pool, {ping_result, Name, Incarnation, Result})
-    end),
-    ok.
+start_health_ping(
+    #node{name = Name, incarnation = Inc} = Node,
+    #state{ping_mons = Mons} = State
+) ->
+    case chappe_rtpengine_health_sup:start_ping(self(), Name, Inc) of
+        {ok, Pid} ->
+            Mon = monitor(process, Pid),
+            {
+                Node#node{ping_pid = Pid, ping_mon = Mon},
+                State#state{ping_mons = Mons#{Mon => {Name, Inc}}}
+            };
+        {error, _} ->
+            {Node, State}
+    end.
+
+finish_ping(#node{ping_mon = Mon} = Node, State) ->
+    State1 = clear_ping_mon(Node, State),
+    Node1 = Node#node{ping_pid = undefined, ping_mon = undefined},
+    _ = Mon,
+    update_node(Node1, State1).
+
+clear_ping_mon(#node{ping_mon = undefined}, State) ->
+    State;
+clear_ping_mon(#node{ping_mon = Mon}, #state{ping_mons = Mons} = State) ->
+    demonitor(Mon, [flush]),
+    State#state{ping_mons = maps:remove(Mon, Mons)}.
+
+ping_down(Name, Incarnation, Reason, State) ->
+    case current(Name, Incarnation, State) of
+        {ok, Node} ->
+            State1 = update_node(
+                Node#node{ping_pid = undefined, ping_mon = undefined}, State
+            ),
+            case Reason of
+                normal -> State1;
+                _ -> note_failure(Name, State1)
+            end;
+        stale ->
+            State
+    end.
 
 -spec note_success(atom(), state()) -> state().
 note_success(Name, State) ->

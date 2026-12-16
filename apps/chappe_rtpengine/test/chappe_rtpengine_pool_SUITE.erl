@@ -16,7 +16,8 @@
     health_ping_recovers_and_bumps_generation/1,
     select_with_no_nodes/1,
     readd_keeps_one_health_chain/1,
-    stale_ping_ignored_after_readd/1
+    stale_ping_ignored_after_readd/1,
+    health_ping_supervised_dedup_and_lifecycle/1
 ]).
 
 all() ->
@@ -27,7 +28,8 @@ all() ->
         health_ping_recovers_and_bumps_generation,
         select_with_no_nodes,
         readd_keeps_one_health_chain,
-        stale_ping_ignored_after_readd
+        stale_ping_ignored_after_readd,
+        health_ping_supervised_dedup_and_lifecycle
     ].
 
 init_per_suite(Config) ->
@@ -216,11 +218,67 @@ stale_ping_ignored_after_readd(_Config) ->
     #{status := up} = chappe_rtpengine_pool:node_info(pool_stale),
     ok.
 
-%% A health-ping process blocked on its request.
+%% Health pings run under chappe_rtpengine_health_sup, never overlap on a slow
+%% node, recover after a ping worker crash without taking down the pool, and
+%% abort immediately if their owner exits.
+health_ping_supervised_dedup_and_lifecycle(_Config) ->
+    Drop = fun(_N, _Cmd) -> drop end,
+    {ok, _Server, Port} = chappe_rtpengine_fake_server:start(Drop),
+    ok = chappe_rtpengine:add_node(pool_dedup, #{
+        host => {127, 0, 0, 1},
+        port => Port,
+        health_interval => 40,
+        timeout => 3000,
+        attempts => 1,
+        down_after => 3
+    }),
+    Pinger0 = wait_pinger(50),
+    ?assert(lists:member(Pinger0, health_pingers())),
+    %% Several health intervals pass while the first ping is still in flight:
+    %% no overlapping ping worker is spawned.
+    timer:sleep(200),
+    ?assertEqual([Pinger0], health_pingers()),
+    %% Killing the supervised ping worker isolates the crash from the pool and
+    %% allows the next interval to start a fresh worker.
+    PoolPid0 = whereis(chappe_rtpengine_pool),
+    Mon0 = monitor(process, Pinger0),
+    exit(Pinger0, kill),
+    receive
+        {'DOWN', Mon0, process, Pinger0, killed} -> ok
+    after 2000 -> ct:fail(pinger_did_not_die)
+    end,
+    ?assertEqual(PoolPid0, whereis(chappe_rtpengine_pool)),
+    Pinger1 = wait_next_pinger(Pinger0, 50),
+    ?assertNotEqual(Pinger0, Pinger1),
+    %% Owner death aborts a supervised ping worker immediately.
+    TmpOwner = spawn(fun() ->
+        receive
+            stop -> ok
+        end
+    end),
+    {ok, OwnedPing} = chappe_rtpengine_health_sup:start_ping(
+        TmpOwner, pool_dedup, 999
+    ),
+    OMon = monitor(process, OwnedPing),
+    exit(TmpOwner, kill),
+    receive
+        {'DOWN', OMon, process, OwnedPing, normal} -> ok
+    after 2000 -> ct:fail(ping_did_not_abort_on_owner_death)
+    end,
+    ok.
+
+health_pingers() ->
+    [
+        P
+     || {_, P, _, _} <- supervisor:which_children(chappe_rtpengine_health_sup),
+        is_pid(P)
+    ].
+
+%% A supervised health-ping process blocked on its request.
 wait_pinger(0) ->
     error(no_pinger);
 wait_pinger(N) ->
-    case [P || P <- erlang:processes(), is_pinger(P)] of
+    case health_pingers() of
         [P | _] ->
             P;
         [] ->
@@ -228,18 +286,13 @@ wait_pinger(N) ->
             wait_pinger(N - 1)
     end.
 
-is_pinger(P) ->
-    case erlang:process_info(P, current_stacktrace) of
-        {current_stacktrace, Stack} ->
-            lists:any(
-                fun
-                    ({chappe_rtpengine_pool, F, _, _}) ->
-                        lists:prefix("-spawn_health_ping", atom_to_list(F));
-                    (_) ->
-                        false
-                end,
-                Stack
-            );
-        undefined ->
-            false
+wait_next_pinger(_Old, 0) ->
+    error(no_next_pinger);
+wait_next_pinger(Old, N) ->
+    case [P || P <- health_pingers(), P =/= Old] of
+        [P | _] ->
+            P;
+        [] ->
+            timer:sleep(20),
+            wait_next_pinger(Old, N - 1)
     end.

@@ -21,6 +21,12 @@ init([]) ->
             shutdown => 5000
         },
         #{
+            id => chappe_rtpengine_health_sup,
+            start => {chappe_rtpengine_health_sup, start_link, []},
+            type => supervisor,
+            shutdown => infinity
+        },
+        #{
             id => chappe_rtpengine_dtmf,
             start => {chappe_rtpengine_dtmf, start_link, []},
             shutdown => 5000

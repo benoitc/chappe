@@ -14,6 +14,10 @@ says how apps are released.
   reliable transports, and monitors callers to reclaim pending slots
   immediately when a caller dies alongside timeout, disconnect, and
   shutdown cleanup.
+- Per-node health pings in `chappe_rtpengine_pool` now run as supervised
+  temporary workers under `chappe_rtpengine_health_sup`, capped at one
+  in-flight ping per node, monitored by the pool, and aborted immediately
+  if their owning pool exits.
 
 ## [0.3.0] - 2026-12-15
 

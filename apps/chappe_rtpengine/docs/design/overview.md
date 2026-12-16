@@ -11,6 +11,7 @@ chappe_rtpengine controls rtpengine media proxies over the NG protocol: one `coo
 ```
 chappe_rtpengine_sup (rest_for_one)
 |-- chappe_rtpengine_pool          (node registry, health, selection, pinning)
+|-- chappe_rtpengine_health_sup    (simple_one_for_one: temporary health pings)
 |-- chappe_rtpengine_dtmf          (DTMF event listener, idle until opened)
 |-- chappe_rtpengine_client_sup    (simple_one_for_one)
 |   `-- chappe_rtpengine_client    (gen_server, one per rtpengine node)
@@ -29,7 +30,8 @@ after it restart too, so no client runs unknown to the registry.
 | `chappe_rtpengine_ng` | Command dictionary building, key/value wire mapping, reply classification |
 | `chappe_rtpengine_client` | Transport gen_server, one per node: socket, cookies, pending map, retransmits |
 | `chappe_rtpengine_client_sup` | Runtime-added clients, transient restarts |
-| `chappe_rtpengine_pool` | ETS registry read directly by callers, gen_server serializes writes and health transitions |
+| `chappe_rtpengine_pool` | ETS registry read directly by callers, gen_server serializes writes and health transitions (at most one supervised ping in flight per node) |
+| `chappe_rtpengine_health_sup` | Temporary supervisor pool for per-node health ping workers monitoring `chappe_rtpengine_pool` |
 | `chappe_rtpengine_session` | Per-call FSM owning call-id, tags, and the pinned node |
 | `chappe_rtpengine_offer` | Pure offer/answer table of a session: the tags of a re-offer or an answer, the state a reply must find, where a reply moves the FSM, and the params of every command it sends (call-id, from-tag, ref metadata, party targeting) |
 | `chappe_rtpengine_cmd` | Typed auxiliary commands of a session (playback, DTMF, blocking and silencing, recording, forwarding, subscriptions), each a `chappe_rtpengine_session:cmd/3` with its defaults |
