@@ -151,8 +151,9 @@ reinvite_offerless(Config) ->
     ok = wait_remote_sdp(Dlg, ?P:sdp(<<"ackans">>), 40),
     hangup(P1, Dlg).
 
-%% RFC 3311 5.2: an UPDATE with an offer is answered in its 2xx.
-%% req: R3311-009 R3311-010
+%% RFC 3311 5.2: an UPDATE with an offer is answered promptly in its 2xx
+%% without waiting for user input.
+%% req: R3311-009 R3311-010 R3311-011
 update_offer_unclaimed(Config) ->
     {Peer, Dlg} = establish(Config, #{local_sdp => ?P:sdp(<<"app">>)}),
     {N, P1} = ?P:request(Peer, <<"UPDATE">>, [], ?P:sdp(<<"upd">>)),

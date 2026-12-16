@@ -147,7 +147,7 @@ end_per_testcase(_Case, _Config) ->
 %% NOTIFY 100 Trying, calls Carol with Alice's media through rtpengine
 %% (Alice sees no re-INVITE), sends Bob the final NOTIFY 200 with
 %% terminated;reason=noresource, and only then hangs Bob up.
-%% req: R7647-04 R3515-10 R3515-13 R3515-14 R3515-18 R3515-23
+%% req: R7647-04 R3515-05 R3515-10 R3515-13 R3515-14 R3515-18 R3515-23
 %% req: R5589-01 R5589-02 R5589-03 R5589-04
 blind_from_b(_Config) ->
     {EP, CP} = setup(#{}),

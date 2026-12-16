@@ -8,6 +8,9 @@ says how apps are released.
 
 ### Fixed
 
+- B2BUA `Reason` header relay (`chappe_sip_b2b_hdr:reason_headers/1`) now
+  drops values with empty or invalid protocol tokens instead of copying them
+  onto the other leg (RFC 3326 Section 4).
 - `chappe_sip_dialog:notify/2` on a subscription dialog now rejects an
   explicit `event` that does not match the subscription's `Event` header
   with `{error, event_mismatch}` (RFC 6665 Section 3.2.1).

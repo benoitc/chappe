@@ -39,6 +39,7 @@
 -export([
     event_only_in_subscribe_notify/1,
     reason_one_per_protocol/1,
+    reason_protocol_validation/1,
     update_contact_matches_2xx/1,
     refused_update_keeps_session/1,
     response_on_sent_by_port/1
@@ -48,6 +49,7 @@ all() ->
     [
         event_only_in_subscribe_notify,
         reason_one_per_protocol,
+        reason_protocol_validation,
         update_contact_matches_2xx,
         refused_update_keeps_session,
         response_on_sent_by_port
@@ -206,6 +208,67 @@ reason_one_per_protocol(Config) ->
     send(B, BS, response(BBye, 200, #{})),
     {_, _} = recv(A, {status, 200, <<"BYE">>}, 3000),
     ?assertEqual(lists:sublist(Reasons, 2), hdrs(<<"reason">>, BBye)),
+    chappe_sip_core_peer:close(B).
+
+%% RFC 3326 4: Reason protocols must be valid protocol tokens (e.g. SIP, Q.850);
+%% malformed or empty protocol values are dropped rather than relayed.
+%% req: R3326-05
+reason_protocol_validation(Config) ->
+    {EP, A} = {?config(ep, Config), ?config(sock, Config)},
+    B = open(),
+    Callee = peer_uri(B),
+    ok = chappe_sip:invite(fun(Req, Res) ->
+        {ok, Legs} = chappe_sip:create_b2bua(Req, Res, Callee, #{}),
+        _ = chappe_sip_b2b:relay(Legs)
+    end),
+    Inv = request(<<"INVITE">>, ?APP, #{port => port(A), body => sdp()}),
+    send(A, EP, Inv),
+    {BInv, BSrc} = recv(B, {method, <<"INVITE">>}, 3000),
+    send(
+        B,
+        BSrc,
+        response(
+            BInv,
+            200,
+            #{
+                to_tag => tag(),
+                body => sdp(42000),
+                headers => [{<<"Contact">>, <<"<", Callee/binary, ">">>}]
+            }
+        )
+    ),
+    {_, _} = recv(B, {method, <<"ACK">>}, 3000),
+    {R200, _} = recv(A, {status, 200, <<"INVITE">>}, 3000),
+    send(A, EP, chappe_sip_core_peer:ack_for(R200, #{port => port(A)})),
+    Valid = <<"Q.850;cause=16;text=\"Normal call clearing\"">>,
+    Bye = request(
+        <<"BYE">>,
+        contact_uri(R200),
+        #{
+            port => port(A),
+            call_id => hdr(<<"call-id">>, Inv),
+            from_tag => from_tag(Inv),
+            to_tag => to_tag(R200),
+            cseq => 2,
+            headers => [
+                {<<"Reason">>, <<";cause=16">>},
+                {<<"Reason">>, <<"bad proto;cause=1">>},
+                {<<"Reason">>, Valid}
+            ]
+        }
+    ),
+    send(A, EP, Bye),
+    {BBye, BS} = recv(B, {method, <<"BYE">>}, 3000),
+    send(B, BS, response(BBye, 200, #{})),
+    {_, _} = recv(A, {status, 200, <<"BYE">>}, 3000),
+    ?assertEqual([Valid], hdrs(<<"reason">>, BBye)),
+    %% Also verify chappe_sip_b2b_hdr:reason_headers/1 directly (used on
+    %% WebSocket legs where sofia does not re-parse outbound headers)
+    {ok, ParsedBye} = chappe_sip_msg:parse(Bye),
+    ?assertEqual(
+        [{<<"Reason">>, Valid}],
+        chappe_sip_b2b_hdr:reason_headers(chappe_sip_req:new(ParsedBye, 1, #{}))
+    ),
     chappe_sip_core_peer:close(B).
 
 %% RFC 3311 5.1: an UPDATE answered while a re-INVITE from the peer is
