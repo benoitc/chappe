@@ -37,8 +37,8 @@
 -export([dial_headers/1]).
 -export([native/4, fs/3, nested/4]).
 -export([dialing/3, hidden/3, native_event/3]).
--export([fs_added/3, fs_result/3, fs_started/3]).
--export([exited/3, info/2, cancel_all/1]).
+-export([fs_added/3, fs_result/3, fs_started/3, down/4]).
+-export([info/2, cancel_all/1]).
 
 -define(DIAL_TIMEOUT, 30000).
 %% how long a nested REFER's helper follows the target's NOTIFYs
@@ -191,30 +191,22 @@ replaces(_Info) ->
 %% dialog.
 -spec dial_vars(map()) -> [{binary(), binary()}].
 dial_vars(Cfg) ->
-    Rep =
-        case Cfg of
-            #{replaces := R} -> [{<<"_sofia_replaces_">>, R}];
-            _ -> []
-        end,
-    RB =
-        case Cfg of
-            #{referred_by := B} -> [{<<"sip_h_Referred-By">>, B}];
-            _ -> []
-        end,
-    Rep ++ RB ++ focus_vars(maps:get(entity, Cfg, undefined)).
+    [{<<"_sofia_replaces_">>, R} || #{replaces := R} <- [Cfg]] ++
+        [{<<"sip_h_Referred-By">>, B} || #{referred_by := B} <- [Cfg]] ++
+        focus_vars(maps:get(entity, Cfg, undefined)).
 
 focus_vars(undefined) ->
     [];
 focus_vars(Entity) ->
-    User =
-        case chappe_sip_uri:parse(Entity) of
-            {ok, #{user := U}} when is_binary(U) -> U;
-            _ -> <<>>
-        end,
     Params = {<<"sip_invite_contact_params">>, <<"~isfocus">>},
-    case User =/= <<>> andalso dialable(User) of
-        true -> [{<<"sip_contact_user">>, User}, Params];
-        false -> [Params]
+    case chappe_sip_uri:parse(Entity) of
+        {ok, #{user := U}} when is_binary(U), U =/= <<>> ->
+            case dialable(U) of
+                true -> [{<<"sip_contact_user">>, U}, Params];
+                false -> [Params]
+            end;
+        _ ->
+            [Params]
     end.
 
 %% what marks the op's dial on its node
@@ -264,12 +256,9 @@ native_fs(Target, Key, Cfg, #state{entity = E} = S) ->
     Join = (maps:with([referred], Data))#{
         name => T, uri => T, refer => Key, joining => dialed_out
     },
-    %% a helper of the room, linked: the room traps exits and fails the
-    %% REFER on its abnormal end (exited/3); if the room goes first, the
-    %% helper's calls to it fail and it ends, and the endpoint, the
-    %% room's, is destroyed with its owner
-    Pid = spawn_link(fun() -> native_helper(Conf, Key, EpOpts, Join, Dial) end),
-    {ok, put_dial({helper, Pid}, #{key => Key}, S)}.
+    start_helper(
+        fun() -> native_helper(Conf, Key, EpOpts, Join, Dial) end, Key, S
+    ).
 
 native_helper(Conf, Key, EpOpts, Join, Dial) ->
     Ep0 = EpOpts#{owner => Conf, events => [{channel, <<"CHANNEL_BRIDGE">>}]},
@@ -402,10 +391,22 @@ fs(Target, Key, #state{name = Name} = S) ->
     Cmd = iolist_to_binary([<<"conference ">>, Name, <<" bgdial ">>, Dial]),
     {node, Node, _} = Via = chappe_mrf_conf_fs:api_route(S),
     Conf = self(),
-    _ = spawn_monitor(fun() -> Conf ! {refer_bgdial, Uuid, bgdial(Via, Cmd)} end),
-    T = erlang:start_timer(timeout_ms(S), self(), {refer_dial, {uuid, Uuid}}),
-    Entry = #{key => Key, timer => T, target => Target},
-    {ok, put_dial({uuid, Uuid}, Entry, watch_node({ok, Node}, S))}.
+    Fun = fun() -> Conf ! {refer_bgdial, Uuid, bgdial(Via, Cmd)} end,
+    case chappe_mrf_sup:start_monitored_job(Fun, #{owner => Conf}) of
+        {ok, Pid, Mon} ->
+            T = erlang:start_timer(
+                timeout_ms(S), Conf, {refer_dial, {uuid, Uuid}}
+            ),
+            Entry = #{key => Key, timer => T, target => Target},
+            S1 = put_dial(
+                {bgdial, Pid},
+                #{uuid => Uuid, mon => Mon},
+                put_dial({uuid, Uuid}, Entry, watch_node({ok, Node}, S))
+            ),
+            {ok, S1};
+        {error, _} = Err ->
+            {Err, S}
+    end.
 
 bgdial({node, Node, Fallback}, Cmd) ->
     case catch_api(fun() -> chappe_esl:node_api(Node, Cmd) end) of
@@ -444,30 +445,19 @@ fs_added(Uuid, Id, #state{dialing = D, refer_ops = Ops} = S) ->
             S
     end.
 
-%% A bgdial-result for a party we dialed: SUCCESS waits for its
-%% add-member; any other cause fails the REFER.
 -spec fs_result(binary(), binary(), #state{}) -> #state{}.
-fs_result(_Uuid, <<"SUCCESS">>, S) ->
-    S;
-fs_result(Uuid, Cause, #state{dialing = D} = S) ->
-    case D of
-        #{{uuid, Uuid} := #{key := Key} = E} ->
-            %% the call is over: nothing to hang up
-            _ = cancel(E),
-            final(Key, cause(Cause), drop_dial({uuid, Uuid}, S));
-        #{} ->
-            S
-    end.
+fs_result(_Uuid, <<"SUCCESS">>, S) -> S;
+fs_result(Uuid, Cause, S) -> fs_fail(Uuid, cause(Cause), S).
 
-%% The helper's answer: a refused bgdial fails the REFER at once.
 -spec fs_started(binary(), ok | {error, term()}, #state{}) -> #state{}.
-fs_started(_Uuid, ok, S) ->
-    S;
-fs_started(Uuid, {error, _}, #state{dialing = D} = S) ->
+fs_started(_Uuid, ok, S) -> S;
+fs_started(Uuid, {error, _}, S) -> fs_fail(Uuid, 503, S).
+
+fs_fail(Uuid, Code, #state{dialing = D} = S) ->
     case D of
         #{{uuid, Uuid} := #{key := Key} = E} ->
             _ = cancel(E),
-            final(Key, 503, drop_dial({uuid, Uuid}, S));
+            final(Key, Code, drop_dial({uuid, Uuid}, S));
         #{} ->
             S
     end.
@@ -490,24 +480,28 @@ nested(Key, Target, NestedUri, #state{entity = Entity, refer_ops = Ops} = S) ->
         referred_by => maps:get(referred_by_raw, Data, undefined)
     },
     Conf = self(),
-    %% linked as the native helper is, and it watches the room: it ends
-    %% with it, at the latest when the REFER's transaction (32 s) and the
-    %% target's NOTIFYs (?NESTED_FOLLOW) are over
-    Pid = spawn_link(fun() ->
-        nested_helper(
-            Conf, Key, Target, NestedUri, maps:filter(fun known/2, Opts)
-        )
-    end),
-    put_dial({helper, Pid}, #{key => Key}, S).
+    Fun = fun() ->
+        Filtered = maps:filter(fun(_, V) -> V =/= undefined end, Opts),
+        nested_helper(Conf, Key, Target, NestedUri, Filtered)
+    end,
+    case start_helper(Fun, Key, S) of
+        {ok, S1} -> S1;
+        {{error, _}, S1} -> final(Key, 503, S1)
+    end.
 
-known(_K, V) -> V =/= undefined.
+start_helper(Fun, Key, S) ->
+    case chappe_mrf_sup:start_monitored_job(Fun, #{owner => self()}) of
+        {ok, Pid, Mon} ->
+            {ok, put_dial({helper, Pid}, #{key => Key, mon => Mon}, S)};
+        {error, _} = Err ->
+            {Err, S}
+    end.
 
 nested_helper(Conf, Key, Target, NestedUri, Opts) ->
-    Mon = erlang:monitor(process, Conf),
     case chappe_sip_refer:send(Target, #{uri => NestedUri}, Opts) of
         {ok, Id, #{status := St, subscription := Sub}} ->
             Conf ! {refer, Key, {sent, St}},
-            _ = Sub andalso follow(Conf, Key, Id, Mon),
+            _ = Sub andalso follow(Conf, Key, Id),
             ok;
         {error, {rejected, St, _}} ->
             Conf ! {refer, Key, {sent, St}};
@@ -516,30 +510,22 @@ nested_helper(Conf, Key, Target, NestedUri, Opts) ->
     end.
 
 %% the target's NOTIFYs about its INVITE to the conference
-follow(Conf, Key, Id, Mon) ->
+follow(Conf, Key, Id) ->
     receive
         {refer_progress, Id, St} ->
             Conf ! {refer, Key, {inner, St}},
-            follow(Conf, Key, Id, Mon);
+            follow(Conf, Key, Id);
         {refer_done, Id, St} ->
-            Conf ! {refer, Key, {inner, St}};
-        {'DOWN', Mon, process, _, _} ->
-            ok
+            Conf ! {refer, Key, {inner, St}}
     after ?NESTED_FOLLOW ->
         ok
     end.
 
-%% The room's messages about its dial-outs: a dial's timer, a nested
-%% REFER's news, the node's progress events of a dialed leg.
 -spec info(term(), #state{}) -> {ok, #state{}} | ignore.
-info({timeout, _, {refer_dial, DK}}, S) ->
-    {ok, timeout(DK, S)};
-info({refer, Key, Event}, S) ->
-    {ok, event(Key, Event, S)};
-info({chappe_esl_node, _Node, {event, Ev}}, S) ->
-    node_event(Ev, S);
-info(_Msg, _S) ->
-    ignore.
+info({timeout, _, {refer_dial, DK}}, S) -> {ok, timeout(DK, S)};
+info({refer, Key, Event}, S) -> {ok, event(Key, Event, S)};
+info({chappe_esl_node, _Node, {event, Ev}}, S) -> node_event(Ev, S);
+info(_Msg, _S) -> ignore.
 
 %% A nested REFER's news: its answer ends the referrer's REFER; the
 %% target's NOTIFYs are kept with the op.
@@ -563,13 +549,19 @@ timeout(DK, #state{dialing = D} = S) ->
         #{} -> S
     end.
 
-%% A linked process ended: a dial helper that failed fails its REFER
-%% (and gives its dial up); any other link is of no interest.
--spec exited(pid(), term(), #state{}) -> #state{}.
-exited(Pid, Why, #state{dialing = D} = S) ->
+%% A monitored supervised helper ended: a dial helper or bgdial job that
+%% crashed fails its REFER (and gives its dial up).
+-spec down(reference(), pid(), term(), #state{}) -> #state{}.
+down(Mon, Pid, Why, #state{dialing = D} = S) ->
     case D of
-        #{{helper, Pid} := #{key := Key}} ->
+        #{{helper, Pid} := #{key := Key, mon := Mon}} ->
             helper_done(Key, Why, drop_dial({helper, Pid}, S));
+        #{{bgdial, Pid} := #{uuid := Uuid, mon := Mon}} ->
+            S1 = drop_dial({bgdial, Pid}, S),
+            case Why of
+                normal -> S1;
+                _ -> fs_started(Uuid, {error, Why}, S1)
+            end;
         #{} ->
             S
     end.
@@ -593,23 +585,16 @@ node_event(Ev, #state{dial_tag = Tag} = S) ->
             ignore
     end.
 
-progress(undefined, _Name, S) ->
-    S;
-progress(Key, <<"CHANNEL_PROGRESS">>, S) ->
+progress(Key, <<"CHANNEL_PROGRESS">>, S) when Key =/= undefined ->
     chappe_mrf_conf_refer:progress(Key, 180, S);
-progress(Key, <<"CHANNEL_PROGRESS_MEDIA">>, S) ->
+progress(Key, <<"CHANNEL_PROGRESS_MEDIA">>, S) when Key =/= undefined ->
     chappe_mrf_conf_refer:progress(Key, 183, S);
 progress(_Key, _Name, S) ->
     S.
 
 op_of(OpId, #state{refer_ops = Ops}) ->
-    case
-        [
-            K
-         || {K, #{op_id := I}} <- chappe_mrf_conf_refer_op:in_flight(Ops),
-            I =:= OpId
-        ]
-    of
+    InF = chappe_mrf_conf_refer_op:in_flight(Ops),
+    case [K || {K, #{op_id := I}} <- InF, I =:= OpId] of
         [K | _] -> K;
         [] -> undefined
     end.
@@ -620,8 +605,13 @@ op_of(OpId, #state{refer_ops = Ops}) ->
 cancel_all(#state{dialing = D} = S) ->
     S1 = maps:fold(
         fun
-            ({helper, _} = DK, _E, Acc) -> drop_dial(DK, Acc);
-            (DK, E, Acc) -> failed(DK, E, 487, Acc)
+            ({Kind, _} = DK, #{mon := Mon}, Acc) when
+                Kind =:= helper; Kind =:= bgdial
+            ->
+                demonitor(Mon, [flush]),
+                drop_dial(DK, Acc);
+            (DK, E, Acc) ->
+                failed(DK, E, 487, Acc)
         end,
         S,
         D
@@ -634,17 +624,12 @@ cancel_all(#state{dialing = D} = S) ->
 
 %% ---- internal ----
 
-final(Key, St, S) ->
-    chappe_mrf_conf_refer:final(Key, St, S).
-
-put_dial(DK, E, #state{dialing = D} = S) ->
-    S#state{dialing = D#{DK => E}}.
-
-drop_dial(DK, #state{dialing = D} = S) ->
-    S#state{dialing = maps:remove(DK, D)}.
-
+final(Key, St, S) -> chappe_mrf_conf_refer:final(Key, St, S).
+put_dial(DK, E, #state{dialing = D} = S) -> S#state{dialing = D#{DK => E}}.
+drop_dial(DK, #state{dialing = D} = S) -> S#state{dialing = maps:remove(DK, D)}.
 cancel(#{timer := T}) when is_reference(T) -> erlang:cancel_timer(T);
 cancel(_E) -> ok.
+timeout_ms(#state{dial = Cfg}) -> maps:get(timeout, Cfg, ?DIAL_TIMEOUT).
 
 %% the room takes the progress events of its dials on Node
 watch_node({ok, Node}, #state{dial_nodes = Ns, dial_tag = Tag} = S) ->
@@ -665,32 +650,24 @@ watch_node({ok, Node}, #state{dial_nodes = Ns, dial_tag = Tag} = S) ->
 watch_node(_, S) ->
     S.
 
-timeout_ms(#state{dial = Cfg}) ->
-    maps:get(timeout, Cfg, ?DIAL_TIMEOUT).
-
-%% The status a failed bridge gives the referrer, from FreeSWITCH's cause.
 status(Ev) ->
-    Cause = chappe_mrf_lib:to_bin(
-        first([
-            chappe_esl_event:header(H, Ev)
-         || H <- [
-                <<"variable_originate_disposition">>,
-                <<"variable_bridge_hangup_cause">>,
-                <<"Hangup-Cause">>
-            ]
-        ])
-    ),
-    cause(Cause).
+    Hs = [
+        <<"variable_originate_disposition">>,
+        <<"variable_bridge_hangup_cause">>,
+        <<"Hangup-Cause">>
+    ],
+    case
+        [V || H <- Hs, V <- [chappe_esl_event:header(H, Ev)], V =/= undefined]
+    of
+        [V | _] -> cause(chappe_mrf_lib:to_bin(V));
+        [] -> cause(<<>>)
+    end.
 
 hangup_status(Cause) ->
     case cause(chappe_mrf_lib:to_bin(Cause)) of
         503 -> 487;
         St -> St
     end.
-
-first([undefined | T]) -> first(T);
-first([V | _]) -> V;
-first([]) -> <<>>.
 
 cause(<<"USER_BUSY">>) -> 486;
 cause(<<"NO_ANSWER">>) -> 480;

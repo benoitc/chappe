@@ -190,26 +190,15 @@ fax_wait_tick(Ep, Audio, StreamRef, Mon, W, Deadline) ->
 start_tx_pump(Audio, W) ->
     case chappe_audio_ep:stream_start(Audio, #{rate => 8000}) of
         {ok, StreamRef} ->
-            Pump = spawn(fun() -> v18_pump_loop(Audio, StreamRef, W) end),
-            {ok, {Pump, StreamRef}};
+            case chappe_mrf_sup:start_v18_pump(self(), Audio, StreamRef, W) of
+                {ok, Pump} ->
+                    {ok, {Pump, StreamRef}};
+                {error, _} = Err ->
+                    _ = chappe_audio_ep:stream_end(Audio, StreamRef),
+                    Err
+            end;
         {error, _} = Err ->
             Err
-    end.
-
-v18_pump_loop(Audio, StreamRef, W) ->
-    receive
-        stop ->
-            _ = chappe_audio_ep:stream_end(Audio, StreamRef),
-            ok
-    after ?TICK_MS ->
-        case chappe_dsp:tx_pcm(W, 160) of
-            {ok, Pcm} ->
-                _ = chappe_audio_ep:push_pcm(Audio, StreamRef, Pcm),
-                v18_pump_loop(Audio, StreamRef, W);
-            {error, _} ->
-                _ = chappe_audio_ep:stream_end(Audio, StreamRef),
-                ok
-        end
     end.
 
 attach_rx(Audio, Name, Worker) ->
@@ -235,7 +224,7 @@ stop_slot(fax, Audio, #{fax := {W, TRef}} = Dsp) ->
     maps:remove(fax, Dsp);
 stop_slot(v18, Audio, #{v18 := {W, {Pump, _Ref}}} = Dsp) ->
     safe_remove_det(Audio, dsp_v18),
-    Pump ! stop,
+    ok = chappe_mrf_v18_pump:stop(Pump),
     _ = chappe_dsp:stop(W),
     maps:remove(v18, Dsp);
 stop_slot(_Slot, _Audio, Dsp) ->
