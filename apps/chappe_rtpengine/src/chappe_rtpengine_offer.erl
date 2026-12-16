@@ -17,6 +17,7 @@
 -export([reoffer_tags/4, answer_tags/4, pinned_state/1, negotiated/3]).
 -export([params/5, resolve_party/4, add_flag/2]).
 -export([delete_params/1, delete_result/1, note_via/3, losing_deletes/3]).
+-export([active/1, started/1, aux_kind/2, is_unknown_call_id/1]).
 
 -export_type([tag/0, kind/0, initiator/0, update/0]).
 
@@ -270,3 +271,31 @@ losing_deletes(Winner, Branches, Vias) ->
 delete_result({ok, _}) -> ok;
 delete_result({error, Reason, _Reply}) -> {error, Reason};
 delete_result(Other) -> Other.
+
+-spec active(atom()) -> boolean().
+active(offering) -> true;
+active(offered) -> true;
+active(answering) -> true;
+active(established) -> true;
+active(reoffering) -> true;
+active(publishing) -> true;
+active(_State) -> false.
+
+-spec started(atom()) -> ok | {error, not_started | busy}.
+started(idle) -> {error, not_started};
+started(deleting) -> {error, busy};
+started(_State) -> ok.
+
+-spec aux_kind(atom(), map()) -> {aux | {held, pid()}, map()}.
+aux_kind(subscribe_request, #{holder := Holder} = Params) when
+    is_pid(Holder)
+->
+    {{held, Holder}, maps:remove(holder, Params)};
+aux_kind(_Command, Params) ->
+    {aux, maps:remove(holder, Params)}.
+
+-spec is_unknown_call_id(term()) -> boolean().
+is_unknown_call_id({error, Reason, _Reply}) when is_binary(Reason) ->
+    binary:match(string:lowercase(Reason), <<"unknown call">>) =/= nomatch;
+is_unknown_call_id(_Result) ->
+    false.
