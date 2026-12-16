@@ -1,5 +1,8 @@
 # msg_serialize: member access through a NULL separator
 
+Upstream version: `freeswitch/sofia-sip` `v1.13.19` (`6dce59d35535e6dd3945c7b0f76dbf1ba884202d`)
+Upstream issue: https://github.com/freeswitch/sofia-sip/issues/365
+
 Hi,
 
 Another one from our UBSan fuzzing, this time in

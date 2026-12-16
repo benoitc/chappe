@@ -1,5 +1,8 @@
 # tport_tls.c: subjectAltName decoded on every TLS handshake and never freed
 
+Upstream version: `freeswitch/sofia-sip` `v1.13.19` (`6dce59d35535e6dd3945c7b0f76dbf1ba884202d`)
+Upstream issue: https://github.com/freeswitch/sofia-sip/issues/369
+
 Hi,
 
 Running our SIP-over-TLS tests under LeakSanitizer, every outbound TLS
@@ -36,13 +39,13 @@ Direct leak of ... byte(s) in ... object(s) allocated from:
 
 **How to reproduce**
 
-The function is static and runs after a real handshake, so the repro is a
-client connection: link a program with sofia under `-fsanitize=address`,
-start an agent with a TLS transport and a CA that signed the peer's
-certificate (with at least one subjectAltName), send one request to a TLS
-listener with that certificate (`openssl s_server` does), and exit.
-LeakSanitizer reports the stack above. In chappe,
-`make asan SUITES=apps/chappe_sip/test/chappe_sip_tls_SUITE` shows it.
+`repro/tport_tls_san_leak.c` generates a self-signed certificate with a
+subjectAltName, starts a server and client `nta` TLS agent on 127.0.0.1
+with outbound peer subject verification (`TPTLS_VERIFY_SUBJECTS_OUT`),
+exchanges one OPTIONS/200 over TLS, and cleans up. Linked with
+`-fsanitize=address`, LeakSanitizer reports the stack above without patch
+0006 and exits cleanly with it. In chappe,
+`make asan SUITES=apps/chappe_sip/test/chappe_sip_tls_SUITE` also runs it.
 
 **The fix**
 

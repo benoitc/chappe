@@ -1,5 +1,8 @@
 # msg_date.c: month_d() shifts a negative char
 
+Upstream version: `freeswitch/sofia-sip` `v1.13.19` (`6dce59d35535e6dd3945c7b0f76dbf1ba884202d`)
+Upstream issue: https://github.com/freeswitch/sofia-sip/issues/367
+
 Hi,
 
 While fuzzing the SIP parser under UBSan on x86 we hit an undefined shift in

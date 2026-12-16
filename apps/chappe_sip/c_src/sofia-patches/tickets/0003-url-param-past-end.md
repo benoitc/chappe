@@ -1,5 +1,8 @@
 # url.c: url_param() reads past the end of the parameter string
 
+Upstream version: `freeswitch/sofia-sip` `v1.13.19` (`6dce59d35535e6dd3945c7b0f76dbf1ba884202d`)
+Upstream issue: https://github.com/freeswitch/sofia-sip/issues/366
+
 Hi,
 
 While fuzzing the start options of an nta agent under AddressSanitizer we

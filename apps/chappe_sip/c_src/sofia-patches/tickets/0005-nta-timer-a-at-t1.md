@@ -1,5 +1,8 @@
 # nta.c: Timer A/E never starts below 1 second over UDP
 
+Upstream version: `freeswitch/sofia-sip` `v1.13.19` (`6dce59d35535e6dd3945c7b0f76dbf1ba884202d`)
+Upstream issue: https://github.com/freeswitch/sofia-sip/issues/368
+
 Hi,
 
 We set `NTATAG_SIP_T1()` below 1000 ms on an agent and noticed that the
