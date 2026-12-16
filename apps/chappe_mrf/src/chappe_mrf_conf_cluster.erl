@@ -19,11 +19,13 @@
 
 -export([start/2, lease_key/1]).
 -export([activation/2, same_lease/2, closing/3, start_timeout/0]).
+-export([waiting_init/2, defer/4, next_deferred/1, max_deferred/0]).
 
 %% start/2's one deadline for every try (start_timeout), and the pause
 %% before it starts over when the owner it found is gone
 -define(START_MS, 10000).
 -define(RETRY_MS, 300).
+-define(DEFAULT_MAX_DEFERRED, 256).
 
 %% ---- in the caller ----
 
@@ -194,3 +196,72 @@ same_lease(_Lost, _Lease) -> false.
 -spec closing(boolean(), map(), map()) -> boolean().
 closing(Lost, Members, Pending) ->
     Lost andalso map_size(Members) =:= 0 andalso map_size(Pending) =:= 0.
+
+-spec max_deferred() -> pos_integer().
+max_deferred() ->
+    case
+        application:get_env(
+            chappe_mrf, conf_max_deferred, ?DEFAULT_MAX_DEFERRED
+        )
+    of
+        N when is_integer(N), N > 0 -> N;
+        _ -> ?DEFAULT_MAX_DEFERRED
+    end.
+
+-spec waiting_init(map(), reference()) -> map().
+waiting_init(Args, Mon) ->
+    #{args => Args, mon => Mon, deferred => queue:new(), deferred_len => 0}.
+
+%% Queue a valid room call while waiting for the lease, bounded by
+%% conf_max_deferred. Unknown requests are rejected immediately.
+-spec defer(term(), gen_server:from(), timeout(), map()) ->
+    {ok, map()} | {error, unknown_call | overloaded}.
+defer(Req, From, Ms, #{deferred := Q, deferred_len := Len} = W) ->
+    case deferrable(Req) of
+        false ->
+            {error, unknown_call};
+        true ->
+            case Len >= max_deferred() of
+                true ->
+                    {error, overloaded};
+                false ->
+                    Expires =
+                        erlang:monotonic_time(millisecond) + timeout_ms(Ms),
+                    {ok, W#{
+                        deferred := queue:in({Req, From, Expires}, Q),
+                        deferred_len := Len + 1
+                    }}
+            end
+    end.
+
+%% Pop the next non-expired deferred call in FIFO order.
+-spec next_deferred(queue:queue()) ->
+    done | {run, term(), gen_server:from(), queue:queue()}.
+next_deferred(Q) ->
+    case queue:out(Q) of
+        {empty, _} ->
+            done;
+        {{value, {Req, From, Expires}}, Q1} ->
+            case erlang:monotonic_time(millisecond) > Expires of
+                true -> next_deferred(Q1);
+                false -> {run, Req, From, Q1}
+            end
+    end.
+
+timeout_ms(infinity) -> start_timeout();
+timeout_ms(Ms) -> Ms.
+
+deferrable(info) -> true;
+deferrable({record, _}) -> true;
+deferrable({refer, _}) -> true;
+deferrable({transfer, _, _}) -> true;
+deferrable({events, _}) -> true;
+deferrable({join, _}) -> true;
+deferrable({backend, _}) -> true;
+deferrable(members) -> true;
+deferrable({lock, _}) -> true;
+deferrable({drop, _, _}) -> true;
+deferrable({set, _, _, _}) -> true;
+deferrable({relate, _}) -> true;
+deferrable({play, _, _}) -> true;
+deferrable(_Other) -> false.

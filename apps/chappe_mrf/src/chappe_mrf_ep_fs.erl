@@ -94,19 +94,23 @@ waiting(internal, answer, #state{call = Call} = Data) ->
         ok -> {next_state, ready, Data};
         {error, Why} -> hungup(cause(Why), Data)
     end;
-waiting({call, _From}, Req, _Data) when
-    Req =:= await; Req =:= call; Req =:= target
-->
+waiting({call, _From}, await, _Data) ->
+    {keep_state_and_data, [postpone]};
+waiting({call, _From}, call, _Data) ->
+    {keep_state_and_data, [postpone]};
+waiting({call, _From}, target, _Data) ->
     {keep_state_and_data, [postpone]};
 waiting({call, _From}, {held, _}, _Data) ->
     {keep_state_and_data, [postpone]};
 waiting(EventType, Msg, Data) ->
     common(EventType, Msg, waiting, Data).
 
-ready({call, From}, Req, Data) when
-    Req =:= await; Req =:= call; Req =:= target
-->
-    {keep_state_and_data, [{reply, From, {ok, ready_value(Req, Data)}}]};
+ready({call, From}, await, #state{uuid = Uuid}) ->
+    reply_ok(From, Uuid);
+ready({call, From}, call, #state{call = Call}) ->
+    reply_ok(From, Call);
+ready({call, From}, target, #state{call = Call}) ->
+    reply_ok(From, {fs, Call});
 ready({call, From}, {held, {fs_exec, App}}, Data) ->
     ready({call, From}, {held, {exec, App}}, Data);
 ready({call, From}, {held, Req}, #state{held = Held, call = Call} = Data) ->
@@ -125,9 +129,11 @@ ready(info, {chappe_sip_b2b, music_to_peer, {ended, Why}}, Data) ->
 ready(EventType, Msg, Data) ->
     common(EventType, Msg, ready, Data).
 
-gone({call, From}, Req, _Data) when
-    Req =:= await; Req =:= call; Req =:= target
-->
+gone({call, From}, await, _Data) ->
+    hung_up(From);
+gone({call, From}, call, _Data) ->
+    hung_up(From);
+gone({call, From}, target, _Data) ->
     hung_up(From);
 gone({call, From}, {held, _}, _Data) ->
     hung_up(From);
@@ -162,12 +168,9 @@ gone(EventType, Msg, Data) ->
 common({call, From}, info, State, Data) ->
     {keep_state_and_data, [{reply, From, info_map(State, Data)}]};
 common({call, From}, {watch, Pid}, _State, #state{watchers = W} = Data) ->
-    W1 =
-        case W of
-            #{Pid := _} -> W;
-            _ -> W#{Pid => monitor(process, Pid)}
-        end,
-    {keep_state, Data#state{watchers = W1}, [{reply, From, ok}]};
+    {keep_state, Data#state{watchers = add_watcher(Pid, W)}, [
+        {reply, From, ok}
+    ]};
 common({call, From}, {set_owner, Owner}, _State, Data) ->
     demonitor(Data#state.owner_mon, [flush]),
     Data1 = Data#state{owner = Owner, owner_mon = monitor(process, Owner)},
@@ -179,14 +182,7 @@ common({call, From}, call_leg, State, Data) ->
 common({call, From}, {set_dialog, D}, _State, Data) ->
     {keep_state, Data#state{dialog = D, handed = false}, [{reply, From, ok}]};
 common({call, From}, handed, _State, #state{dialog = D, handed = H} = Data) ->
-    case {D, H} of
-        {undefined, _} ->
-            {keep_state_and_data, [{reply, From, {error, no_dialog}}]};
-        {_, true} ->
-            {keep_state_and_data, [{reply, From, {error, already_bridged}}]};
-        _ ->
-            {keep_state, Data#state{handed = true}, [{reply, From, {ok, D}}]}
-    end;
+    handed_call(From, D, H, Data);
 common({call, From}, destroy, _State, Data) ->
     teardown(Data),
     {stop_and_reply, normal, [{reply, From, ok}]};
@@ -194,19 +190,14 @@ common({call, From}, {recording, Req}, _State, Data) ->
     {Reply, Data1} = recording(Req, Data),
     {keep_state, Data1, [{reply, From, Reply}]};
 common({call, From}, {attach, _, _}, _State, _Data) ->
-    {keep_state_and_data, [{reply, From, {error, attached}}]};
+    reply_err(From, attached);
 common(info, {chappe_audio_store, _Job, {adopted, Key, Result}}, _State, Data) ->
     adopted(Result, Key, Data),
     keep_state_and_data;
 common(info, {'DOWN', Mon, process, _, _}, _State, #state{owner_mon = Mon}) ->
     {stop, normal};
 common(info, {'DOWN', Mon, process, Pid, _}, _State, #state{watchers = W} = D) ->
-    case W of
-        #{Pid := Mon} ->
-            {keep_state, D#state{watchers = maps:remove(Pid, W)}};
-        _ ->
-            keep_state_and_data
-    end;
+    {keep_state, D#state{watchers = drop_watcher(Pid, Mon, W)}};
 common(info, {chappe_esl_node, Node, down}, State, #state{node = Node} = Data) ->
     notify(Data, {node_down, Node}),
     case State of
@@ -217,8 +208,35 @@ common(
     info, {chappe_sip_dialog, D, destroy, _}, _State, #state{dialog = D} = Data
 ) ->
     {keep_state, Data#state{dialog = undefined}};
+common({call, From}, _Unknown, _State, _Data) ->
+    reply_err(From, unknown_call);
 common(_EventType, _Msg, _State, _Data) ->
     keep_state_and_data.
+
+reply_ok(From, Value) ->
+    {keep_state_and_data, [{reply, From, {ok, Value}}]}.
+
+reply_err(From, Reason) ->
+    {keep_state_and_data, [{reply, From, {error, Reason}}]}.
+
+add_watcher(Pid, W) ->
+    case W of
+        #{Pid := _} -> W;
+        _ -> W#{Pid => monitor(process, Pid)}
+    end.
+
+drop_watcher(Pid, Mon, W) ->
+    case W of
+        #{Pid := Mon} -> maps:remove(Pid, W);
+        _ -> W
+    end.
+
+handed_call(From, undefined, _H, _Data) ->
+    reply_err(From, no_dialog);
+handed_call(From, _D, true, _Data) ->
+    reply_err(From, already_bridged);
+handed_call(From, D, false, Data) ->
+    {keep_state, Data#state{handed = true}, [{reply, From, {ok, D}}]}.
 
 call_msg({dtmf, Digit}, Data) ->
     notify(Data, {dtmf, Digit}),
@@ -364,10 +382,6 @@ start_call(Conn, Events, CallRef) ->
         Err ->
             Err
     end.
-
-ready_value(await, #state{uuid = Uuid}) -> Uuid;
-ready_value(call, #state{call = Call}) -> Call;
-ready_value(target, #state{call = Call}) -> {fs, Call}.
 
 teardown(#state{call = Call, uuid = Uuid} = Data) ->
     _ = is_pid(Call) andalso kill(Call, Uuid),

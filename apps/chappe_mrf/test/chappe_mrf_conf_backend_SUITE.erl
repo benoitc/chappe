@@ -9,14 +9,27 @@
 
 -include_lib("common_test/include/ct.hrl").
 -include_lib("stdlib/include/assert.hrl").
+-include("chappe_mrf_conf.hrl").
 
 -export([all/0, init_per_suite/1, end_per_suite/1]).
--export([join_and_events/1, unsupported/1, verbs/1]).
+-export([
+    join_and_events/1,
+    unsupported/1,
+    verbs/1,
+    waiting_dispatch_and_deferred_bound/1,
+    endpoint_unknown_calls/1
+]).
 
 -define(B, chappe_mrf_conf_fake_backend).
 
 all() ->
-    [join_and_events, unsupported, verbs].
+    [
+        join_and_events,
+        unsupported,
+        verbs,
+        waiting_dispatch_and_deferred_bound,
+        endpoint_unknown_calls
+    ].
 
 init_per_suite(Config) ->
     application:set_env(chappe_sip, engine_mod, chappe_sip_nif, [
@@ -120,3 +133,84 @@ event(Conf, Event) ->
         {chappe_mrf_conf, Conf, Event} -> ok
     after 2000 -> ct:fail({no_event, Event})
     end.
+
+%% A waiting room rejects unknown calls immediately (both bare and
+%% wrapped in {within, ...}) and bounds its deferred call queue.
+waiting_dispatch_and_deferred_bound(_Config) ->
+    Prev = application:get_env(chappe_mrf, conf_max_deferred),
+    application:set_env(chappe_mrf, conf_max_deferred, 2),
+    try
+        {ok, W} = chappe_mrf_sup:start_conf(#{
+            name => <<"wait-bound">>,
+            opts => #{backend => ?B, test => self()},
+            caller => self(),
+            wait => true
+        }),
+        ?assertEqual(
+            {error, unknown_call}, gen_server:call(W, totally_unknown, 1000)
+        ),
+        ?assertEqual(
+            {error, unknown_call},
+            chappe_mrf_conf:call(W, totally_unknown, 1000)
+        ),
+        Self = self(),
+        Holders = [
+            spawn_link(fun() ->
+                Self ! {deferred_res, chappe_mrf_conf:call(W, info, 5000)}
+            end)
+         || _ <- [1, 2]
+        ],
+        ok = wait_deferred_count(W, 2, 50),
+        ?assertEqual({error, overloaded}, chappe_mrf_conf:call(W, info, 1000)),
+        %% Nested {within, ...} on an active room is also rejected explicitly.
+        Conf = start(<<"active-within">>),
+        ?assertEqual(
+            {error, unknown_call},
+            gen_server:call(Conf, {within, 1000, {within, 1000, info}}, 1000)
+        ),
+        ok = chappe_mrf_conf:stop(Conf),
+        ok = chappe_mrf_conf:stop(W),
+        [
+            receive
+                {deferred_res, {error, noproc}} -> ok
+            after 2000 -> ct:fail(deferred_holder_hung)
+            end
+         || _ <- Holders
+        ],
+        ok
+    after
+        case Prev of
+            {ok, V} -> application:set_env(chappe_mrf, conf_max_deferred, V);
+            undefined -> application:unset_env(chappe_mrf, conf_max_deferred)
+        end
+    end.
+
+wait_deferred_count(_W, _Want, 0) ->
+    ct:fail(deferred_not_queued);
+wait_deferred_count(W, Want, N) ->
+    case sys:get_state(W) of
+        #state{waiting = #{deferred_len := Want}} ->
+            ok;
+        _ ->
+            timer:sleep(20),
+            wait_deferred_count(W, Want, N - 1)
+    end.
+
+%% Native and FS endpoints reject unknown calls explicitly instead of
+%% dropping them and forcing caller timeouts.
+endpoint_unknown_calls(_Config) ->
+    {ok, Native} = chappe_mrf_endpoint:start(#{
+        backend => native, id => <<"ep-unk-native">>
+    }),
+    {ok, Fs} = chappe_mrf_endpoint:start(#{
+        backend => fs, id => <<"ep-unk-fs">>
+    }),
+    ?assertEqual(
+        {error, unknown_call}, gen_statem:call(Native, totally_unknown, 1000)
+    ),
+    ?assertEqual(
+        {error, unknown_call}, gen_statem:call(Fs, totally_unknown, 1000)
+    ),
+    ok = gen_statem:call(Native, destroy, 1000),
+    ok = gen_statem:call(Fs, destroy, 1000),
+    ok.
