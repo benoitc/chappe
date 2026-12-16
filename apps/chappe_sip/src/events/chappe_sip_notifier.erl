@@ -30,9 +30,10 @@
     get/2,
     put_next/4,
     set_state/3,
-    set_interval/2
+    set_interval/2,
+    stats/1
 ]).
--export([init/1, handle_call/3, handle_cast/2, handle_info/2]).
+-export([init/1, handle_call/3, handle_cast/2, handle_info/2, terminate/2]).
 
 %% The full state a watcher of Key gets: its content type and body.
 -callback body(Key :: term(), WState :: atom(), Data :: term()) ->
@@ -43,6 +44,8 @@
     interval :: non_neg_integer(),
     %% dialog pid => watcher
     watchers = #{} :: #{pid() => map()},
+    %% sender monitor ref => dialog pid
+    sender_mons = #{} :: #{reference() => pid()},
     %% Key => what the callback renders from (MWI counts)
     data = #{} :: #{term() => term()},
     %% Key => the version of its data, for put/4: an older one is ignored
@@ -122,12 +125,15 @@ set_state(Name, Key, Fun) ->
 set_interval(Name, Ms) ->
     gen_server:call(Name, {interval, Ms}).
 
+%% Current watcher count and supervised sender pids.
+-spec stats(atom()) -> map().
+stats(Name) ->
+    gen_server:call(Name, stats).
+
 %% ---- gen_server ----
 
 -spec init({module(), non_neg_integer(), map()}) -> {ok, state()}.
 init({Mod, Interval, Opts}) ->
-    %% a sender that crashes must not take the notifier down
-    process_flag(trap_exit, true),
     ok =
         case Opts of
             #{group := Group} ->
@@ -137,21 +143,27 @@ init({Mod, Interval, Opts}) ->
         end,
     {ok, #state{mod = Mod, interval = Interval}}.
 
+handle_call(stats, _From, S) ->
+    Senders = [
+        SPid
+     || _ := #{sender := SPid} <- S#state.watchers, is_pid(SPid)
+    ],
+    Info = #{watchers => map_size(S#state.watchers), senders => Senders},
+    {reply, Info, S};
 handle_call({interval, I}, _From, S) ->
     {reply, ok, S#state{interval = I}};
 handle_call({add, Dialog, Key, WState, Fetch}, _From, S) ->
     Pid = chappe_sip_dialog:pid(Dialog),
-    Self = self(),
-    Sender = spawn_link(fun() -> sender(Self, Dialog) end),
-    W = #{
+    W0 = #{
         dialog => Dialog,
         key => Key,
         wstate => WState,
-        sender => Sender,
+        sender => undefined,
+        sender_mon => undefined,
         last => undefined,
         held => false
     },
-    S1 = S#state{watchers = (S#state.watchers)#{Pid => W}},
+    S1 = S#state{watchers = (S#state.watchers)#{Pid => W0}},
     First =
         case {Fetch, WState} of
             {true, _} -> {terminated, timeout};
@@ -230,10 +242,21 @@ handle_info({flush, Pid}, S) ->
     end;
 handle_info({chappe_sip_esc, changed, Key, _Event}, S) ->
     {noreply, notify_key(Key, S)};
-handle_info({'EXIT', _Sender, _Why}, S) ->
-    {noreply, S};
+handle_info({'DOWN', Mon, process, _Sender, _Why}, S) ->
+    {noreply, sender_down(Mon, S)};
 handle_info(_Msg, S) ->
     {noreply, S}.
+
+terminate(_Reason, #state{watchers = Ws}) ->
+    maps:foreach(
+        fun
+            (_Pid, #{sender := Sender}) when is_pid(Sender) ->
+                chappe_sip_notify_sender:stop(Sender);
+            (_Pid, _W) ->
+                ok
+        end,
+        Ws
+    ).
 
 %% ---- internal ----
 
@@ -279,50 +302,74 @@ throttled(Pid, #state{interval = I} = S) ->
 %% send the watcher the state of its key now, as State (current: as its
 %% wstate says)
 notify_now(Pid, State, #state{mod = Mod} = S) ->
-    case S#state.watchers of
-        #{Pid := #{key := Key, wstate := WS, sender := Sender} = W} ->
+    case ensure_sender(Pid, S) of
+        {ok, Sender, #{key := Key, wstate := WS} = W, S1} ->
             {CT, Body} = Mod:body(
-                Key, WS, maps:get(Key, S#state.data, undefined)
+                Key, WS, maps:get(Key, S1#state.data, undefined)
             ),
             SubState =
                 case State of
                     current -> active_state(WS);
                     Other -> Other
                 end,
-            Sender !
-                {notify, #{state => SubState, content_type => CT, body => Body}},
+            Spec = #{state => SubState, content_type => CT, body => Body},
+            _ = chappe_sip_notify_sender:send(Sender, Spec),
             Now = erlang:monotonic_time(millisecond),
-            S#state{watchers = (S#state.watchers)#{Pid := W#{last := Now}}};
-        _ ->
+            S1#state{watchers = (S1#state.watchers)#{Pid := W#{last := Now}}};
+        none ->
             S
     end.
 
-drop(Pid, S) ->
-    case maps:take(Pid, S#state.watchers) of
-        {#{sender := Sender}, Ws} ->
-            Sender ! stop,
-            S#state{watchers = Ws};
+ensure_sender(Pid, #state{watchers = Ws} = S) ->
+    case Ws of
+        #{Pid := #{sender := Sender} = W} when is_pid(Sender) ->
+            {ok, Sender, W, S};
+        #{Pid := #{dialog := Dialog} = W} ->
+            case
+                chappe_sip_notify_sender_sup:start_sender(
+                    self(), Dialog, #{mode => full}
+                )
+            of
+                {ok, Sender} ->
+                    Mon = monitor(process, Sender),
+                    W1 = W#{sender := Sender, sender_mon := Mon},
+                    S1 = S#state{
+                        watchers = Ws#{Pid := W1},
+                        sender_mons = (S#state.sender_mons)#{Mon => Pid}
+                    },
+                    {ok, Sender, W1, S1};
+                {error, _} ->
+                    none
+            end;
+        _ ->
+            none
+    end.
+
+sender_down(Mon, #state{sender_mons = Mons, watchers = Ws} = S) ->
+    case maps:take(Mon, Mons) of
+        {Pid, Mons1} ->
+            S1 = S#state{sender_mons = Mons1},
+            case Ws of
+                #{Pid := #{sender_mon := Mon} = W} ->
+                    W1 = W#{sender := undefined, sender_mon := undefined},
+                    S1#state{watchers = Ws#{Pid := W1}};
+                _ ->
+                    S1
+            end;
         error ->
             S
     end.
 
-%% one per watcher: its NOTIFYs go out one after the other
-sender(Owner, Dialog) ->
-    MRef = chappe_sip_dialog:monitor(Dialog),
-    sender_loop(Owner, Dialog, MRef).
-
-sender_loop(Owner, Dialog, MRef) ->
-    receive
-        {notify, Spec} ->
-            _ =
-                try
-                    chappe_sip_dialog:notify(Dialog, Spec)
-                catch
-                    exit:_ -> {error, gone}
-                end,
-            sender_loop(Owner, Dialog, MRef);
-        stop ->
-            ok;
-        {'DOWN', MRef, process, _, _} ->
-            ok
+drop(Pid, #state{watchers = Ws, sender_mons = Mons} = S) ->
+    case maps:take(Pid, Ws) of
+        {#{sender := Sender, sender_mon := Mon}, Ws1} ->
+            Mons1 = stop_sender(Sender, Mon, Mons),
+            S#state{watchers = Ws1, sender_mons = Mons1};
+        error ->
+            S
     end.
+
+stop_sender(Sender, Mon, Mons) ->
+    _ = is_reference(Mon) andalso demonitor(Mon, [flush]),
+    _ = is_pid(Sender) andalso chappe_sip_notify_sender:stop(Sender),
+    maps:remove(Mon, Mons).
