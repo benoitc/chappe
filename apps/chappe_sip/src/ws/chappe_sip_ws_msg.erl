@@ -12,6 +12,7 @@
 
 -export([frame/1, content_length/1, rack/1, peer_100rel/1, tag_of/1]).
 -export([via_branch/1, cseq_method/1, req_seq/1, request_method/1]).
+-export([via_values/1, response_via/2]).
 -export([insert_via/3, ensure_via/2, new_branch/0]).
 -export([build_cancel/2, build_ack/2, build_response/7]).
 -ifdef(TEST).
@@ -89,6 +90,44 @@ tag_of(NameAddr) ->
     end.
 
 %% ---- matching ----
+
+-spec via_values(chappe_sip_msg:msg()) -> [binary()].
+via_values(Msg) ->
+    lists:append([
+        chappe_sip_hdr:split_list(V)
+     || V <- chappe_sip_msg:get_all(<<"via">>, Msg)
+    ]).
+
+%% RFC 3261 18.1.2 / 8.1.3.3: top Via sent-by must match what this
+%% transport inserts on Proto (WS/WSS + node_id(), no port). Returns the
+%% top Via branch and total Via value count.
+-spec response_via(chappe_sip_msg:msg(), ws | wss) ->
+    {ok, binary(), pos_integer()} | invalid.
+response_via(Msg, Proto) ->
+    case via_values(Msg) of
+        [Top | Rest] ->
+            check_top_via(Top, Proto, 1 + length(Rest));
+        [] ->
+            invalid
+    end.
+
+check_top_via(Top, Proto, Count) ->
+    case chappe_sip_hdr:via(Top) of
+        {ok, #{proto := P, host := H, params := Params} = V} ->
+            ValidSentBy =
+                not maps:is_key(port, V) andalso
+                    string:lowercase(P) =:= proto_bin(Proto) andalso
+                    string:lowercase(H) =:= node_id(),
+            case ValidSentBy andalso maps:find(<<"branch">>, Params) of
+                {ok, Branch} when Branch =/= <<>> -> {ok, Branch, Count};
+                _ -> invalid
+            end;
+        _ ->
+            invalid
+    end.
+
+proto_bin(wss) -> <<"wss">>;
+proto_bin(_) -> <<"ws">>.
 
 -spec via_branch(chappe_sip_msg:msg()) -> binary().
 via_branch(Msg) ->

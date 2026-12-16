@@ -1,0 +1,100 @@
+--- a/libsofia-sip-ua/nta/nta.c
++++ b/libsofia-sip-ua/nta/nta.c
+@@ -1182,6 +1182,24 @@
+ sip_via_t *nta_agent_public_via(nta_agent_t const *agent)
+ {
+   return agent ? agent->sa_public_vias : NULL;
++}
++
++static char const *via_effective_port(sip_via_t const *v)
++{
++  if (v->v_port && v->v_port[0] != '\0')
++    return v->v_port;
++  if (v->v_protocol && su_casematch(v->v_protocol, sip_transport_tls))
++    return "5061";
++  return "5060";
++}
++
++static int via_sent_by_match(sip_via_t const *a, sip_via_t const *b)
++{
++  if (!a || !b || !a->v_host || !b->v_host)
++    return 0;
++  if (!su_casematch(a->v_host, b->v_host))
++    return 0;
++  return su_strmatch(via_effective_port(a), via_effective_port(b));
+ }
+ 
+ /** Match a @Via header @a v with @Via headers in @a agent.
+@@ -1193,19 +1211,15 @@
+   sip_via_t const *v;
+ 
+   for (v = agent->sa_public_vias; v; v = v->v_next) {
+-    if (!su_casematch(via->v_host, v->v_host))
++    if (!via_sent_by_match(via, v))
+       continue;
+-    if (!su_strmatch(via->v_port, v->v_port))
+-      continue;
+     if (!su_casematch(via->v_protocol, v->v_protocol))
+       continue;
+     return (sip_via_t *)v;
+   }
+ 
+   for (v = agent->sa_vias; v; v = v->v_next) {
+-    if (!su_casematch(via->v_host, v->v_host))
+-      continue;
+-    if (!su_strmatch(via->v_port, v->v_port))
++    if (!via_sent_by_match(via, v))
+       continue;
+     if (!su_casematch(via->v_protocol, v->v_protocol))
+       continue;
+@@ -3453,13 +3467,36 @@
+     return;
+   }
+ 
+-  /* XXX - should check if msg should be discarded based on via? */
++  /* RFC 3261 18.1.2: discard a response whose top Via sent-by is not
++   * a value this client transport inserts into requests. */
++  if (!agent->sa_user_via &&
++      (!sip->sip_via || !agent_has_via(agent, sip->sip_via))) {
++    agent->sa_stats->as_bad_response++;
++    agent->sa_stats->as_bad_message++;
++    SU_DEBUG_5(("nta: %03d %s %s\n", status, phrase,
++		"discarded: top Via sent-by does not match"));
++    msg_destroy(msg);
++    return;
++  }
+ 
+ #ifdef HAVE_ZLIB_COMPRESS
+   sip_content_encoding_Xflate(msg, sip, 1, 1);
+ #endif
+ 
+   if ((orq = outgoing_find(agent, msg, sip, sip->sip_via))) {
++    if (orq->orq_request && sip->sip_via && sip->sip_via->v_next) {
++      sip_t const *osip = sip_object(orq->orq_request);
++      if (osip && osip->sip_via && !osip->sip_via->v_next) {
++	/* RFC 3261 8.1.3.3: a UAC request carries one Via; discard a
++	 * response with more than one Via header field value. */
++	agent->sa_stats->as_bad_response++;
++	agent->sa_stats->as_bad_message++;
++	SU_DEBUG_5(("nta: %03d %s %s\n", status, phrase,
++		    "discarded: UAC response has multiple Via values"));
++	msg_destroy(msg);
++	return;
++      }
++    }
+     SU_DEBUG_5(("nta: %03d %s %s\n",
+ 		status, phrase, "is going to a transaction"));
+       /* RFC3263 4.3 "503 error response" */
+@@ -9489,6 +9526,12 @@
+     if (v && !su_casematch(orq->orq_branch + strlen("branch="), v->v_branch))
+       continue;
+ 
++    if (v && sip->sip_status && orq->orq_request) {
++      sip_t const *osip = sip_object(orq->orq_request);
++      if (osip && osip->sip_via && !via_sent_by_match(osip->sip_via, v))
++	continue;
++    }
++
+     break;			/* match */
+   }
+ 

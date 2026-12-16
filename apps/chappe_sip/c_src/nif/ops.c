@@ -201,6 +201,24 @@ static void op_request(engine_t *e, const op_t *op) {
         /* a proxy INVITE branch: a later 2xx of it may match no
          * transaction (stray_cb) */
         memcpy(ctx->px_branch, br, brl + 1);
+        msg_t *reqm = nta_outgoing_getrequest(orq);
+        if (reqm) {
+            sip_t const *qsip = sip_object(reqm);
+            sip_via_t const *qv = qsip ? qsip->sip_via : NULL;
+            if (qv && qv->v_host) {
+                (void)snprintf(ctx->px_host, sizeof ctx->px_host, "%s",
+                               qv->v_host);
+                const char *qp =
+                    (qv->v_port && qv->v_port[0])
+                        ? qv->v_port
+                        : ((qv->v_protocol &&
+                            su_casematch(qv->v_protocol, sip_transport_tls))
+                               ? "5061"
+                               : "5060");
+                (void)snprintf(ctx->px_port, sizeof ctx->px_port, "%s", qp);
+            }
+            msg_destroy(reqm);
+        }
         ctx->px = 1;
         ctx->px_next = e->px_head;
         if (e->px_head) e->px_head->px_prev = ctx;

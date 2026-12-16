@@ -370,24 +370,38 @@ check_in(Flow, Msg, Raw, S) ->
 route_in(Flow, Msg, Raw, S) ->
     case chappe_sip_msg:type(Msg) of
         request -> route_request(Flow, Msg, Raw, S);
-        response -> route_response(Msg, Raw, S)
+        response -> route_response(Flow, Msg, Raw, S)
     end.
 
-%% a response to a request we originated over WS: match our Via branch to
-%% the client transaction and deliver it to the UAC.
-route_response(Msg, Raw, S) ->
-    Branch = chappe_sip_ws_msg:via_branch(Msg),
+%% RFC 3261 18.1.2 / 17.1.3 / 8.1.3.3: match top Via sent-by, branch,
+%% CSeq method, and flow; discard multi-Via responses to UAC requests.
+route_response(Flow, Msg, Raw, S) ->
+    Proto = chappe_sip_ws_txn:proto_of(Flow, S),
+    case chappe_sip_ws_msg:response_via(Msg, Proto) of
+        {ok, Branch, ViaCount} ->
+            deliver_response(Flow, Branch, ViaCount, Msg, Raw, S);
+        invalid ->
+            S
+    end.
+
+deliver_response(Flow, Branch, ViaCount, Msg, Raw, S) ->
     case maps:get(Branch, S#state.cbranch_ix, undefined) of
         undefined ->
             S;
         TxnH ->
-            case {S#state.ctxn, chappe_sip_ws_msg:cseq_method(Msg)} of
-                {_, <<"CANCEL">>} ->
-                    %% the answer to our CANCEL (same branch): ours to absorb
-                    S;
-                {#{TxnH := Ct}, _} ->
-                    Status = chappe_sip_msg:status(Msg),
-                    chappe_sip_ws_ctxn:response(TxnH, Ct, Status, Msg, Raw, S);
+            case S#state.ctxn of
+                #{TxnH := #{flow := Flow, method := Method, uac := Uac} = Ct} ->
+                    case chappe_sip_ws_msg:cseq_method(Msg) of
+                        <<"CANCEL">> ->
+                            S;
+                        Method when not Uac orelse ViaCount =:= 1 ->
+                            Status = chappe_sip_msg:status(Msg),
+                            chappe_sip_ws_ctxn:response(
+                                TxnH, Ct, Status, Msg, Raw, S
+                            );
+                        _ ->
+                            S
+                    end;
                 _ ->
                     S
             end

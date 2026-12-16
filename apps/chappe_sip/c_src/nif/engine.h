@@ -196,6 +196,8 @@ typedef struct obj_ctx {
      * stray_cb, which finds the branch here (RFC 6026). */
     int px;
     char px_branch[MAX_BRANCH];
+    char px_host[MAX_IP];
+    char px_port[16];
     struct obj_ctx *px_prev, *px_next;
 } obj_ctx_t;
 
