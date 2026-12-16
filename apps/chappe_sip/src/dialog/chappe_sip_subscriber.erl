@@ -111,6 +111,9 @@ init(#{owner := Owner, opts := Opts} = Args) ->
         uri => maps:get(uri, Args),
         event => maps:get(event, Args),
         opts => Opts,
+        notify_auth => chappe_sip_notify_auth:policy(
+            maps:get(uri, Args), Opts
+        ),
         owner => Owner,
         owner_mon => erlang:monitor(process, Owner),
         dialog => undefined,
@@ -208,7 +211,16 @@ terminate(_Reason, _State, D) ->
 
 %% ---- NOTIFY ----
 
-on_notify(From, Req, Res, D) ->
+on_notify(From, Req, Res, #{notify_auth := Policy} = D) ->
+    case chappe_sip_notify_auth:authorize(Req, Res, Policy) of
+        rejected ->
+            reply(From, handled),
+            keep_state_and_data;
+        {ok, AuthUser} ->
+            authorized_notify(From, Req, Res, AuthUser, D)
+    end.
+
+authorized_notify(From, Req, Res, AuthUser, D) ->
     Msg = chappe_sip_req:msg(Req),
     Remote = chappe_sip_msg:from_tag(Msg),
     case D of
@@ -228,15 +240,15 @@ on_notify(From, Req, Res, D) ->
                     keep_state_and_data
             end;
         _ ->
-            notified(From, Req, Res, form_from_notify(Msg, D))
+            notified(From, Req, Res, AuthUser, form_from_notify(Msg, D))
     end.
 
-notified(From, Req, Res, D) ->
+notified(From, Req, Res, AuthUser, D) ->
     case chappe_sip_hdr:subscription_state(sub_state_hdr(Req)) of
         {ok, SS} ->
             _ = chappe_sip_res:send(Res, 200, #{reason => <<"OK">>}),
             reply(From, handled),
-            tell(D, {notify, notify_info(SS, Req)}),
+            tell(D, {notify, notify_info(SS, Req, AuthUser)}),
             after_notify(SS, D);
         {error, _} ->
             %% RFC 6665 8.2.3: every NOTIFY carries Subscription-State
@@ -355,10 +367,15 @@ form(Msg, Peer, Tag, RouteSet, #{dialog := undefined} = D) ->
 form(_Msg, _Peer, _Tag, _RouteSet, D) ->
     D.
 
-notify_info(SS, Req) ->
+notify_info(SS, Req, AuthUser) ->
     CT = chappe_sip_req:get(<<"content-type">>, Req),
     Body = chappe_sip_req:body(Req),
-    Info = SS#{content_type => CT, body => Body, req => Req},
+    Info0 = SS#{content_type => CT, body => Body, req => Req},
+    Info =
+        case AuthUser of
+            undefined -> Info0;
+            User -> Info0#{auth_user => User}
+        end,
     case doc(base_type(CT), Body) of
         {ok, Doc} -> Info#{doc => Doc};
         _ -> Info

@@ -56,7 +56,9 @@
     unmatched_notify_481/1,
     subscribe_rejected/1,
     package_routes/1,
-    package_489/1
+    package_489/1,
+    notify_digest_auth/1,
+    notify_peer_and_refer_auth/1
 ]).
 
 all() ->
@@ -79,7 +81,9 @@ all() ->
         unmatched_notify_481,
         subscribe_rejected,
         package_routes,
-        package_489
+        package_489,
+        notify_digest_auth,
+        notify_peer_and_refer_auth
     ].
 
 init_per_suite(Config) ->
@@ -103,6 +107,7 @@ init_per_testcase(_Case, Config) ->
     [{ep, EP}, {sock, open()} | Config].
 
 end_per_testcase(_Case, Config) ->
+    application:unset_env(chappe_sip, notify_auth),
     chappe_sip_core_peer:close(?config(sock, Config)),
     _ = chappe_sip:stop(),
     _ = chappe_sip_engine:reset_routes(),
@@ -520,6 +525,243 @@ package_489(Config) ->
     ?assert(lists:member(<<"SUBSCRIBE">>, Allow)),
     ?assert(lists:member(<<"NOTIFY">>, Allow)).
 
+%% RFC 6665 4.1.3: NOTIFY digest authentication enforced in the protocol
+%% path (no middleware). Unauthenticated and wrong-password NOTIFYs get
+%% 401 with WWW-Authenticate and never form the dialog or notify the
+%% owner; a valid Digest-authenticated NOTIFY gets 200 and reaches the owner.
+%% req: R6665-40
+notify_digest_auth(Config) ->
+    {EP, Sock} = {?config(ep, Config), ?config(sock, Config)},
+    Realm = <<"notify.example">>,
+    Secret = fun
+        (<<"notifier">>) -> {ok, <<"s3cr3t">>};
+        (_) -> error
+    end,
+    {ok, Sub} = chappe_sip:subscribe_to(
+        notifier(Sock),
+        <<"presence">>,
+        #{expires => 60, notify_auth => #{realm => Realm, secret => Secret}}
+    ),
+    {S1, _} = recv(Sock, {method, <<"SUBSCRIBE">>}, 3000),
+    send(Sock, EP, ok_2xx(Sock, S1, <<"na">>, 60)),
+    %% 1. Unauthenticated NOTIFY (even with a forged tag) -> 401 challenge
+    send(
+        Sock,
+        EP,
+        notify(Sock, S1, <<"forged">>, 1, <<"active;expires=60">>, <<"fake">>)
+    ),
+    {R401, _} = recv(Sock, {status, 401, <<"NOTIFY">>}, 3000),
+    WwwAuth = hdr(<<"www-authenticate">>, R401),
+    ?assertNotEqual(undefined, WwwAuth),
+    {ok, Challenge} = chappe_sip_hdr:auth(WwwAuth),
+    receive
+        {chappe_sip_subscription, Sub, Unexpected} ->
+            ct:fail({delivered_unauthenticated_notify, Unexpected})
+    after 300 -> ok
+    end,
+    %% 2. Wrong password -> 401
+    Contact = contact_of(S1),
+    {ok, BadCred} = chappe_sip_digest:credentials(#{
+        method => <<"NOTIFY">>,
+        uri => Contact,
+        username => <<"notifier">>,
+        password => <<"wrong">>,
+        challenge => Challenge
+    }),
+    send(
+        Sock,
+        EP,
+        notify_with_auth(
+            Sock, S1, <<"na">>, 2, <<"active;expires=60">>, <<"bad">>, BadCred
+        )
+    ),
+    {_, _} = recv(Sock, {status, 401, <<"NOTIFY">>}, 3000),
+    %% 3. Valid Digest credentials -> 200 and delivered with auth_user
+    {ok, GoodCred} = chappe_sip_digest:credentials(#{
+        method => <<"NOTIFY">>,
+        uri => Contact,
+        username => <<"notifier">>,
+        password => <<"s3cr3t">>,
+        challenge => Challenge
+    }),
+    send(
+        Sock,
+        EP,
+        notify_with_auth(
+            Sock, S1, <<"na">>, 3, <<"active;expires=60">>, <<"real">>, GoodCred
+        )
+    ),
+    {_, _} = recv(Sock, {status, 200, <<"NOTIFY">>}, 3000),
+    {notify, #{
+        state := active, body := <<"real">>, auth_user := <<"notifier">>
+    }} = sub_event(Sub),
+    stop(Sub).
+
+%% RFC 6665 4.1.3: protocol-path peer binding (source IP, flow, TLS
+%% downgrade) and out-of-dialog REFER Call-ID/auth enforcement.
+%% req: R6665-40
+notify_peer_and_refer_auth(Config) ->
+    {EP, Sock} = {?config(ep, Config), ?config(sock, Config)},
+    %% Unit-check peer policy enforcement (wrong IP, wrong flow, TLS downgrade)
+    PolIp = chappe_sip_notify_auth:policy(<<"sip:n@192.0.2.10:5060">>, #{}),
+    {ok, M0} = chappe_sip_msg:parse(
+        request(<<"NOTIFY">>, <<"sip:u@127.0.0.1">>, #{port => port(Sock)})
+    ),
+    Self = self(),
+    Sender = fun(_TxnH, Status, _Opts) ->
+        Self ! {auth_resp, Status},
+        ok
+    end,
+    ReqWrongIp = chappe_sip_req:new(M0, 1, #{
+        source_ip => <<"198.51.100.99">>, transport => <<"udp">>
+    }),
+    ?assertEqual(
+        rejected,
+        chappe_sip_notify_auth:authorize(
+            ReqWrongIp, chappe_sip_res:new(1, Sender), PolIp
+        )
+    ),
+    receive
+        {auth_resp, 403} -> ok
+    after 500 -> ct:fail(no_403_wrong_ip)
+    end,
+    ReqGoodIp = chappe_sip_req:new(M0, 2, #{
+        source_ip => <<"192.0.2.10">>, transport => <<"udp">>
+    }),
+    ?assertEqual(
+        {ok, undefined},
+        chappe_sip_notify_auth:authorize(
+            ReqGoodIp, chappe_sip_res:new(2, Sender), PolIp
+        )
+    ),
+    PolTls = chappe_sip_notify_auth:policy(
+        <<"sips:n@192.0.2.10:5061">>, #{flow => 7}
+    ),
+    ReqDowngrade = chappe_sip_req:new(M0, 3, #{
+        source_ip => <<"192.0.2.10">>, transport => <<"udp">>, flow => 7
+    }),
+    ?assertEqual(
+        rejected,
+        chappe_sip_notify_auth:authorize(
+            ReqDowngrade, chappe_sip_res:new(3, Sender), PolTls
+        )
+    ),
+    receive
+        {auth_resp, 403} -> ok
+    after 500 -> ct:fail(no_403_tls_downgrade)
+    end,
+    ReqWrongFlow = chappe_sip_req:new(M0, 4, #{
+        source_ip => <<"192.0.2.10">>, transport => <<"tls">>, flow => 8
+    }),
+    ?assertEqual(
+        rejected,
+        chappe_sip_notify_auth:authorize(
+            ReqWrongFlow, chappe_sip_res:new(4, Sender), PolTls
+        )
+    ),
+    receive
+        {auth_resp, 403} -> ok
+    after 500 -> ct:fail(no_403_wrong_flow)
+    end,
+    %% Out-of-dialog REFER: mismatched Call-ID -> 481; missing Digest -> 401;
+    %% valid Digest -> 200 and {refer_done, Id, 200}.
+    Realm = <<"refer.example">>,
+    Secret = fun
+        (<<"peer">>) -> {ok, <<"pw">>};
+        (_) -> error
+    end,
+    SenderPid = spawn_link(fun() ->
+        Res = chappe_sip_refer:send(
+            notifier(Sock),
+            <<"sip:target@127.0.0.1">>,
+            #{
+                owner => Self,
+                notify_auth => #{realm => Realm, secret => Secret}
+            }
+        ),
+        Self ! {refer_sent, Res}
+    end),
+    {RefReq, _} = recv(Sock, {method, <<"REFER">>}, 3000),
+    send(Sock, EP, response(RefReq, 200, #{to_tag => <<"rt1">>})),
+    {ok, RefId, #{subscription := true}} =
+        receive
+            {refer_sent, R} -> R
+        after 3000 -> ct:fail(no_refer_200)
+        end,
+    _ = SenderPid,
+    %% Forged NOTIFY with wrong Call-ID -> 481 (not delivered!)
+    ForgedCallId = request(<<"NOTIFY">>, contact_of(RefReq), #{
+        port => port(Sock),
+        call_id => <<"forged-call-id@evil">>,
+        from => addr(hdr(<<"to">>, RefReq)),
+        from_tag => <<"rt1">>,
+        to => addr(hdr(<<"from">>, RefReq)),
+        to_tag => from_tag(RefReq),
+        cseq => 1,
+        headers => [
+            {<<"Event">>, <<"refer">>},
+            {<<"Subscription-State">>, <<"terminated;reason=noresource">>}
+        ],
+        content_type => <<"message/sipfrag">>,
+        body => <<"SIP/2.0 200 OK\r\n">>
+    }),
+    send(Sock, EP, ForgedCallId),
+    {_, _} = recv(Sock, {status, 481, <<"NOTIFY">>}, 3000),
+    %% Unauthenticated NOTIFY with right Call-ID/tags -> 401 (not delivered!)
+    NoAuthReferNotify = request(<<"NOTIFY">>, contact_of(RefReq), #{
+        port => port(Sock),
+        call_id => hdr(<<"call-id">>, RefReq),
+        from => addr(hdr(<<"to">>, RefReq)),
+        from_tag => <<"rt1">>,
+        to => addr(hdr(<<"from">>, RefReq)),
+        to_tag => from_tag(RefReq),
+        cseq => 2,
+        headers => [
+            {<<"Event">>, <<"refer">>},
+            {<<"Subscription-State">>, <<"terminated;reason=noresource">>}
+        ],
+        content_type => <<"message/sipfrag">>,
+        body => <<"SIP/2.0 200 OK\r\n">>
+    }),
+    send(Sock, EP, NoAuthReferNotify),
+    {Ref401, _} = recv(Sock, {status, 401, <<"NOTIFY">>}, 3000),
+    {ok, RefCh} = chappe_sip_hdr:auth(hdr(<<"www-authenticate">>, Ref401)),
+    receive
+        {refer_done, RefId, _} ->
+            ct:fail(delivered_unauthenticated_refer_notify)
+    after 300 -> ok
+    end,
+    %% Authenticated NOTIFY -> 200 and {refer_done, RefId, 200}
+    {ok, RefCred} = chappe_sip_digest:credentials(#{
+        method => <<"NOTIFY">>,
+        uri => contact_of(RefReq),
+        username => <<"peer">>,
+        password => <<"pw">>,
+        challenge => RefCh
+    }),
+    AuthReferNotify = request(<<"NOTIFY">>, contact_of(RefReq), #{
+        port => port(Sock),
+        call_id => hdr(<<"call-id">>, RefReq),
+        from => addr(hdr(<<"to">>, RefReq)),
+        from_tag => <<"rt1">>,
+        to => addr(hdr(<<"from">>, RefReq)),
+        to_tag => from_tag(RefReq),
+        cseq => 3,
+        headers => [
+            {<<"Event">>, <<"refer">>},
+            {<<"Subscription-State">>, <<"terminated;reason=noresource">>},
+            {<<"Authorization">>, RefCred}
+        ],
+        content_type => <<"message/sipfrag">>,
+        body => <<"SIP/2.0 200 OK\r\n">>
+    }),
+    send(Sock, EP, AuthReferNotify),
+    {_, _} = recv(Sock, {status, 200, <<"NOTIFY">>}, 3000),
+    receive
+        {refer_done, RefId, 200} -> ok
+    after 3000 -> ct:fail(no_refer_done)
+    end.
+
 %% ---- helpers ----
 
 notifier(Sock) ->
@@ -569,6 +811,25 @@ notify(Sock, Sub, Tag, CSeq, State, Body) ->
         headers => [
             {<<"Event">>, hdr(<<"event">>, Sub)},
             {<<"Subscription-State">>, State}
+        ],
+        body => Body,
+        content_type => <<"application/pidf+xml">>
+    }).
+
+notify_with_auth(Sock, Sub, Tag, CSeq, State, Body, Auth) ->
+    request(<<"NOTIFY">>, contact_of(Sub), #{
+        port => port(Sock),
+        call_id => hdr(<<"call-id">>, Sub),
+        from => addr(hdr(<<"to">>, Sub)),
+        from_tag => Tag,
+        to => addr(hdr(<<"from">>, Sub)),
+        to_tag => from_tag(Sub),
+        cseq => CSeq,
+        contact => <<"<", (notifier(Sock))/binary, ">">>,
+        headers => [
+            {<<"Event">>, hdr(<<"event">>, Sub)},
+            {<<"Subscription-State">>, State},
+            {<<"Authorization">>, Auth}
         ],
         body => Body,
         content_type => <<"application/pidf+xml">>

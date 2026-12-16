@@ -18,14 +18,35 @@
     handled | pass.
 handle_notify(Req, Res) ->
     Msg = chappe_sip_req:msg(Req),
+    CallId = chappe_sip_msg:call_id(Msg),
+    FromTag = chappe_sip_msg:from_tag(Msg),
     case {refer_event(Req), chappe_sip_msg:to_tag(Msg)} of
         {{ok, IdParam}, Tag} when is_binary(Tag) ->
-            case chappe_sip_refer_registry:rows(subscriber, {tag, Tag}) of
+            Rows = [
+                R
+             || R <- chappe_sip_refer_registry:rows(subscriber, {tag, Tag}),
+                ood_matches(R, CallId, FromTag)
+            ],
+            case Rows of
                 [] -> pass;
-                Rows -> deliver(match(IdParam, Rows), Req, Res)
+                _ -> deliver(match(IdParam, Rows), Req, Res)
             end;
         _ ->
             pass
+    end.
+
+ood_matches({_, _, _, _, Info}, CallId, FromTag) ->
+    case maps:get(call_id, Info, undefined) of
+        undefined ->
+            true;
+        CallId ->
+            case maps:get(remote_tag, Info, undefined) of
+                undefined -> true;
+                FromTag -> true;
+                _ -> false
+            end;
+        _ ->
+            false
     end.
 
 %% A NOTIFY handler for chappe_sip:notify/1: REFER NOTIFYs go to their
@@ -121,9 +142,26 @@ same_seq(_, _) -> false.
 deliver(error, _Req, Res) ->
     no_subscription_481(Res),
     handled;
-deliver({ok, {Id, _, _, Owner, _}}, Req, Res) ->
+deliver({ok, {Id, _, _, Owner, Info}}, Req, Res) ->
+    case authorize_refer_notify(Req, Res, Info) of
+        rejected ->
+            handled;
+        ok ->
+            deliver_authorized(Id, Owner, Info, Req, Res)
+    end.
+
+authorize_refer_notify(Req, Res, #{auth := Policy}) ->
+    case chappe_sip_notify_auth:authorize(Req, Res, Policy) of
+        {ok, _User} -> ok;
+        rejected -> rejected
+    end;
+authorize_refer_notify(_Req, _Res, _Info) ->
+    ok.
+
+deliver_authorized(Id, Owner, Info, Req, Res) ->
     case chappe_sip_sipfrag:parse(chappe_sip_req:body(Req)) of
         {ok, #{status := Status}} ->
+            ok = pin_remote_tag(Id, Info, Req),
             _ = chappe_sip_res:send(Res, 200, #{reason => <<"OK">>}),
             case terminated(Req) of
                 true ->
@@ -138,6 +176,16 @@ deliver({ok, {Id, _, _, Owner, _}}, Req, Res) ->
             _ = chappe_sip_res:send(Res, 400, #{reason => <<"Bad Request">>}),
             handled
     end.
+
+pin_remote_tag(Id, #{remote_tag := undefined} = Info, Req) ->
+    case chappe_sip_msg:from_tag(chappe_sip_req:msg(Req)) of
+        Tag when is_binary(Tag) ->
+            chappe_sip_refer_registry:update(Id, Info#{remote_tag => Tag});
+        _ ->
+            ok
+    end;
+pin_remote_tag(_Id, _Info, _Req) ->
+    ok.
 
 terminated(Req) ->
     case
