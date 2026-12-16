@@ -67,7 +67,8 @@
     fork_start_failed/1,
     fork_start_failed_while_running/1,
     call_linger_then_disconnect/1,
-    call_disconnect_only/1
+    call_disconnect_only/1,
+    call_pending_and_cancelled_bounds/1
 ]).
 -export([handle_channel/3]).
 -export([log/2]).
@@ -131,7 +132,8 @@ all() ->
         fork_start_failed,
         fork_start_failed_while_running,
         call_linger_then_disconnect,
-        call_disconnect_only
+        call_disconnect_only,
+        call_pending_and_cancelled_bounds
     ].
 
 init_per_suite(Config) ->
@@ -1854,3 +1856,67 @@ wait(Fun, N) ->
             timer:sleep(20),
             wait(Fun, N - 1)
     end.
+
+%% req: ESL-43
+call_pending_and_cancelled_bounds(_Config) ->
+    {ok, Server, Port} = chappe_esl_fake_server:start(#{}),
+    {ok, Conn} = chappe_esl:connect(#{
+        host => {127, 0, 0, 1}, port => Port, password => <<"ClueCon">>
+    }),
+    ?assertEqual(
+        {error, {bad_option, max_pending}},
+        chappe_esl_call:start(Conn, #{uuid => ?UUID, max_pending => 0})
+    ),
+    {ok, Call} = chappe_esl_call:start(Conn, #{
+        uuid => ?UUID,
+        max_pending => 2,
+        max_jobs => 4,
+        max_cancelled => 3
+    }),
+    Self = self(),
+    _ = spawn_link(fun() ->
+        Self ! {e1, chappe_esl_call:exec(Call, <<"playback">>, <<"a.wav">>)}
+    end),
+    _ = spawn_link(fun() ->
+        Self ! {e2, chappe_esl_call:exec(Call, <<"playback">>, <<"b.wav">>)}
+    end),
+    wait(fun() ->
+        maps:get(pending, chappe_esl_call:stats(Call)) =:= 2
+    end),
+    ?assertEqual(
+        {error, overloaded},
+        chappe_esl_call:exec(Call, <<"playback">>, <<"c.wav">>)
+    ),
+    {message_queue_len, QLen} = process_info(Call, message_queue_len),
+    ?assert(QLen < 10),
+    %% Flush via break(all): reclaims pending/waiting and bounds cancelled map.
+    ok = chappe_esl_call:break(Call, all),
+    ?assertEqual(
+        {error, flushed},
+        receive
+            {e1, R} -> R
+        after 2000 -> ct:fail(no_e1)
+        end
+    ),
+    ?assertEqual(
+        {error, flushed},
+        receive
+            {e2, R} -> R
+        after 2000 -> ct:fail(no_e2)
+        end
+    ),
+    #{pending := 0, waiting := 0} = chappe_esl_call:stats(Call),
+    %% Repeated flushes must never grow cancelled beyond max_cancelled => 3.
+    lists:foreach(
+        fun(_) ->
+            {ok, _} = chappe_esl_call:exec(
+                Call, <<"playback">>, <<"x.wav">>, #{wait => false}
+            ),
+            ok = chappe_esl_call:break(Call, all)
+        end,
+        lists:seq(1, 6)
+    ),
+    #{cancelled := CCount} = chappe_esl_call:stats(Call),
+    ?assert(CCount =< 3),
+    ok = chappe_esl_call:stop(Call),
+    ok = chappe_esl_fake_server:stop(Server).

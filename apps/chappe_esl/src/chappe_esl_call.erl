@@ -46,7 +46,7 @@
 %% Raw execute on a connection.
 -export([exec/5]).
 %% Call process.
--export([start/1, start/2, stop/1, uuid/1, ref/1]).
+-export([start/1, start/2, stop/1, uuid/1, ref/1, stats/1]).
 -export([exec/3, exec/4, api/2, subscribe/2, event_word/1]).
 %% Typed helpers.
 -export([answer/1, playback/2, playback/3, play_and_get_digits/2]).
@@ -68,6 +68,9 @@
 
 -define(EXEC_TIMEOUT, 60000).
 -define(CLEANUP_TIMEOUT, 2000).
+-define(DEFAULT_MAX_PENDING, 128).
+-define(DEFAULT_MAX_JOBS, 64).
+-define(DEFAULT_MAX_CANCELLED, 256).
 
 -type call() :: pid().
 -type event() :: chappe_esl_event:event().
@@ -113,7 +116,13 @@
 %% (true). ref: an opaque binary (a call ref), returned by ref/1; the
 %% messages to the owner keep their {chappe_esl_call, Call, Msg} shape.
 -type start_opts() :: #{
-    owner => pid(), uuid => binary(), cleanup => boolean(), ref => binary()
+    owner => pid(),
+    uuid => binary(),
+    cleanup => boolean(),
+    ref => binary(),
+    max_pending => pos_integer(),
+    max_jobs => pos_integer(),
+    max_cancelled => pos_integer()
 }.
 %% audio_fork: mod_audio_fork (uuid_audio_fork); audio_stream:
 %% mod_audio_stream (uuid_audio_stream).
@@ -143,7 +152,7 @@
     cleanup :: boolean(),
     ref :: binary() | undefined,
     hungup = false :: boolean(),
-    %% the fork modules started, oldest first
+    %% the fork modules started, newest first (reversed on stop/cleanup)
     forks = [] :: [fork()],
     recordings = [] :: [binary()],
     %% the application running now (its Application-UUID and name), and
@@ -151,16 +160,21 @@
     running :: binary() | undefined,
     running_app :: binary() | undefined,
     cancelled = #{} :: #{binary() => true},
+    cancelled_q = queue:new() :: queue:queue(binary()),
     %% the breaks asked so far (break/1,2): a request given the count it
     %% started with (break_count) is refused once another came
     breaks = 0 :: non_neg_integer(),
     %% the requests sent whose application has not started, oldest first,
     %% with the application's name, and the one a break waits for
-    waiting = [] :: [{binary(), binary()}],
+    waiting = queue:new() :: queue:queue({binary(), binary()}),
+    waiting_len = 0 :: non_neg_integer(),
     break_next :: binary() | undefined,
     pending = #{} :: #{binary() => {waiter(), reference()}},
     %% the helpers running, by monitor
-    jobs = #{} :: #{reference() => job()}
+    jobs = #{} :: #{reference() => job()},
+    max_pending = ?DEFAULT_MAX_PENDING :: pos_integer(),
+    max_jobs = ?DEFAULT_MAX_JOBS :: pos_integer(),
+    max_cancelled = ?DEFAULT_MAX_CANCELLED :: pos_integer()
 }).
 
 -type state() :: #state{}.
@@ -208,8 +222,34 @@ start(Conn) ->
 start(_Conn, #{ref := Ref}) when not is_binary(Ref) ->
     {error, {bad_option, ref}};
 start(Conn, Opts) ->
-    Owner = maps:get(owner, Opts, self()),
-    gen_server:start(?MODULE, {Conn, Owner, Opts}, []).
+    case check_call_limits(Opts) of
+        ok ->
+            Owner = maps:get(owner, Opts, self()),
+            gen_server:start(?MODULE, {Conn, Owner, Opts}, []);
+        {error, _} = Err ->
+            Err
+    end.
+
+check_call_limits(Opts) ->
+    Keys = [max_pending, max_jobs, max_cancelled],
+    check_pos_opts(Keys, Opts).
+
+check_pos_opts([], _Opts) ->
+    ok;
+check_pos_opts([K | Rest], Opts) ->
+    case maps:find(K, Opts) of
+        error ->
+            check_pos_opts(Rest, Opts);
+        {ok, N} when is_integer(N), N > 0 ->
+            check_pos_opts(Rest, Opts);
+        _ ->
+            {error, {bad_option, K}}
+    end.
+
+%% Internal queue and pending-work counts for observability and testing.
+-spec stats(call()) -> #{atom() => non_neg_integer()} | {error, closed}.
+stats(Call) ->
+    call(Call, stats).
 
 %% The ref given at start, undefined without one.
 -spec ref(call()) -> binary() | undefined | {error, closed}.
@@ -432,6 +472,15 @@ init({Conn, Owner, Opts}) ->
             ok = chappe_esl:set_controlling_process(Conn, self()),
             case subscribe(Mode, Conn, Uuid) of
                 ok ->
+                    DefP = application:get_env(
+                        chappe_esl, call_max_pending, ?DEFAULT_MAX_PENDING
+                    ),
+                    DefJ = application:get_env(
+                        chappe_esl, call_max_jobs, ?DEFAULT_MAX_JOBS
+                    ),
+                    DefC = application:get_env(
+                        chappe_esl, call_max_cancelled, ?DEFAULT_MAX_CANCELLED
+                    ),
                     {ok, #state{
                         conn = Conn,
                         conn_mon = ConnMon,
@@ -439,7 +488,10 @@ init({Conn, Owner, Opts}) ->
                         owner = Owner,
                         owner_mon = monitor(process, Owner),
                         cleanup = maps:get(cleanup, Opts, true),
-                        ref = maps:get(ref, Opts, undefined)
+                        ref = maps:get(ref, Opts, undefined),
+                        max_pending = maps:get(max_pending, Opts, DefP),
+                        max_jobs = maps:get(max_jobs, Opts, DefJ),
+                        max_cancelled = maps:get(max_cancelled, Opts, DefC)
                     }};
                 {error, Reason} ->
                     {stop, {subscribe_failed, Reason}}
@@ -452,6 +504,20 @@ handle_call(ref, _From, #state{ref = Ref} = State) ->
     {reply, Ref, State};
 handle_call(uuid, _From, #state{uuid = Uuid} = State) ->
     {reply, Uuid, State};
+handle_call(
+    stats,
+    _From,
+    #state{
+        pending = P, waiting_len = WLen, jobs = Jobs, cancelled = C
+    } = State
+) ->
+    Info = #{
+        pending => map_size(P),
+        waiting => WLen,
+        jobs => map_size(Jobs),
+        cancelled => map_size(C)
+    },
+    {reply, Info, State};
 handle_call({exec, _App, _Args, _Opts}, _From, #state{hungup = true} = State) ->
     {reply, {error, hangup}, State};
 handle_call({exec, App, Args, Opts}, From, State) ->
@@ -459,53 +525,86 @@ handle_call({exec, App, Args, Opts}, From, State) ->
 handle_call(break_count, _From, #state{breaks = N} = State) ->
     {reply, N, State};
 handle_call({subscribe, Names}, From, #state{conn = Conn} = State) ->
-    {noreply,
-        job(
-            fun() -> chappe_esl:subscribe(Conn, Names) end, {reply, From}, State
-        )};
+    run_job(
+        fun() -> chappe_esl:subscribe(Conn, Names) end, {reply, From}, State
+    );
 handle_call({api, Cmd}, From, #state{conn = Conn} = State) ->
-    {noreply,
-        job(fun() -> chappe_esl:api(Conn, Cmd) end, {reply, From}, State)};
+    run_job(fun() -> chappe_esl:api(Conn, Cmd) end, {reply, From}, State);
 handle_call({record_session, Path, Arg}, From, State) ->
-    %% tracked before it starts, so an owner dying meanwhile still stops it
-    Recs = [Path | lists:delete(Path, State#state.recordings)],
-    sync_exec(<<"record_session">>, Arg, From, State#state{recordings = Recs});
+    record_session_call(Path, Arg, From, State);
 handle_call(
     {record_session_stop, Path}, From, #state{recordings = Recs} = State
 ) ->
-    State1 = State#state{recordings = lists:delete(Path, Recs)},
-    sync_exec(<<"stop_record_session">>, Path, From, State1);
+    sync_exec(<<"stop_record_session">>, Path, From, State#state{
+        recordings = lists:delete(Path, Recs)
+    });
 handle_call(
     {record_session_stop, Path, now}, From, #state{recordings = Recs} = State
 ) ->
     #state{conn = Conn, uuid = Uuid} = State,
     Cmd = chappe_esl_exec:record_stop_cmd(Uuid, Path),
     State1 = State#state{recordings = lists:delete(Path, Recs)},
-    {noreply,
-        job(fun() -> ok(chappe_esl:api(Conn, Cmd)) end, {reply, From}, State1)};
+    run_job(fun() -> ok(chappe_esl:api(Conn, Cmd)) end, {reply, From}, State1);
 handle_call({fork_start, {Module, _} = Key, Url, Opts}, From, State) ->
-    #state{conn = Conn, uuid = Uuid, forks = Forks} = State,
-    Cmd = chappe_esl_exec:fork_start_cmd(Module, Uuid, Url, Opts),
-    Job = {fork_start, From, Key, lists:member(Key, Forks)},
-    %% tracked before it starts, so an owner dying meanwhile still stops it
-    State1 = State#state{forks = track_fork(Key, Forks)},
-    {noreply, job(fun() -> ok(chappe_esl:api(Conn, Cmd)) end, Job, State1)};
-handle_call(fork_stop, From, #state{forks = Forks} = State) ->
-    {noreply, fork_cmds(stop_keys(Forks), stop, From, State#state{forks = []})};
+    fork_start_call(Module, Key, Url, Opts, From, State);
+handle_call(fork_stop, From, State) ->
+    fork_stop_call(From, State);
 handle_call({break, Scope}, From, #state{breaks = N} = State) ->
     break_cmd(Scope, From, State#state{breaks = N + 1});
-handle_call({fork_ctl, Sel, Verb}, From, #state{forks = Forks} = State) ->
-    case [F || F <- Forks, selected(Sel, F)] of
-        [] ->
-            {reply, {error, not_forking}, State};
-        Targets when Verb =:= stop ->
-            State1 = State#state{forks = Forks -- Targets},
-            {noreply, fork_cmds(Targets, stop, From, State1)};
-        Targets ->
-            {noreply, fork_cmds(Targets, Verb, From, State)}
-    end;
+handle_call({fork_ctl, Sel, Verb}, From, State) ->
+    fork_ctl_call(Sel, Verb, From, State);
 handle_call(_Request, _From, State) ->
     {reply, {error, unknown_call}, State}.
+
+record_session_call(Path, Arg, From, State) ->
+    %% tracked before it starts, so an owner dying meanwhile still stops it
+    Recs = [Path | lists:delete(Path, State#state.recordings)],
+    case
+        sync_exec(<<"record_session">>, Arg, From, State#state{
+            recordings = Recs
+        })
+    of
+        {reply, {error, _} = Err, _} -> {reply, Err, State};
+        Other -> Other
+    end.
+
+fork_start_call(Module, Key, Url, Opts, From, State) ->
+    case jobs_full(State) of
+        true ->
+            {reply, {error, overloaded}, State};
+        false ->
+            #state{conn = Conn, uuid = Uuid, forks = Forks} = State,
+            Cmd = chappe_esl_exec:fork_start_cmd(Module, Uuid, Url, Opts),
+            Job = {fork_start, From, Key, lists:member(Key, Forks)},
+            %% tracked before it starts, so an owner dying meanwhile still stops it
+            State1 = State#state{forks = track_fork(Key, Forks)},
+            {noreply,
+                job(fun() -> ok(chappe_esl:api(Conn, Cmd)) end, Job, State1)}
+    end.
+
+fork_stop_call(From, #state{forks = Forks} = State) ->
+    case jobs_full(State) of
+        true ->
+            {reply, {error, overloaded}, State};
+        false ->
+            {noreply,
+                fork_cmds(stop_keys(Forks), stop, From, State#state{forks = []})}
+    end.
+
+fork_ctl_call(Sel, Verb, From, #state{forks = Forks} = State) ->
+    case
+        {jobs_full(State), [F || F <- lists:reverse(Forks), selected(Sel, F)]}
+    of
+        {true, _} ->
+            {reply, {error, overloaded}, State};
+        {false, []} ->
+            {reply, {error, not_forking}, State};
+        {false, Targets} when Verb =:= stop ->
+            State1 = State#state{forks = Forks -- Targets},
+            {noreply, fork_cmds(Targets, stop, From, State1)};
+        {false, Targets} ->
+            {noreply, fork_cmds(Targets, Verb, From, State)}
+    end.
 
 handle_cast(_Msg, State) ->
     {noreply, State}.
@@ -516,10 +615,7 @@ handle_info({timeout, TRef, {exec, AppUuid}}, #state{pending = P} = State) ->
     case maps:take(AppUuid, P) of
         {{From, TRef}, P1} ->
             reply(From, {error, timeout}),
-            #state{cancelled = C} = State,
-            State1 = settled(AppUuid, P1, State#state{
-                cancelled = C#{AppUuid => true}
-            }),
+            State1 = settled(AppUuid, P1, mark_cancelled(AppUuid, State)),
             {noreply, break_if_running(AppUuid, State1)};
         _ ->
             {noreply, State}
@@ -567,20 +663,48 @@ call(Call, Request) ->
 
 %% The helper's reply can come after the application's first events, so the
 %% waiter is registered before the send.
-start_exec(App, Args, Opts, From, State) ->
-    #state{conn = Conn, uuid = Uuid, waiting = W} = State,
-    AppUuid = chappe_esl_exec:app_uuid(),
-    Send = fun() ->
-        chappe_esl_exec:send(Conn, Uuid, AppUuid, App, Args, Opts)
-    end,
-    State0 = State#state{waiting = W ++ [{AppUuid, to_bin(App)}]},
-    case maps:get(wait, Opts, true) of
+start_exec(
+    App,
+    Args,
+    Opts,
+    From,
+    #state{
+        pending = P,
+        waiting = W,
+        waiting_len = WLen,
+        max_pending = MaxP
+    } = State
+) ->
+    case map_size(P) >= MaxP orelse WLen >= MaxP orelse jobs_full(State) of
         true ->
-            Timeout = maps:get(timeout, Opts, ?EXEC_TIMEOUT),
-            State1 = add_pending(AppUuid, From, Timeout, State0),
-            {noreply, job(Send, {exec_sent, AppUuid}, State1)};
+            {reply, {error, overloaded}, State};
         false ->
-            {noreply, job(Send, {exec_accepted, From, AppUuid}, State0)}
+            #state{conn = Conn, uuid = Uuid} = State,
+            AppUuid = chappe_esl_exec:app_uuid(),
+            Send = fun() ->
+                chappe_esl_exec:send(Conn, Uuid, AppUuid, App, Args, Opts)
+            end,
+            State0 = State#state{
+                waiting = queue:in({AppUuid, to_bin(App)}, W),
+                waiting_len = WLen + 1
+            },
+            case maps:get(wait, Opts, true) of
+                true ->
+                    Timeout = maps:get(timeout, Opts, ?EXEC_TIMEOUT),
+                    State1 = add_pending(AppUuid, From, Timeout, State0),
+                    {noreply, job(Send, {exec_sent, AppUuid}, State1)};
+                false ->
+                    {noreply, job(Send, {exec_accepted, From, AppUuid}, State0)}
+            end
+    end.
+
+jobs_full(#state{jobs = Jobs, max_jobs = MaxJ}) ->
+    map_size(Jobs) >= MaxJ.
+
+run_job(Fun, Job, State) ->
+    case jobs_full(State) of
+        true -> {reply, {error, overloaded}, State};
+        false -> {noreply, job(Fun, Job, State)}
     end.
 
 %% An exec/4 request: refused when it carries the break count of before
@@ -644,7 +768,7 @@ fork_settled(_Error, Module, false, #state{forks = Forks} = State) ->
     State#state{forks = lists:delete(Module, Forks)}.
 
 track_fork(Key, Forks) ->
-    lists:delete(Key, Forks) ++ [Key].
+    [Key | lists:delete(Key, Forks)].
 
 %% One api command per fork, in a helper; the first error is the reply.
 fork_cmds(Keys, Verb, From, #state{conn = Conn, uuid = Uuid} = State) ->
@@ -673,7 +797,7 @@ break_cmd(all, From, State) ->
 
 send_break(Scope, From, #state{conn = Conn, uuid = Uuid} = State) ->
     Break = fun() -> chappe_esl_exec:break(Conn, Uuid, Scope) end,
-    {noreply, job(Break, {reply, From}, State)}.
+    run_job(Break, {reply, From}, State).
 
 %% The applications a break is about: they play or record media.
 media_app(App) ->
@@ -696,7 +820,7 @@ media_running(#state{running = AppUuid, running_app = App, conn = Conn}) ->
         not completion_queued(Conn, AppUuid).
 
 first_media(Waiting) ->
-    case [A || {A, App} <- Waiting, media_app(App)] of
+    case [A || {A, App} <- queue:to_list(Waiting), media_app(App)] of
         [Target | _] -> {ok, Target};
         [] -> none
     end.
@@ -704,8 +828,8 @@ first_media(Waiting) ->
 %% uuid_break all drops what is queued: those requests never run, and are
 %% answered {error, flushed} at once; any that had just started is broken
 %% and its completion dropped.
-flush_waiting(#state{waiting = W, pending = P, cancelled = C} = State) ->
-    Flushed = [A || {A, _App} <- W],
+flush_waiting(#state{waiting = W, pending = P} = State) ->
+    Flushed = [A || {A, _App} <- queue:to_list(W)],
     P1 = lists:foldl(
         fun(A, Acc) ->
             case maps:take(A, Acc) of
@@ -720,10 +844,42 @@ flush_waiting(#state{waiting = W, pending = P, cancelled = C} = State) ->
         P,
         Flushed
     ),
-    C1 = maps:merge(C, maps:from_keys(Flushed, true)),
-    State#state{
-        waiting = [], pending = P1, cancelled = C1, break_next = undefined
-    }.
+    State1 = lists:foldl(
+        fun mark_cancelled/2,
+        State#state{
+            waiting = queue:new(),
+            waiting_len = 0,
+            pending = P1,
+            break_next = undefined
+        },
+        Flushed
+    ),
+    State1.
+
+mark_cancelled(
+    AppUuid,
+    #state{cancelled = C, cancelled_q = CQ, max_cancelled = MaxC} = State
+) ->
+    case is_map_key(AppUuid, C) of
+        true ->
+            State;
+        false ->
+            {C1, CQ1} = evict_cancelled(C, CQ, MaxC),
+            State#state{
+                cancelled = C1#{AppUuid => true},
+                cancelled_q = queue:in(AppUuid, CQ1)
+            }
+    end.
+
+evict_cancelled(C, CQ, MaxC) when map_size(C) >= MaxC ->
+    case queue:out(CQ) of
+        {{value, Old}, CQ1} ->
+            evict_cancelled(maps:remove(Old, C), CQ1, MaxC);
+        {empty, _} ->
+            {#{}, queue:new()}
+    end;
+evict_cancelled(C, CQ, _MaxC) ->
+    {C, CQ}.
 
 %% Whether the completion of AppUuid is already in the mailbox: the
 %% application has ended though its start is being handled now.
@@ -755,14 +911,12 @@ add_pending(AppUuid, From, Timeout, #state{pending = P} = State) ->
         end,
     State#state{pending = P#{AppUuid => {From, TRef}}}.
 
-event(<<"CHANNEL_EXECUTE">>, Ev, #state{waiting = W} = State) ->
+event(<<"CHANNEL_EXECUTE">>, Ev, State) ->
     AppUuid = chappe_esl_event:header(<<"Application-UUID">>, Ev),
     App = to_bin(chappe_esl_event:header(<<"Application">>, Ev)),
-    State1 = State#state{
-        running = AppUuid,
-        running_app = App,
-        waiting = lists:keydelete(AppUuid, 1, W)
-    },
+    State1 = delete_waiting(AppUuid, State#state{
+        running = AppUuid, running_app = App
+    }),
     notify(break_started(AppUuid, State1), {event, Ev});
 event(<<"CHANNEL_EXECUTE_COMPLETE">>, Ev, State0) ->
     AppUuid = chappe_esl_event:header(<<"Application-UUID">>, Ev),
@@ -806,8 +960,10 @@ event(<<"CHANNEL_HANGUP_COMPLETE">>, Ev, #state{pending = P} = State) ->
     State1 = State#state{
         hungup = true,
         pending = #{},
-        waiting = [],
+        waiting = queue:new(),
+        waiting_len = 0,
         cancelled = #{},
+        cancelled_q = queue:new(),
         break_next = undefined
     },
     notify(State1, {event, Ev});
@@ -824,15 +980,23 @@ not_running(_AppUuid, State) ->
 settled(AppUuid, P, State) ->
     unwait(AppUuid, State#state{pending = P}).
 
-unwait(AppUuid, #state{waiting = W, break_next = Next} = State) ->
-    State#state{
-        waiting = lists:keydelete(AppUuid, 1, W),
+unwait(AppUuid, #state{break_next = Next} = State) ->
+    State1 = delete_waiting(AppUuid, State),
+    State1#state{
         break_next =
             case Next of
                 AppUuid -> undefined;
                 _ -> Next
             end
     }.
+
+delete_waiting(AppUuid, #state{waiting = W, waiting_len = Len} = State) when
+    Len > 0
+->
+    W1 = queue:filter(fun({U, _}) -> U =/= AppUuid end, W),
+    State#state{waiting = W1, waiting_len = queue:len(W1)};
+delete_waiting(_AppUuid, State) ->
+    State.
 
 %% An application that starts is broken when a break waits for it (unless
 %% it has already ended: its completion is queued, and the break would hit
@@ -893,7 +1057,9 @@ cleanup(#state{cleanup = false}) ->
 cleanup(#state{hungup = true}) ->
     ok;
 cleanup(#state{conn = Conn, uuid = Uuid, forks = Forks, recordings = Recs}) ->
-    Cmds = chappe_esl_exec:cleanup_cmds(Uuid, Forks, lists:reverse(Recs)),
+    Cmds = chappe_esl_exec:cleanup_cmds(
+        Uuid, lists:reverse(Forks), lists:reverse(Recs)
+    ),
     lists:foreach(
         fun(Cmd) -> _ = chappe_esl:api(Conn, Cmd, ?CLEANUP_TIMEOUT) end, Cmds
     ).
@@ -923,7 +1089,7 @@ subscribe(inbound, Conn, Uuid) ->
 
 %% Nothing tracked: send the mod_audio_fork stop, as before modules existed.
 stop_keys([]) -> [{audio_fork, undefined}];
-stop_keys(Forks) -> Forks.
+stop_keys(Forks) -> lists:reverse(Forks).
 
 first_error(Replies) ->
     case [E || E <- Replies, E =/= ok] of

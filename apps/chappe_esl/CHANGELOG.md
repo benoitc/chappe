@@ -6,6 +6,17 @@ says how apps are released.
 
 ## [Unreleased]
 
+### Fixed
+
+- `chappe_esl_conn` now bounds in-flight commands and pre-ready postponed
+  calls at `max_pending` (default 256), returning `{error, overloaded}` on
+  saturation and reporting `pending` and `overloaded` in `stats/1`.
+- `chappe_esl_call` now replaces `waiting` list appends with an O(1)
+  `queue:queue()`, bounds pending/waiting executions (`max_pending`,
+  default 128), concurrent helper jobs (`max_jobs`, default 64), and
+  cancelled-UUID tracking (`max_cancelled`, default 256), rejecting excess
+  calls with `{error, overloaded}`.
+
 ## [0.3.0] - 2026-12-15
 
 ### New
