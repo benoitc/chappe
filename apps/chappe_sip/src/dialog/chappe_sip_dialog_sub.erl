@@ -195,7 +195,11 @@ notify_headers(Spec, D) ->
                     {error, no_subscription}
             end;
         Event ->
-            notify_state(Event, Spec, D)
+            %% RFC 6665 3.2.1: NOTIFY Event MUST match the SUBSCRIBE Event
+            case chappe_sip_subscription:same_event(Event, sub_event(D)) of
+                true -> notify_state(Event, Spec, D);
+                false -> {error, event_mismatch}
+            end
     end.
 
 notify_state(Event, Spec, D) ->

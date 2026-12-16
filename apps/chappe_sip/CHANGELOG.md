@@ -8,6 +8,9 @@ says how apps are released.
 
 ### Fixed
 
+- `chappe_sip_dialog:notify/2` on a subscription dialog now rejects an
+  explicit `event` that does not match the subscription's `Event` header
+  with `{error, event_mismatch}` (RFC 6665 Section 3.2.1).
 - Enforced NOTIFY authorization directly in the subscriber and REFER
   protocol paths (`chappe_sip_notify_auth`): subscriptions and sent REFERs
   now support RFC 3261 Section 22.2 Digest challenges (`notify_auth`) or
