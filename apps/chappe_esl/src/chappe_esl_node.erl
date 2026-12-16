@@ -152,9 +152,11 @@ handle_event(
     info, {'DOWN', Ref, process, _, Why}, State, #data{probe = {_, Ref}} = Data
 ) ->
     probed(State, {crashed, Why}, Data#data{probe = undefined});
-handle_event(info, {Closed, Conn}, State, #data{conn = Conn} = Data) when
-    Closed =:= chappe_esl_closed; Closed =:= chappe_esl_disconnect
-->
+handle_event(info, {chappe_esl_closed, Conn}, State, #data{conn = Conn} = Data) ->
+    fail(State, closed, Data);
+handle_event(
+    info, {chappe_esl_disconnect, Conn}, State, #data{conn = Conn} = Data
+) ->
     fail(State, closed, Data);
 handle_event(info, {'EXIT', Conn, Reason}, State, #data{conn = Conn} = Data) ->
     fail(State, {exit, Reason}, Data);
