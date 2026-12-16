@@ -30,7 +30,8 @@
     rtcp_none_sends_nothing/1,
     rtcp_port_pair/1,
     rtcp_source_on_last_port/1,
-    rtcp_feedback_and_unknown/1
+    rtcp_feedback_and_unknown/1,
+    rtcp_ssrc_collision_sends_bye_and_drops_loop/1
 ]).
 
 %% the store seam, for store_sink
@@ -64,7 +65,8 @@ all() ->
         rtcp_none_sends_nothing,
         rtcp_port_pair,
         rtcp_source_on_last_port,
-        rtcp_feedback_and_unknown
+        rtcp_feedback_and_unknown,
+        rtcp_ssrc_collision_sends_bye_and_drops_loop
     ].
 
 init_per_suite(Config) ->
@@ -544,6 +546,52 @@ rtcp_feedback_and_unknown(_Config) ->
     flush(M),
     gen_udp:close(Src).
 
+%% RFC 3550 8.2: an incoming RTP packet colliding with the receiver's SSRC
+%% triggers an immediate RTCP BYE for the old SSRC and switches to a new
+%% SSRC; a subsequent packet carrying the new SSRC from the same transport
+%% address is detected as a loop and dropped without sending another BYE.
+%% req: R3550-8.2-1
+rtcp_ssrc_collision_sends_bye_and_drops_loop(_Config) ->
+    {ok, R} = receiver(#{rtcp => mux, cname => <<"srs@test">>}),
+    Port = chappe_audio_rtp:port(R),
+    {ok, Src} = gen_udp:open(0, [binary, {ip, ?LO}]),
+    ok = gen_udp:send(Src, ?LO, Port, rtp(0, 1, <<16#FF>>)),
+    receive
+        {chappe_audio_rtp, R, {audio, _}} -> ok
+    after 2000 -> ct:fail(no_audio_1)
+    end,
+    {[#{type := rr, ssrc := Me1} | _], _} = rtcp_in(Src, ?RR_WAIT),
+    %% Collide with receiver's SSRC on RTP -> immediate BYE for Me1 + audio kept
+    ColPkt = rtp_ssrc(0, 2, Me1, <<16#20>>),
+    ok = gen_udp:send(Src, ?LO, Port, ColPkt),
+    receive
+        {chappe_audio_rtp, R, {audio, _}} -> ok
+    after 2000 -> ct:fail(no_audio_collision)
+    end,
+    {ByeParts, _} = rtcp_in(Src, 2000),
+    ?assertMatch(
+        [
+            #{type := rr, ssrc := Me1, blocks := []},
+            #{type := sdes, chunks := [{Me1, [{cname, <<"srs@test">>}]}]},
+            #{type := bye, ssrcs := [Me1]}
+        ],
+        ByeParts
+    ),
+    %% Next periodic report uses a new SSRC Me2 =/= Me1
+    {[#{type := rr, ssrc := Me2} | _], _} = rtcp_in(Src, 9000),
+    ?assertNotEqual(Me1, Me2),
+    %% Loop: packet carrying Me2 from the same source address is dropped
+    ok = gen_udp:send(Src, ?LO, Port, rtp_ssrc(0, 3, Me2, <<16#20>>)),
+    no_audio(R),
+    no_udp(Src, 500),
+    ?assertMatch(
+        #{packets := 2, collisions := 1, loops := 1},
+        chappe_audio_rtp:stats(R)
+    ),
+    ok = chappe_audio_rtp:stop(R),
+    flush(R),
+    gen_udp:close(Src).
+
 %% ---- a store module, for store_sink ----
 
 open(#{meta := Test}, #{owner := _}) ->
@@ -574,7 +622,10 @@ receiver(Opts) ->
     ).
 
 rtp(PT, Seq, Payload) ->
-    <<2:2, 0:1, 0:1, 0:4, 0:1, PT:7, Seq:16, (Seq * 160):32, 16#1234:32,
+    rtp_ssrc(PT, Seq, 16#1234, Payload).
+
+rtp_ssrc(PT, Seq, Ssrc, Payload) ->
+    <<2:2, 0:1, 0:1, 0:4, 0:1, PT:7, Seq:16, (Seq * 160):32, Ssrc:32,
         Payload/binary>>.
 
 wait_packets(R, N, 0) ->

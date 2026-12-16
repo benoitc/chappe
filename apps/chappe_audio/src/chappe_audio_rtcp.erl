@@ -25,7 +25,7 @@
 -module(chappe_audio_rtcp).
 
 -export([is_rtcp/1, parse/1, build/1]).
--export([interval/5, interval/6, avg_size/2, ntp/1, cname/0]).
+-export([interval/5, interval/6, td_ms/5, avg_size/2, ntp/1, cname/0]).
 -export([src_new/1, src_rtp/4, src_sr/3, src_cname/2, src_heard/1]).
 -export([src_info/1, block/2]).
 
@@ -295,12 +295,23 @@ item_name(T) -> T.
 interval(Members, Senders, WeSent, Avg, Initial) ->
     interval(Members, Senders, WeSent, Avg, Initial, rand:uniform_real()).
 
+%% Deterministic RTCP interval Td in ms (RFC 3550 6.3.1, 6.3.5, A.7)
+%% without the [0.5, 1.5] randomization factor.
+-spec td_ms(pos_integer(), non_neg_integer(), boolean(), float(), boolean()) ->
+    pos_integer().
+td_ms(Members, Senders, WeSent, Avg, Initial) ->
+    max(1, round(td_secs(Members, Senders, WeSent, Avg, Initial) * 1000)).
+
 %% R in [0, 1] places the interval at 0.5 to 1.5 times
 %% max(Tmin, n * C) (A.7 steps 1 to 4).
 -spec interval(
     pos_integer(), non_neg_integer(), boolean(), float(), boolean(), float()
 ) -> pos_integer().
 interval(Members, Senders, WeSent, Avg, Initial, R) ->
+    Td = td_secs(Members, Senders, WeSent, Avg, Initial),
+    max(1, round(Td * (R + 0.5) * 1000)).
+
+td_secs(Members, Senders, WeSent, Avg, Initial) ->
     Min =
         case Initial of
             true -> ?MIN_INTERVAL / 2;
@@ -312,7 +323,7 @@ interval(Members, Senders, WeSent, Avg, Initial, R) ->
             true -> {?RTCP_BW * 0.75, Members - Senders};
             false -> {?RTCP_BW, Members}
         end,
-    max(1, round(max(Min, Avg * N / Bw) * (R + 0.5) * 1000)).
+    max(Min, Avg * N / Bw).
 
 %% The average compound packet size (A.7), on a packet of Size octets
 %% sent or received, its UDP and IP headers counted.

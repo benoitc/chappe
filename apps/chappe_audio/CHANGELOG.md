@@ -8,6 +8,12 @@ says how apps are released.
 
 ### Fixed
 
+- `chappe_audio_rtp` and `chappe_audio_rtp_rtcp` now time out silent RTCP
+  members after 5*Td (at least 25 s) and inactive senders after 2*Td on each
+  report interval (RFC 3550 Section 6.3.5), and resolve SSRC collisions by
+  sending an RTCP BYE for the old SSRC, choosing a non-colliding random SSRC,
+  and dropping looped packets from conflicting addresses (RFC 3550 Section
+  8.2).
 - `chappe_audio_dtmf` and `chappe_audio_ep` now cap queued outbound RFC 4733
   DTMF digits at `dtmf_max_queue` (default 64, checked before allocating
   input iodata, returning `{error, buffer_full}` on overflow) and cap

@@ -137,3 +137,102 @@ rtp(Seq) ->
 %% an RR of the source and its BYE
 rr_bye() ->
     <<16#80, 201, 0, 1, 16#1234:32, 16#81, 203, 0, 1, 16#1234:32>>.
+
+rtp_ssrc(Ssrc, Seq) ->
+    <<16#80, 0, Seq:16, ((Seq * 160) band 16#FFFFFFFF):32, Ssrc:32, 16#FF>>.
+
+%% RFC 3550 6.3.5: silent sources are timed out after 5*Td (at least 25 s),
+%% while sources heard via RTP or RTCP within 5*Td stay in the table;
+%% expiring silent sources also frees slots up to MAX_SOURCES (31).
+%% req: R3550-6.3.5-1
+source_timeout_test() ->
+    S0 = ?S:new(port, undefined, <<"c">>),
+    S1 = ?S:rtp(S0, rtp_ssrc(16#1234, 1), 0),
+    S2 = ?S:rtp(S1, rtp_ssrc(16#5678, 1), 0),
+    %% Keep 16#5678 alive with RTCP RR at 15 s (no RTP)
+    RrKeep = <<16#80, 201, 0, 1, 16#5678:32>>,
+    S3 = ?S:input(S2, RrKeep, {?IP, 6000}, 15000000),
+    %% Just before 5*Td (25 s): both remain
+    S4 = ?S:timeout(S3, 24999999),
+    ?assertMatch(
+        #{sources := [#{ssrc := 16#1234}, #{ssrc := 16#5678}]}, ?S:stats(S4)
+    ),
+    %% At 25 s: silent 16#1234 times out, RTCP-active 16#5678 stays
+    {_, S5} = ?S:report(S4, false, 25000000),
+    ?assertMatch(#{sources := [#{ssrc := 16#5678}]}, ?S:stats(S5)),
+    %% 25 s after 16#5678's last RTCP (at 40 s): 16#5678 also times out
+    S6 = ?S:timeout(S5, 40000000),
+    ?assertMatch(#{sources := []}, ?S:stats(S6)),
+    %% Reclaiming all 31 slots lets a new source enter after timeout
+    Full = lists:foldl(
+        fun(I, A) -> ?S:rtp(A, rtp_ssrc(1000 + I, 1), 0) end,
+        ?S:new(port, undefined, <<"c">>),
+        lists:seq(1, 31)
+    ),
+    ?assertEqual(31, length(maps:get(sources, ?S:stats(Full)))),
+    FullDrop = ?S:rtp(Full, rtp_ssrc(9999, 1), 1000000),
+    ?assertEqual(31, length(maps:get(sources, ?S:stats(FullDrop)))),
+    %% With 32 members and avg_size=100, Td=6.4 s (5*Td=32 s) while all 31
+    %% are active senders; at 26 s senders time out (2*Td=12.8 s) leaving 0
+    %% senders, so Td=100*32/375=8.533 s (5*Td=42.667 s, RFC 3550 A.7).
+    StillFull = ?S:timeout(FullDrop, 26000000),
+    ?assertEqual(31, length(maps:get(sources, ?S:stats(StillFull)))),
+    Cleared = ?S:timeout(StillFull, 43000000),
+    ?assertEqual([], maps:get(sources, ?S:stats(Cleared))),
+    Added = ?S:rtp(Cleared, rtp_ssrc(9999, 1), 43000000),
+    ?assertMatch(#{sources := [#{ssrc := 9999}]}, ?S:stats(Added)).
+
+%% RFC 3550 8.2: collision on RTP or RTCP queues an RTCP BYE for the old
+%% SSRC (once a report was sent) and picks a distinct random SSRC; a
+%% repeated collision from the same transport address is detected as a
+%% loop and dropped without rotating SSRCs or flooding BYEs.
+%% req: R3550-8.2-1
+ssrc_collision_bye_and_loop_test() ->
+    S0 = ?S:new(mux, undefined, <<"me@test">>),
+    Me0 = ?S:ssrc(S0),
+    %% Before any report went out: collision switches SSRC without BYE (6.3.7)
+    {ok, Pre} = ?S:rtp_in(S0, rtp_ssrc(Me0, 1), 0, 8000, {?IP, 4000}),
+    ?assertNotEqual(Me0, ?S:ssrc(Pre)),
+    ?assertMatch({undefined, _}, ?S:take_bye(Pre)),
+    %% After sending a report: collision queues BYE for old SSRC
+    {Bin0, R0} = ?S:report(?S:new(mux, undefined, <<"me@test">>), false, 0),
+    S1 = ?S:sent(R0, byte_size(Bin0)),
+    Me1 = ?S:ssrc(S1),
+    {ok, S2} = ?S:rtp_in(S1, rtp_ssrc(Me1, 1), 100000, 8000, {?IP, 4000}),
+    Me2 = ?S:ssrc(S2),
+    ?assertNotEqual(Me1, Me2),
+    {ByeBin, S3} = ?S:take_bye(S2),
+    ?assertNotEqual(undefined, ByeBin),
+    ?assertMatch(
+        {ok, [
+            #{type := rr, ssrc := Me1, blocks := []},
+            #{type := sdes, chunks := [{Me1, [{cname, <<"me@test">>}]}]},
+            #{type := bye, ssrcs := [Me1]}
+        ]},
+        chappe_audio_rtcp:parse(ByeBin)
+    ),
+    ?assertMatch(
+        #{collisions := 1, loops := 0, sources := [#{ssrc := Me1}]},
+        ?S:stats(S3)
+    ),
+    %% Own loop from same RTP address: aborted, SSRC unchanged, no BYE
+    {loop, S4} = ?S:rtp_in(S3, rtp_ssrc(Me2, 2), 200000, 8000, {?IP, 4000}),
+    ?assertEqual(Me2, ?S:ssrc(S4)),
+    ?assertMatch({undefined, _}, ?S:take_bye(S4)),
+    ?assertMatch(#{collisions := 1, loops := 1}, ?S:stats(S4)),
+    %% RTCP RR collision from RTCP address: BYE queued and SSRC rotated
+    RrCol = <<16#80, 201, 0, 1, Me2:32>>,
+    S5 = ?S:input(S4, RrCol, {?IP, 4001}, 300000),
+    Me3 = ?S:ssrc(S5),
+    ?assertNotEqual(Me2, Me3),
+    {ByeBin2, S6} = ?S:take_bye(S5),
+    ?assertMatch(
+        {ok, [_, _, #{type := bye, ssrcs := [Me2]}]},
+        chappe_audio_rtcp:parse(ByeBin2)
+    ),
+    %% Repeated RTCP collision from same RTCP address: loop, no BYE/churn
+    RrLoop = <<16#80, 201, 0, 1, Me3:32>>,
+    S7 = ?S:input(S6, RrLoop, {?IP, 4001}, 400000),
+    ?assertEqual(Me3, ?S:ssrc(S7)),
+    ?assertMatch({undefined, _}, ?S:take_bye(S7)),
+    ?assertMatch(#{collisions := 2, loops := 2}, ?S:stats(S7)).
