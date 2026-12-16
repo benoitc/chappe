@@ -22,8 +22,8 @@ JSON is decoded with the OTP `json` module.
   the states below, feeds bytes to `chappe_esl_parser`, correlates replies, and
   delivers events.
 - `chappe_esl_inbound` opens an inbound connection and waits for authentication.
-- `chappe_esl_outbound_sup`, `chappe_esl_listener`, and `chappe_esl_handler` implement the outbound
-  listener and its per-channel handler contract.
+- `chappe_esl_outbound_sup`, `chappe_esl_listener`, `chappe_esl_acceptor`, and `chappe_esl_handler` implement the outbound
+  listener, its supervised acceptor, and its per-channel handler contract.
 - `chappe_esl_app` and `chappe_esl_sup` are the OTP application and root supervisor.
 - `chappe_esl_nodes` is the node registry: a supervisor, started only when
   nodes exist, that owns the node ETS table and the pg scope for notices.
@@ -48,15 +48,18 @@ JSON is decoded with the OTP `json` module.
 ```
 chappe_esl_sup (one_for_one)
 |-- chappe_esl_outbound_sup     handler pool for accepted outbound sockets
+|-- chappe_esl_acceptor_sup     temporary chappe_esl_acceptor per listener
+|-- chappe_esl_handler_sup      temporary outbound channel handler processes
+|-- chappe_esl_call_sup         temporary chappe_esl_call processes
 |-- {chappe_esl_listener, Ref}  one per start_listener/3, added at run time
 `-- chappe_esl_nodes            node registry, only when nodes exist
     `-- chappe_esl_node         one per FreeSWITCH node
 ```
 
-Inbound connections from `chappe_esl:connect/1` are not supervised: each
-`chappe_esl_conn` is linked to its controlling process. Call processes
-(`chappe_esl_call:start/1,2`) are started by their owner, not by a
-supervisor.
+Inbound connections from `chappe_esl:connect/1` link to their controlling
+process (and `chappe_esl_node` supervises each node connection under
+`chappe_esl_nodes`). Call processes (`chappe_esl_call:start/1,2`) run as
+temporary children under `chappe_esl_call_sup` and monitor their owner.
 
 ## One connection FSM for both directions
 

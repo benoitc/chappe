@@ -22,7 +22,8 @@
     first_frame_timeout/1,
     failed_handoff_frees_slot/1,
     unactivated_conn_times_out/1,
-    bad_listener_options/1
+    bad_listener_options/1,
+    supervised_acceptor_and_handler_lifecycle/1
 ]).
 %% chappe_esl_handler callback.
 -export([handle_channel/3]).
@@ -43,7 +44,8 @@ all() ->
         first_frame_timeout,
         failed_handoff_frees_slot,
         unactivated_conn_times_out,
-        bad_listener_options
+        bad_listener_options,
+        supervised_acceptor_and_handler_lifecycle
     ].
 
 init_per_suite(Config) ->
@@ -60,6 +62,11 @@ end_per_suite(_Config) ->
 handle_channel(Conn, Channel, {relay, TestPid}) ->
     TestPid ! {channel, Conn, Channel},
     relay(Conn, TestPid);
+handle_channel(Conn, Channel, {hold_handler, TestPid}) ->
+    TestPid ! {handler_started, self(), Conn, Channel},
+    receive
+        stop -> ok
+    end;
 handle_channel(Conn, Channel, TestPid) ->
     TestPid ! {channel, Conn, Channel},
     Result = chappe_esl:execute(Conn, "playback", "tone.wav"),
@@ -418,6 +425,99 @@ bad_listener_options(_Config) ->
         end,
         Bad
     ).
+
+%% Acceptors run under chappe_esl_acceptor_sup (restarting on crash and
+%% stopping when the listener stops), handlers run under chappe_esl_handler_sup
+%% (crashing one closes its connection cleanly without restarting it), and
+%% chappe_esl_call runs under chappe_esl_call_sup.
+supervised_acceptor_and_handler_lifecycle(_Config) ->
+    Port = pick_port(),
+    BeforeAcc = active_pids(chappe_esl_acceptor_sup),
+    {ok, Port} = chappe_esl:start_listener(
+        Port, ?MODULE, {hold_handler, self()}
+    ),
+    try
+        {ok, Listener} = chappe_esl_sup:listener(Port),
+        [Acc0] = active_pids(chappe_esl_acceptor_sup) -- BeforeAcc,
+        AMon = monitor(process, Acc0),
+        exit(Acc0, kill),
+        receive
+            {'DOWN', AMon, process, Acc0, killed} -> ok
+        after 2000 -> ct:fail(acceptor_did_not_die)
+        end,
+        wait_until(fun() ->
+            Cur = active_pids(chappe_esl_acceptor_sup) -- BeforeAcc,
+            length(Cur) =:= 1 andalso Cur =/= [Acc0]
+        end),
+        ?assert(is_process_alive(Listener)),
+        %% Handler runs under chappe_esl_handler_sup; killing it stops the conn
+        S = fs_connect(Port),
+        ?assertEqual(<<"connect">>, recv_block(S)),
+        ok = gen_tcp:send(S, channel_frame()),
+        ?assertEqual(<<"linger">>, recv_block(S)),
+        ok = gen_tcp:send(S, ok_reply()),
+        {Handler, Conn} =
+            receive
+                {handler_started, H, C, _} -> {H, C}
+            after 3000 -> ct:fail(no_handler)
+            end,
+        ?assert(lists:member(Handler, active_pids(chappe_esl_handler_sup))),
+        CMon = monitor(process, Conn),
+        exit(Handler, kill),
+        receive
+            {'DOWN', CMon, process, Conn, normal} -> ok
+        after 2000 -> ct:fail(conn_did_not_stop_on_handler_crash)
+        end,
+        ?assertNot(lists:member(Handler, active_pids(chappe_esl_handler_sup))),
+        _ = gen_tcp:close(S),
+        %% Stopping listener stops its supervised acceptor.
+        [Acc1] = active_pids(chappe_esl_acceptor_sup) -- BeforeAcc,
+        AMon1 = monitor(process, Acc1),
+        ok = chappe_esl:stop_listener(Port),
+        receive
+            {'DOWN', AMon1, process, Acc1, normal} -> ok
+        after 3000 -> ct:fail(acceptor_did_not_stop_on_listener_stop)
+        end
+    after
+        _ = chappe_esl:stop_listener(Port)
+    end,
+    %% Verify chappe_esl_call runs under chappe_esl_call_sup
+    {ok, Fake, FPort} = chappe_esl_fake_server:start(),
+    try
+        {ok, InConn} = chappe_esl:connect(#{
+            host => {127, 0, 0, 1}, port => FPort, password => <<"ClueCon">>
+        }),
+        {ok, Call} = chappe_esl_call:start(InConn, #{uuid => <<"sup-u1">>}),
+        ?assert(lists:member(Call, active_pids(chappe_esl_call_sup))),
+        ok = chappe_esl_call:stop(Call),
+        wait_until(fun() ->
+            not lists:member(Call, active_pids(chappe_esl_call_sup))
+        end),
+        try
+            chappe_esl:close(InConn)
+        catch
+            exit:_ -> ok
+        end
+    after
+        chappe_esl_fake_server:stop(Fake)
+    end.
+
+active_pids(Sup) ->
+    [P || {_, P, _, _} <- supervisor:which_children(Sup), is_pid(P)].
+
+wait_until(Fun) ->
+    wait_until(Fun, 60).
+
+wait_until(Fun, N) when N > 0 ->
+    case Fun() of
+        true ->
+            ok;
+        false ->
+            timer:sleep(25),
+            wait_until(Fun, N - 1)
+    end;
+wait_until(_Fun, 0) ->
+    ct:fail(wait_until_timeout).
 
 %% helpers
 

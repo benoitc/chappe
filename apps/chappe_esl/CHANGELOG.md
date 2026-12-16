@@ -16,6 +16,11 @@ says how apps are released.
   default 128), concurrent helper jobs (`max_jobs`, default 64), and
   cancelled-UUID tracking (`max_cancelled`, default 256), rejecting excess
   calls with `{error, overloaded}`.
+- Outbound listener acceptors (`chappe_esl_acceptor` under
+  `chappe_esl_acceptor_sup`), outbound channel handlers
+  (`chappe_esl_handler_sup`), and `chappe_esl_call` processes
+  (`chappe_esl_call_sup`) now run as temporary children under
+  `chappe_esl_sup`, monitoring their owners and isolating crashes.
 
 ## [0.3.0] - 2026-12-15
 

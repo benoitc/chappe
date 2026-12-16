@@ -156,7 +156,6 @@ init(#{mode := inbound} = Opts) ->
 init(#{mode := outbound} = Opts) ->
     case check_max_pending(Opts) of
         {ok, MaxPending} ->
-            process_flag(trap_exit, true),
             Data = #data{
                 mode = outbound,
                 parser = chappe_esl_parser:new(),
@@ -260,15 +259,18 @@ postpone_call(From, Data) ->
 start_handler(Channel, #data{handler = Mod, handler_args = Args} = Data0) ->
     tell_listener(Data0, ready),
     Data = send_linger(Data0),
-    Conn = self(),
-    Pid = spawn_link(fun() -> Mod:handle_channel(Conn, Channel, Args) end),
-    Data1 = Data#data{
-        channel = Channel,
-        owner = Pid,
-        handler_pid = Pid,
-        owner_mon = monitor(process, Pid)
-    },
-    {next_state, ready, Data1}.
+    case chappe_esl_sup:start_handler(self(), Mod, Channel, Args) of
+        {ok, Pid} ->
+            Data1 = Data#data{
+                channel = Channel,
+                owner = Pid,
+                handler_pid = Pid,
+                owner_mon = monitor(process, Pid)
+            },
+            {next_state, ready, Data1};
+        {error, Reason} ->
+            {stop, {handler_start_failed, Reason}, Data}
+    end.
 
 tell_listener(#data{listener = undefined}, _What) ->
     ok;
@@ -320,12 +322,6 @@ ready(info, {tcp_error, S, _Reason}, #data{socket = S} = Data) ->
     {stop, normal, Data};
 ready(info, {'DOWN', Mon, process, _Pid, _R}, #data{owner_mon = Mon} = Data) ->
     {stop, normal, Data};
-%% The handler ends the channel unless it handed the connection to another
-%% process (set_owner/2): the new owner then decides, through its monitor.
-ready(info, {'EXIT', Pid, _R}, #data{handler_pid = Pid, owner = Pid} = Data) ->
-    {stop, normal, Data};
-ready(info, {'EXIT', Pid, _R}, #data{handler_pid = Pid} = Data) ->
-    {keep_state, Data#data{handler_pid = undefined}};
 ready(internal, {frame, Frame}, Data) ->
     {keep_state, handle_ready_frame(chappe_esl_event:decode(Frame), Data)};
 ready(internal, {protocol_error, _Reason}, Data) ->

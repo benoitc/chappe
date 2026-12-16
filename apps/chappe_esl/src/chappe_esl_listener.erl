@@ -1,16 +1,17 @@
 %% Copyright 2026 Benoit Chesneau
 %% SPDX-License-Identifier: Apache-2.0
 %%
-%% @doc Outbound listener. Owns one listen socket and a linked acceptor loop. For
-%% each connection FreeSWITCH opens, the acceptor checks the peer against the
-%% `allow' list first: a refused peer is closed and counted, before any byte
-%% is read or any process started. An allowed peer is admitted here, which
-%% starts a chappe_esl_conn (outbound) under chappe_esl_outbound_sup unless
-%% `max_pending' connections are still waiting for their channel data (the
-%% new one is then closed and counted as busy). The acceptor transfers socket
+%% @doc Outbound listener. Owns one listen socket and a supervised acceptor
+%% (chappe_esl_acceptor under chappe_esl_acceptor_sup). For each connection
+%% FreeSWITCH opens, the acceptor checks the peer against the `allow' list
+%% first: a refused peer is closed and counted, before any byte is read or any
+%% process started. An allowed peer is admitted here, which starts a
+%% chappe_esl_conn (outbound) under chappe_esl_outbound_sup unless
+%% `max_pending' connections are still waiting for their channel data (the new
+%% one is then closed and counted as busy). The acceptor transfers socket
 %% ownership to the connection and activates it; the connection sends
 %% "connect", reads the channel data within `first_frame_timeout', tells the
-%% listener, and runs the user handler.
+%% listener, and starts the user handler under chappe_esl_handler_sup.
 -module(chappe_esl_listener).
 -behaviour(gen_server).
 
@@ -23,10 +24,6 @@
 
 -include_lib("kernel/include/logger.hrl").
 
-%% Backoff after a transient accept error (e.g. emfile under fd exhaustion):
-%% without it the loop spins at 100% CPU and floods the log, retrying the same
-%% failing accept instantly. The sleep also rate-limits the warning.
--define(ACCEPT_ERROR_BACKOFF_MS, 100).
 -define(MAX_PENDING, 64).
 -define(FIRST_FRAME_TIMEOUT, 5000).
 
@@ -37,8 +34,10 @@
     handler_args :: term(),
     conn_opts :: map(),
     max_pending :: pos_integer(),
+    allow :: [term()],
     listen :: gen_tcp:socket(),
     acceptor :: pid(),
+    acceptor_mon :: reference(),
     %% connections still waiting for their channel data
     pending = #{} :: #{pid() => reference()},
     counters = #{
@@ -61,7 +60,6 @@ stats(Listener) ->
 
 -spec init(map()) -> {ok, state()} | {stop, term()}.
 init(Opts) ->
-    process_flag(trap_exit, true),
     Port = maps:get(port, Opts),
     Handler = maps:get(handler, Opts),
     Args = maps:get(handler_args, Opts, undefined),
@@ -83,18 +81,24 @@ init(Opts) ->
     ],
     case gen_tcp:listen(Port, ListenOpts) of
         {ok, Listen} ->
-            Self = self(),
-            Acceptor = spawn_link(fun() -> accept_loop(Self, Listen, Allow) end),
-            {ok, #state{
-                ref = maps:get(ref, Opts, Port),
-                ip = Ip,
-                handler = Handler,
-                handler_args = Args,
-                conn_opts = ConnOpts,
-                max_pending = maps:get(max_pending, Opts, ?MAX_PENDING),
-                listen = Listen,
-                acceptor = Acceptor
-            }};
+            case start_acceptor(Listen, Allow) of
+                {ok, Acceptor, Mon} ->
+                    {ok, #state{
+                        ref = maps:get(ref, Opts, Port),
+                        ip = Ip,
+                        handler = Handler,
+                        handler_args = Args,
+                        conn_opts = ConnOpts,
+                        max_pending = maps:get(max_pending, Opts, ?MAX_PENDING),
+                        allow = Allow,
+                        listen = Listen,
+                        acceptor = Acceptor,
+                        acceptor_mon = Mon
+                    }};
+                {error, Reason} ->
+                    _ = gen_tcp:close(Listen),
+                    {stop, Reason}
+            end;
         {error, Reason} ->
             {stop, {listen_failed, Reason}}
     end.
@@ -113,8 +117,22 @@ handle_cast({refused, Peer}, State) ->
 handle_cast(_Msg, State) ->
     {noreply, State}.
 
-handle_info({'EXIT', Pid, Reason}, #state{acceptor = Pid} = State) ->
-    {stop, {acceptor_down, Reason}, State};
+handle_info(
+    {'DOWN', Mon, process, Pid, normal},
+    #state{acceptor = Pid, acceptor_mon = Mon} = State
+) ->
+    {stop, normal, State};
+handle_info(
+    {'DOWN', Mon, process, Pid, Reason},
+    #state{acceptor = Pid, acceptor_mon = Mon, listen = Listen, allow = Allow} =
+        State
+) ->
+    case start_acceptor(Listen, Allow) of
+        {ok, NewAcc, NewMon} ->
+            {noreply, State#state{acceptor = NewAcc, acceptor_mon = NewMon}};
+        {error, _} ->
+            {stop, {acceptor_down, Reason}, State}
+    end;
 handle_info({chappe_esl_listener, Conn, ready}, State) ->
     {noreply, settle(Conn, State)};
 handle_info({chappe_esl_listener, Conn, first_frame_timeout}, State) ->
@@ -124,8 +142,12 @@ handle_info({'DOWN', _Mon, process, Conn, _Reason}, State) ->
 handle_info(_Info, State) ->
     {noreply, State}.
 
-terminate(_Reason, #state{listen = Listen}) ->
+terminate(
+    _Reason, #state{listen = Listen, acceptor = Acc, acceptor_mon = Mon}
+) ->
+    _ = demonitor(Mon, [flush]),
     _ = gen_tcp:close(Listen),
+    Acc ! stop,
     ok.
 
 %% internal
@@ -163,54 +185,13 @@ bump(Key, #state{counters = C} = State) ->
 ip_opts({_, _, _, _} = Ip) -> [{ip, Ip}];
 ip_opts(Ip) -> [inet6, {ip, Ip}].
 
-accept_loop(Owner, Listen, Allow) ->
-    case gen_tcp:accept(Listen) of
-        {ok, Socket} ->
-            screen(Owner, Socket, Allow),
-            accept_loop(Owner, Listen, Allow);
-        {error, closed} ->
-            ok;
-        {error, Reason} ->
-            ?LOG_WARNING("chappe_esl_listener: accept error ~p", [Reason]),
-            timer:sleep(?ACCEPT_ERROR_BACKOFF_MS),
-            accept_loop(Owner, Listen, Allow)
+start_acceptor(Listen, Allow) ->
+    case chappe_esl_sup:start_acceptor(self(), Listen, Allow) of
+        {ok, Pid} -> {ok, Pid, monitor(process, Pid)};
+        {error, _} = Err -> Err
     end.
 
-%% No allow list takes every peer that reaches the bound address.
-screen(Owner, Socket, []) ->
-    handoff(Owner, Socket);
-screen(Owner, Socket, Allow) ->
-    case inet:peername(Socket) of
-        {ok, {Ip, _Port} = Peer} ->
-            case chappe_esl_cidr:member(Ip, Allow) of
-                true -> handoff(Owner, Socket);
-                false -> refuse(Owner, Socket, Peer)
-            end;
-        {error, Reason} ->
-            refuse(Owner, Socket, Reason)
-    end.
-
-%% counted before the close, so a peer that sees the close also sees the
-%% count in listener_stats/1
-refuse(Owner, Socket, Peer) ->
-    gen_server:cast(Owner, {refused, Peer}),
-    _ = gen_tcp:close(Socket),
-    ok.
-
+-ifdef(TEST).
 handoff(Owner, Socket) ->
-    case gen_server:call(Owner, admit, infinity) of
-        {ok, Conn} ->
-            case gen_tcp:controlling_process(Socket, Conn) of
-                ok ->
-                    chappe_esl_conn:activate(Conn, Socket);
-                {error, _} ->
-                    %% the connection would wait for a socket that never
-                    %% comes, holding a max_pending slot
-                    _ = gen_tcp:close(Socket),
-                    chappe_esl_outbound_sup:stop_conn(Conn)
-            end;
-        busy ->
-            gen_tcp:close(Socket);
-        {error, _Reason} ->
-            gen_tcp:close(Socket)
-    end.
+    chappe_esl_acceptor:handoff(Owner, Socket).
+-endif.
