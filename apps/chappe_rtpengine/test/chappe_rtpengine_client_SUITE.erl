@@ -50,7 +50,9 @@
     tcp_unresolved_host_retries/1,
     ws_text_frame_reply/1,
     udp_resolve_interval_follows_move/1,
-    udp_timeouts_re_resolve/1
+    udp_timeouts_re_resolve/1,
+    max_pending_overload_and_timeout_reclaim/1,
+    async_caller_death_reclaims_pending/1
 ]).
 
 all() ->
@@ -88,7 +90,9 @@ all() ->
         tcp_unresolved_host_retries,
         ws_text_frame_reply,
         udp_resolve_interval_follows_move,
-        udp_timeouts_re_resolve
+        udp_timeouts_re_resolve,
+        max_pending_overload_and_timeout_reclaim,
+        async_caller_death_reclaims_pending
     ].
 
 init_per_suite(Config) ->
@@ -284,6 +288,10 @@ handler(udp_timeouts_re_resolve) ->
     fun(_N, _Cmd) -> drop end;
 handler(ws_text_frame_reply) ->
     fun(_N, _Cmd) -> {reply_text, #{<<"result">> => <<"pong">>}} end;
+handler(max_pending_overload_and_timeout_reclaim) ->
+    fun(_N, _Cmd) -> drop end;
+handler(async_caller_death_reclaims_pending) ->
+    fun(_N, _Cmd) -> drop end;
 handler(_Case) ->
     fun chappe_rtpengine_fake_server:default_handler/2.
 
@@ -307,6 +315,10 @@ opts(udp_too_large_refused) ->
 opts(udp_emsgsize_is_too_large) ->
     %% above what IPv4 can carry: the socket refuses the send
     #{max_datagram => 100000};
+opts(max_pending_overload_and_timeout_reclaim) ->
+    #{max_pending => 3, timeout => 150, attempts => 1};
+opts(async_caller_death_reclaims_pending) ->
+    #{max_pending => 1, timeout => 5000, attempts => 1};
 opts(tcp_oversized_length_drops_connection) ->
     #{transport => tcp, timeout => 2000, attempts => 1};
 opts(tcp_runaway_cookie_drops_connection) ->
@@ -887,6 +899,64 @@ udp_timeouts_re_resolve(Config) ->
     end),
     {ok, _} = chappe_rtpengine:ping(Node),
     ?assertEqual(1, length(chappe_rtpengine_fake_server:received(B))),
+    ok.
+
+%% Flood past max_pending rejects with {error, overloaded}, keeps pending
+%% and mailbox bounded, and reclaims all entries on timeout.
+%% req: RNG-14
+max_pending_overload_and_timeout_reclaim(Config) ->
+    Node = ?config(node, Config),
+    {ok, R1} = chappe_rtpengine_client:cmd_async(Node, ping, #{}),
+    {ok, R2} = chappe_rtpengine_client:cmd_async(Node, ping, #{}),
+    {ok, R3} = chappe_rtpengine_client:cmd_async(Node, ping, #{}),
+    ?assertEqual({error, overloaded}, chappe_rtpengine_client:cmd(Node, ping)),
+    ?assertEqual(
+        {error, overloaded},
+        chappe_rtpengine_client:cmd_async(Node, ping, #{})
+    ),
+    #{pending := 3, overloaded := Over} = chappe_rtpengine:stats(Node),
+    ?assert(Over >= 2),
+    Pid = whereis(Node),
+    {message_queue_len, QLen} = process_info(Pid, message_queue_len),
+    ?assert(QLen < 10),
+    lists:foreach(
+        fun(Ref) ->
+            receive
+                {chappe_rtpengine_reply, Ref, {error, timeout}} -> ok
+            after 2000 -> ct:fail({missing_timeout, Ref})
+            end
+        end,
+        [R1, R2, R3]
+    ),
+    #{pending := 0} = chappe_rtpengine:stats(Node),
+    ok.
+
+%% Killing an async caller reclaims its pending slot immediately without
+%% waiting for the request timeout.
+%% req: RNG-14
+async_caller_death_reclaims_pending(Config) ->
+    Node = ?config(node, Config),
+    Self = self(),
+    Caller = spawn(fun() ->
+        {ok, _Ref} = chappe_rtpengine_client:cmd_async(Node, ping, #{}),
+        Self ! sent,
+        receive
+            stop -> ok
+        end
+    end),
+    receive
+        sent -> ok
+    after 2000 -> ct:fail(caller_did_not_send)
+    end,
+    ?assertEqual(
+        {error, overloaded},
+        chappe_rtpengine_client:cmd_async(Node, ping, #{})
+    ),
+    exit(Caller, kill),
+    ok = wait_until(fun() ->
+        maps:get(pending, chappe_rtpengine:stats(Node)) =:= 0
+    end),
+    {ok, _} = chappe_rtpengine_client:cmd_async(Node, ping, #{}),
     ok.
 
 wait_until(Fun) ->
