@@ -693,8 +693,6 @@ report(Bye, #state{rtcp = R0, latched = L, remote = Remote} = S) ->
     end.
 
 %% send any RTCP BYE queued by an SSRC collision (RFC 3550 8.2)
-flush_bye(#state{rtcp = undefined} = S) ->
-    S;
 flush_bye(#state{rtcp = R, latched = L, remote = Remote} = S) ->
     case chappe_audio_rtp_rtcp:take_bye(R) of
         {undefined, R1} ->

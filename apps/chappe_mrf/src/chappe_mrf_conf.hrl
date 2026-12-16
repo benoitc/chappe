@@ -62,7 +62,8 @@
         #{
             args := map(),
             mon := reference(),
-            deferred := [{term(), term(), integer()}]
+            deferred := queue:queue({term(), term(), integer()}),
+            deferred_len := non_neg_integer()
         }
         | undefined,
     %% the options it started with, for the room that takes its members
