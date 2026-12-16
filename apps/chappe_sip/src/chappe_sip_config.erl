@@ -159,6 +159,10 @@ default(esc_max_body_size) -> 65536;
 %% body size in bytes.
 default(publisher_max_queue) -> 16;
 default(publisher_max_body_size) -> 65536;
+%% Bounds on per-watcher NOTIFY senders (chappe_sip_notify_sender): max
+%% queued NOTIFY requests in ordered mode and runner deadline (ms).
+default(notify_sender_max_queue) -> 16;
+default(notify_sender_timeout_ms) -> t64() + 5000;
 %% Record-Route / flow-token authentication secret. When unset a per-node
 %% random secret is generated at boot; set a stable shared value only if
 %% record-routed dialogs must survive a restart or span a cluster.

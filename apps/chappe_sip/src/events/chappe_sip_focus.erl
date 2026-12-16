@@ -62,7 +62,8 @@
 -type sub() :: #{
     dialog := chappe_sip_dialog:dialog(),
     view := view() | undefined,
-    notifier := pid(),
+    notifier := pid() | undefined,
+    notifier_mon := reference() | undefined,
     version := non_neg_integer(),
     sent := chappe_sip_confinfo:conf() | undefined,
     last := integer(),
@@ -417,11 +418,12 @@ view(Conf, _F) ->
 handle_info({chappe_sip_focus, subscribed, Dialog}, F) ->
     handle_info({chappe_sip_focus, subscribed, Dialog, #{}}, F);
 handle_info({chappe_sip_focus, subscribed, Dialog, Opts}, F) ->
-    Notifier = start_notifier(Dialog),
+    {Notifier, Mon} = start_notifier(Dialog),
     Sub = #{
         dialog => Dialog,
         view => maps:get(view, Opts, undefined),
         notifier => Notifier,
+        notifier_mon => Mon,
         version => 0,
         sent => undefined,
         last => 0,
@@ -447,6 +449,8 @@ handle_info({chappe_sip_dialog, D, _Event, _Req, _Res}, F) ->
         true -> {ok, F};
         false -> ignore
     end;
+handle_info({'DOWN', Mon, process, _Pid, _Reason}, F) ->
+    notifier_down(Mon, F);
 handle_info(_Msg, _F) ->
     ignore.
 
@@ -458,9 +462,8 @@ stop(#focus{subs = Subs}) ->
         fun
             (_Id, #{ending := true}) ->
                 ok;
-            (_Id, #{notifier := N, timer := T}) ->
-                cancel(T),
-                N ! finish
+            (_Id, #{notifier := N, notifier_mon := Mon, timer := T}) ->
+                cleanup_sub(N, Mon, T, finish)
         end,
         Subs
     ).
@@ -473,12 +476,22 @@ dialog_event(Id, {refreshed, _Secs}, #{ending := false} = Sub, F) ->
 %% an unsubscribe gets the full state in a terminated NOTIFY, the last one
 dialog_event(Id, unsubscribed, #{ending := false} = Sub, F) ->
     send_full(Id, Sub, {terminated, timeout}, F);
-dialog_event(Id, destroy, #{notifier := N, timer := T}, F) ->
-    cancel(T),
-    N ! stop,
+dialog_event(
+    Id, destroy, #{notifier := N, notifier_mon := Mon, timer := T}, F
+) ->
+    cleanup_sub(N, Mon, T, stop),
     F#focus{subs = maps:remove(Id, F#focus.subs)};
 dialog_event(_Id, _Event, _Sub, F) ->
     F.
+
+cleanup_sub(N, Mon, T, Action) ->
+    cancel(T),
+    _ = is_reference(Mon) andalso demonitor(Mon, [flush]),
+    case {is_pid(N), Action} of
+        {true, finish} -> chappe_sip_notify_sender:finish(N);
+        {true, stop} -> chappe_sip_notify_sender:stop(N);
+        _ -> ok
+    end.
 
 %% ---- internal: documents ----
 
@@ -505,12 +518,13 @@ changed(#focus{subs = Subs, gap = Gap} = F) ->
     ).
 
 %% the whole document, as the next version of this subscription
-send_full(Id, #{notifier := N, version := V0, timer := T} = Sub, State, F) ->
+send_full(Id, #{version := V0, timer := T} = Sub0, State, F) ->
     cancel(T),
+    #{notifier := N} = Sub = ensure_notifier(Sub0),
     Model = sub_view(Sub, F),
     V = V0 + 1,
     Body = chappe_sip_confinfo:full(Model#{version => V}),
-    N ! {notify, spec(State, Body)},
+    _ = send_spec(N, spec(State, Body)),
     Ending = State =/= active,
     put_sub(
         Id,
@@ -525,12 +539,15 @@ send_full(Id, #{notifier := N, version := V0, timer := T} = Sub, State, F) ->
     ).
 
 %% what changed since this subscription's last document, if anything
-send_partial(Id, #{notifier := N, version := V0, sent := Sent} = Sub, F) ->
-    New = sub_view(Sub, F),
+send_partial(Id, #{sent := undefined} = Sub, F) ->
+    send_full(Id, Sub, active, F);
+send_partial(Id, #{version := V0, sent := Sent} = Sub0, F) ->
+    New = sub_view(Sub0, F),
     case Sent =:= New of
         true ->
-            put_sub(Id, Sub, F);
+            put_sub(Id, Sub0, F);
         false ->
+            #{notifier := N} = Sub = ensure_notifier(Sub0),
             V = V0 + 1,
             case
                 chappe_sip_confinfo:partial(
@@ -538,10 +555,21 @@ send_partial(Id, #{notifier := N, version := V0, sent := Sent} = Sub, F) ->
                 )
             of
                 {ok, Body} ->
-                    N ! {notify, spec(active, Body)},
-                    put_sub(
-                        Id, Sub#{version => V, sent => New, last => now_ms()}, F
-                    );
+                    case send_spec(N, spec(active, Body)) of
+                        ok ->
+                            put_sub(
+                                Id,
+                                Sub#{
+                                    version => V, sent => New, last => now_ms()
+                                },
+                                F
+                            );
+                        {error, _} ->
+                            %% sender overloaded or gone: next flush sends full
+                            put_sub(
+                                Id, Sub#{sent => undefined, last => now_ms()}, F
+                            )
+                    end;
                 {error, _} ->
                     send_full(Id, Sub, active, F)
             end
@@ -564,40 +592,57 @@ now_ms() ->
 
 %% ---- internal: the notifier ----
 
-%% One per watcher: NOTIFYs go out in order. `finish' ends the
-%% subscription through chappe_sip_dialog:destroy/1, which sends the one
-%% terminated;reason=noresource NOTIFY; the dialog fsm sends it just the
-%% same, once, if the owner dies first. When the owner is gone the
-%% notifier sends nothing more.
+%% One supervised chappe_sip_notify_sender per watcher: NOTIFYs go out in
+%% order under chappe_sip_notify_sender_sup. When the owner or dialog dies,
+%% the sender exits normally on its own monitor.
 start_notifier(Dialog) ->
-    Owner = self(),
-    spawn(fun() ->
-        MRef = monitor(process, Owner),
-        notifier(Dialog, MRef)
-    end).
-
-notifier(Dialog, MRef) ->
-    receive
-        {'DOWN', MRef, process, _, _} ->
-            ok;
-        {notify, #{state := {terminated, _}} = Spec} ->
-            _ = call(fun() -> chappe_sip_dialog:notify(Dialog, Spec) end);
-        {notify, Spec} ->
-            _ = call(fun() -> chappe_sip_dialog:notify(Dialog, Spec) end),
-            notifier(Dialog, MRef);
-        finish ->
-            _ = call(fun() -> chappe_sip_dialog:destroy(Dialog) end);
-        stop ->
-            ok
+    case
+        chappe_sip_notify_sender_sup:start_sender(
+            self(), Dialog, #{mode => ordered}
+        )
+    of
+        {ok, Pid} -> {Pid, monitor(process, Pid)};
+        {error, _} -> {undefined, undefined}
     end.
 
-%% the dialog may be gone already: that ends the notifier quietly
-call(F) ->
-    try
-        F()
-    catch
-        exit:_ -> {error, gone}
+ensure_notifier(#{notifier := N} = Sub) when is_pid(N) ->
+    Sub;
+ensure_notifier(#{dialog := Dialog} = Sub) ->
+    {N, Mon} = start_notifier(Dialog),
+    Sub#{notifier := N, notifier_mon := Mon}.
+
+send_spec(undefined, _Spec) ->
+    {error, gone};
+send_spec(N, Spec) ->
+    chappe_sip_notify_sender:send(N, Spec).
+
+notifier_down(Mon, #focus{subs = Subs} = F) ->
+    case find_by_mon(Mon, Subs) of
+        {ok, Id, #{ending := true, timer := T}} ->
+            cancel(T),
+            {ok, F#focus{subs = maps:remove(Id, Subs)}};
+        {ok, Id, Sub} ->
+            Sub1 = Sub#{
+                notifier := undefined,
+                notifier_mon := undefined,
+                sent := undefined
+            },
+            {ok, put_sub(Id, Sub1, F)};
+        error ->
+            ignore
     end.
+
+find_by_mon(Mon, Subs) ->
+    maps:fold(
+        fun
+            (Id, #{notifier_mon := M} = Sub, error) when M =:= Mon ->
+                {ok, Id, Sub};
+            (_Id, _Sub, Acc) ->
+                Acc
+        end,
+        error,
+        Subs
+    ).
 
 %% ---- internal: headers ----
 

@@ -22,6 +22,13 @@ says how apps are released.
   or `{error, body_too_large}` while preserving the RFC 3903 Section 4
   single-in-flight PUBLISH rule, superseding queued updates on `unpublish/1`
   or owner exit, and clearing pending state on failure.
+- Per-watcher NOTIFY senders for `chappe_sip_notifier` and
+  `chappe_sip_focus` now run as temporary children under
+  `chappe_sip_notify_sender_sup` (`chappe_sip_notify_sender`), monitoring
+  both their owner and subscription dialog, enforcing a bounded queue
+  (`notify_sender_max_queue`, default 16) with full-state coalescing for
+  presence/MWI, and isolating sender crashes without killing the notifier
+  or conference owner.
 
 ## [0.4.0] - 2026-12-15
 

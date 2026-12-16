@@ -22,7 +22,10 @@
 %%    subscription watches its dialog, so it too sits above the stack.
 %% 3d. chappe_sip_subscriber_sup: the subscriptions we hold and the table
 %%    their NOTIFYs are routed by; a subscriber outlives an engine restart.
-%% 3e. chappe_sip_events_sup: the ESC, the presence and message-summary
+%% 3e. chappe_sip_notify_sender_sup: per-watcher ordered NOTIFY senders for
+%%    both chappe_sip_notifier and chappe_sip_focus; sits outside
+%%    chappe_sip_events_sup so an ESC restart does not drop conference senders.
+%% 3f. chappe_sip_events_sup: the ESC, the presence and message-summary
 %%    notifiers and the publication agents (event packages we serve).
 %% 3f. chappe_sip_peers_sup: the OPTIONS-monitored peers and the
 %%    registrar's keepalive; their state outlives an engine restart.
@@ -71,6 +74,7 @@ init([]) ->
         worker(chappe_sip_hep),
         sup(chappe_sip_refer_sup),
         sup(chappe_sip_subscriber_sup),
+        sup(chappe_sip_notify_sender_sup),
         sup(chappe_sip_events_sup),
         sup(chappe_sip_peers_sup),
         %% the optional GET /metrics listener (idle unless configured)
