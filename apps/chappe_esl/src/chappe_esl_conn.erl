@@ -34,6 +34,7 @@
 -include_lib("kernel/include/logger.hrl").
 
 -define(CALL_TIMEOUT, 10000).
+-define(DEFAULT_MAX_PENDING, 256).
 
 -type kind() :: api | bgapi | command.
 -type linger() :: boolean() | pos_integer().
@@ -54,10 +55,19 @@
     listener :: pid() | undefined,
     first_frame_timeout = 5000 :: pos_integer(),
     channel :: chappe_esl_event:event() | undefined,
+    max_pending = ?DEFAULT_MAX_PENDING :: pos_integer(),
+    postponed = 0 :: non_neg_integer(),
     %% `internal' marks a command the connection sent itself (linger): its
     %% reply keeps the FIFO aligned and is dropped.
     pending = queue:new() :: queue:queue({gen_statem:from() | internal, kind()}),
-    stats = #{commands => 0, replies => 0, events => 0, unsolicited => 0} ::
+    pending_len = 0 :: non_neg_integer(),
+    stats = #{
+        commands => 0,
+        replies => 0,
+        events => 0,
+        unsolicited => 0,
+        overloaded => 0
+    } ::
         #{atom() => non_neg_integer()}
 }).
 
@@ -117,42 +127,64 @@ callback_mode() ->
     state_functions.
 
 init(#{mode := inbound} = Opts) ->
-    Owner = maps:get(owner, Opts),
-    Host = maps:get(host, Opts),
-    Port = maps:get(port, Opts),
-    Timeout = maps:get(connect_timeout, Opts, 5000),
-    case gen_tcp:connect(Host, Port, sockopts(), Timeout) of
-        {ok, Socket} ->
-            Data = #data{
-                mode = inbound,
-                socket = Socket,
-                parser = chappe_esl_parser:new(),
-                owner = Owner,
-                owner_mon = monitor(process, Owner),
-                password = maps:get(password, Opts, <<"ClueCon">>)
-            },
-            {ok, authenticating, Data};
-        {error, Reason} ->
-            %% {error, _}: start_link returns the error, the process exits
-            %% normal (no crash report, the linked caller lives on)
-            {error, {connect_failed, Reason}}
+    case check_max_pending(Opts) of
+        {ok, MaxPending} ->
+            Owner = maps:get(owner, Opts),
+            Host = maps:get(host, Opts),
+            Port = maps:get(port, Opts),
+            Timeout = maps:get(connect_timeout, Opts, 5000),
+            case gen_tcp:connect(Host, Port, sockopts(), Timeout) of
+                {ok, Socket} ->
+                    Data = #data{
+                        mode = inbound,
+                        socket = Socket,
+                        parser = chappe_esl_parser:new(),
+                        owner = Owner,
+                        owner_mon = monitor(process, Owner),
+                        password = maps:get(password, Opts, <<"ClueCon">>),
+                        max_pending = MaxPending
+                    },
+                    {ok, authenticating, Data};
+                {error, Reason} ->
+                    %% {error, _}: start_link returns the error, the process
+                    %% exits normal (no crash report, the linked caller lives on)
+                    {error, {connect_failed, Reason}}
+            end;
+        {error, _} = Err ->
+            Err
     end;
 init(#{mode := outbound} = Opts) ->
-    process_flag(trap_exit, true),
-    Data = #data{
-        mode = outbound,
-        parser = chappe_esl_parser:new(),
-        handler = maps:get(handler, Opts),
-        handler_args = maps:get(handler_args, Opts, undefined),
-        linger = maps:get(linger, Opts, true),
-        listener = maps:get(listener, Opts, undefined),
-        first_frame_timeout = maps:get(first_frame_timeout, Opts, 5000)
-    },
-    %% armed here, not on activate: a connection never handed its socket
-    %% still ends
-    {ok, accepting, Data, [
-        {state_timeout, Data#data.first_frame_timeout, first_frame}
-    ]}.
+    case check_max_pending(Opts) of
+        {ok, MaxPending} ->
+            process_flag(trap_exit, true),
+            Data = #data{
+                mode = outbound,
+                parser = chappe_esl_parser:new(),
+                handler = maps:get(handler, Opts),
+                handler_args = maps:get(handler_args, Opts, undefined),
+                linger = maps:get(linger, Opts, true),
+                listener = maps:get(listener, Opts, undefined),
+                first_frame_timeout = maps:get(
+                    first_frame_timeout, Opts, 5000
+                ),
+                max_pending = MaxPending
+            },
+            %% armed here, not on activate: a connection never handed its
+            %% socket still ends
+            {ok, accepting, Data, [
+                {state_timeout, Data#data.first_frame_timeout, first_frame}
+            ]};
+        {error, _} = Err ->
+            Err
+    end.
+
+check_max_pending(Opts) ->
+    Def = application:get_env(chappe_esl, max_pending, ?DEFAULT_MAX_PENDING),
+    Max = maps:get(max_pending, Opts, Def),
+    case is_integer(Max) andalso Max > 0 of
+        true -> {ok, Max};
+        false -> {error, {bad_option, max_pending}}
+    end.
 
 %% inbound: authenticate
 
@@ -169,8 +201,8 @@ authenticating(info, {tcp_error, S, Reason}, #data{socket = S} = Data) ->
     {stop, normal, Data};
 authenticating(internal, {frame, Frame}, Data) ->
     handle_auth_frame(chappe_esl_event:decode(Frame), Data);
-authenticating({call, _From}, _Msg, Data) ->
-    {keep_state, Data, [postpone]};
+authenticating({call, From}, _Msg, Data) ->
+    postpone_call(From, Data);
 authenticating(_Type, _Msg, Data) ->
     {keep_state, Data}.
 
@@ -213,10 +245,17 @@ accepting(internal, {protocol_error, _Reason}, Data) ->
 accepting(internal, {frame, Frame}, Data) ->
     Channel = chappe_esl_event:channel(Frame),
     start_handler(Channel, Data);
-accepting({call, _From}, _Msg, Data) ->
-    {keep_state, Data, [postpone]};
+accepting({call, From}, _Msg, Data) ->
+    postpone_call(From, Data);
 accepting(_Type, _Msg, Data) ->
     {keep_state, Data}.
+
+postpone_call(_From, #data{postponed = N, max_pending = Max} = Data) when
+    N < Max
+->
+    {keep_state, Data#data{postponed = N + 1}, [postpone]};
+postpone_call(From, Data) ->
+    reject_overloaded(From, Data).
 
 start_handler(Channel, #data{handler = Mod, handler_args = Args} = Data0) ->
     tell_listener(Data0, ready),
@@ -241,15 +280,22 @@ tell_listener(#data{listener = L}, What) ->
 %% events arrive. The reply is queued as `internal' and dropped.
 send_linger(#data{linger = false} = Data) ->
     Data;
-send_linger(#data{linger = Linger, socket = S, pending = Q} = Data) ->
+send_linger(
+    #data{linger = Linger, socket = S, pending = Q, pending_len = Len} = Data
+) ->
     Cmd =
         case Linger of
             true -> <<"linger\n\n">>;
             Secs -> <<"linger ", (integer_to_binary(Secs))/binary, "\n\n">>
         end,
     case gen_tcp:send(S, Cmd) of
-        ok -> Data#data{pending = queue:in({internal, command}, Q)};
-        {error, _} -> Data
+        ok ->
+            Data#data{
+                pending = queue:in({internal, command}, Q),
+                pending_len = Len + 1
+            };
+        {error, _} ->
+            Data
     end.
 
 %% ready (both modes)
@@ -260,8 +306,10 @@ ready({call, From}, {set_owner, Pid}, Data) ->
     {keep_state, replace_owner(Pid, Data), [{reply, From, ok}]};
 ready({call, From}, channel, #data{channel = Ch} = Data) ->
     {keep_state, Data, [{reply, From, Ch}]};
-ready({call, From}, stats, #data{stats = Stats} = Data) ->
-    {keep_state, Data, [{reply, From, Stats}]};
+ready(
+    {call, From}, stats, #data{stats = Stats, pending_len = Len} = Data
+) ->
+    {keep_state, Data, [{reply, From, Stats#{pending => Len}}]};
 ready(info, {tcp, S, Bytes}, #data{socket = S} = Data) ->
     feed(Bytes, Data);
 ready(info, {tcp_closed, S}, #data{socket = S} = Data) ->
@@ -288,14 +336,29 @@ ready({call, From}, _Msg, Data) ->
 ready(_Type, _Msg, Data) ->
     {keep_state, Data}.
 
-ready_request(From, Bytes, Kind, #data{socket = S, pending = Q} = Data) ->
+ready_request(
+    From,
+    _Bytes,
+    _Kind,
+    #data{pending_len = Len, max_pending = Max} = Data
+) when Len >= Max ->
+    reject_overloaded(From, Data);
+ready_request(
+    From, Bytes, Kind, #data{socket = S, pending = Q, pending_len = Len} = Data
+) ->
     case gen_tcp:send(S, Bytes) of
         ok ->
             Data1 = bump(commands, Data),
-            {keep_state, Data1#data{pending = queue:in({From, Kind}, Q)}};
+            {keep_state, Data1#data{
+                pending = queue:in({From, Kind}, Q),
+                pending_len = Len + 1
+            }};
         {error, Reason} ->
             {keep_state, Data, [{reply, From, {error, Reason}}]}
     end.
+
+reject_overloaded(From, Data) ->
+    {keep_state, bump(overloaded, Data), [{reply, From, {error, overloaded}}]}.
 
 handle_ready_frame({api, _} = Dec, Data) ->
     reply_head(Dec, Data);
@@ -316,13 +379,15 @@ handle_ready_frame({log, H, B}, Data) ->
 handle_ready_frame(_Other, Data) ->
     Data.
 
-reply_head(Decoded, #data{pending = Q} = Data) ->
+reply_head(Decoded, #data{pending = Q, pending_len = Len} = Data) ->
     case queue:out(Q) of
         {{value, {internal, _Kind}}, Q1} ->
-            Data#data{pending = Q1};
+            Data#data{pending = Q1, pending_len = max(0, Len - 1)};
         {{value, {From, Kind}}, Q1} ->
             gen_statem:reply(From, translate(Kind, Decoded)),
-            bump(replies, Data#data{pending = Q1});
+            bump(replies, Data#data{
+                pending = Q1, pending_len = max(0, Len - 1)
+            });
         {empty, _} ->
             ?LOG_WARNING("chappe_esl_conn: unsolicited reply ~p", [Decoded]),
             bump(unsolicited, Data)

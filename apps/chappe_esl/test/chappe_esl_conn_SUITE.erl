@@ -33,7 +33,8 @@
     sendmsg_body/1,
     sendevent_body/1,
     dead_conn/1,
-    connect_refused/1
+    connect_refused/1,
+    max_pending_overload_and_reclaim/1
 ]).
 
 all() ->
@@ -64,7 +65,8 @@ all() ->
         sendmsg_body,
         sendevent_body,
         dead_conn,
-        connect_refused
+        connect_refused,
+        max_pending_overload_and_reclaim
     ].
 
 fake_opts() ->
@@ -82,7 +84,8 @@ init_per_testcase(Case, Config) when
     Case =:= auth_failure;
     Case =:= rude_rejection;
     Case =:= frame_too_large;
-    Case =:= connect_refused
+    Case =:= connect_refused;
+    Case =:= max_pending_overload_and_reclaim
 ->
     Config;
 init_per_testcase(_Case, Config) ->
@@ -510,3 +513,53 @@ connect_refused(_Config) ->
         {'EXIT', _, _} = Exit -> ct:fail({exit, Exit})
     after 100 -> ok
     end.
+
+%% req: ESL-43
+max_pending_overload_and_reclaim(_Config) ->
+    {ok, Server, Port} = chappe_esl_fake_server:start(#{
+        api => #{<<"slow">> => {delay, 250, <<"ok">>}, <<"fast">> => <<"1">>}
+    }),
+    ?assertEqual(
+        {error, {bad_option, max_pending}},
+        chappe_esl:connect(#{
+            host => {127, 0, 0, 1},
+            port => Port,
+            password => <<"ClueCon">>,
+            max_pending => 0
+        })
+    ),
+    {ok, Conn} = chappe_esl:connect(#{
+        host => {127, 0, 0, 1},
+        port => Port,
+        password => <<"ClueCon">>,
+        max_pending => 2
+    }),
+    Self = self(),
+    P1 = spawn_link(fun() -> Self ! {r1, chappe_esl:api(Conn, "slow", 5000)} end),
+    P2 = spawn_link(fun() -> Self ! {r2, chappe_esl:api(Conn, "slow", 5000)} end),
+    timer:sleep(40),
+    ?assertEqual({error, overloaded}, chappe_esl:api(Conn, "fast", 1000)),
+    #{pending := Pending, overloaded := Over} = chappe_esl_conn:stats(Conn),
+    ?assertEqual(2, Pending),
+    ?assert(Over >= 1),
+    {message_queue_len, QLen} = process_info(Conn, message_queue_len),
+    ?assert(QLen < 10),
+    ?assertEqual(
+        {ok, <<"ok">>},
+        receive
+            {r1, R} -> R
+        after 3000 -> ct:fail(no_r1)
+        end
+    ),
+    ?assertEqual(
+        {ok, <<"ok">>},
+        receive
+            {r2, R} -> R
+        after 3000 -> ct:fail(no_r2)
+        end
+    ),
+    #{pending := 0} = chappe_esl_conn:stats(Conn),
+    ?assertEqual({ok, <<"1">>}, chappe_esl:api(Conn, "fast", 1000)),
+    _ = {P1, P2},
+    ok = chappe_esl:close(Conn),
+    ok = chappe_esl_fake_server:stop(Server).
