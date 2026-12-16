@@ -86,8 +86,10 @@ detached(Done) -> Done.
 %% music_to_peer/2): {conference, Is} marks that leg, {music_to_peer,
 %% What} plays toward the party facing it; a dialog of no leg here is
 %% not_found.
-leg_call(From, D, Req, #{a := A, b := B} = S) when D =:= A; D =:= B ->
-    handle_call(From, leg_req(leg(D, S), Req), S);
+leg_call(From, A, Req, #{a := A} = S) ->
+    handle_call(From, leg_req(a, Req), S);
+leg_call(From, B, Req, #{b := B} = S) ->
+    handle_call(From, leg_req(b, Req), S);
 leg_call(From, _D, _Req, S) ->
     reply(From, {error, not_found}),
     S.
@@ -154,23 +156,10 @@ loop(#{a := A, b := B, refs := {RefA, RefB}, ref := Ref, pending := P} = S) ->
             next(chappe_sip_b2b_transfer:leg_gone(a, undefined, RefA, S));
         {'DOWN', RefB, process, _, _} ->
             next(chappe_sip_b2b_transfer:leg_gone(b, undefined, RefB, S));
-        {chappe_sip_dialog, X, Event, Req, Res} when
-            (X =:= A orelse X =:= B) andalso
-                (Event =:= modify orelse Event =:= update)
-        ->
-            loop(offer(leg(X, S), Event, Req, Res, S));
-        {chappe_sip_dialog, X, ack, Ack, _} when X =:= A orelse X =:= B ->
-            loop(acked(leg(X, S), chappe_sip_req:body(Ack), S));
-        {chappe_sip_dialog, X, refer, Req, Res} when X =:= A orelse X =:= B ->
-            loop(chappe_sip_b2b_transfer:refer(leg(X, S), Req, Res, S));
-        {chappe_sip_dialog, X, Event, Req, Res} when
-            (X =:= A orelse X =:= B) andalso
-                (Event =:= refer orelse Event =:= info orelse
-                    Event =:= message orelse Event =:= notify orelse
-                    Event =:= options)
-        ->
-            ok = chappe_sip_b2b_requests:request(leg(X, S), Event, Req, Res, S),
-            loop(S);
+        {chappe_sip_dialog, A, Event, Req, Res} ->
+            loop(dialog_event(a, Event, Req, Res, S));
+        {chappe_sip_dialog, B, Event, Req, Res} ->
+            loop(dialog_event(b, Event, Req, Res, S));
         {relay_result, PRef, Result} ->
             loop(relayed(PRef, Result, S));
         {chappe_sip_b2b, Ref, {call, From, {hangup, Opts}}} ->
@@ -201,8 +190,19 @@ next({loop, S}) -> loop(S);
 next({ended, a, Why, #{b := B} = S}) -> done(S, B, Why, a_bye);
 next({ended, b, Why, #{a := A} = S}) -> done(S, A, Why, b_bye).
 
-leg(X, #{a := X}) -> a;
-leg(_X, _S) -> b.
+dialog_event(L, modify, Q, R, S) -> offer(L, modify, Q, R, S);
+dialog_event(L, update, Q, R, S) -> offer(L, update, Q, R, S);
+dialog_event(L, ack, Q, _R, S) -> acked(L, chappe_sip_req:body(Q), S);
+dialog_event(L, refer, Q, R, S) -> chappe_sip_b2b_transfer:refer(L, Q, R, S);
+dialog_event(L, info, Q, R, S) -> relay_req(L, info, Q, R, S);
+dialog_event(L, message, Q, R, S) -> relay_req(L, message, Q, R, S);
+dialog_event(L, notify, Q, R, S) -> relay_req(L, notify, Q, R, S);
+dialog_event(L, options, Q, R, S) -> relay_req(L, options, Q, R, S);
+dialog_event(_L, _Other, _Q, _R, S) -> S.
+
+relay_req(Leg, Method, Req, Res, S) ->
+    ok = chappe_sip_b2b_requests:request(Leg, Method, Req, Res, S),
+    S.
 
 other(a) -> b;
 other(b) -> a.
