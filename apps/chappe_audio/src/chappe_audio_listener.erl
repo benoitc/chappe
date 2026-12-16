@@ -4,15 +4,15 @@
 %% @doc One WebSocket listener: the process that owns the listening socket,
 %% and the streams opened on it.
 %%
-%% An acceptor linked to it takes connections one at a time and hands
-%% each to a handshake process (chappe_audio_conn) under
-%% chappe_audio_conn_sup. It keeps at most max_pending handshakes going,
-%% and at most max_pending_per_ip from one address: past either, a new
-%% connection is closed at once, before a byte is read, so a flood of idle
-%% connections costs one socket each for no longer than the accept, and
-%% one address cannot take the listener's handshakes from the others.
-%% Connected streams do not count: a FreeSWITCH node is one address with a
-%% fork per call, and each fork passed the token check.
+%% A supervised acceptor (chappe_audio_acceptor under chappe_audio_acceptor_sup)
+%% takes connections one at a time and hands each to a handshake process
+%% (chappe_audio_conn) under chappe_audio_conn_sup. It keeps at most
+%% max_pending handshakes going, and at most max_pending_per_ip from one
+%% address: past either, a new connection is closed at once, before a byte is
+%% read, so a flood of idle connections costs one socket each for no longer
+%% than the accept, and one address cannot take the listener's handshakes from
+%% the others. Connected streams do not count: a FreeSWITCH node is one address
+%% with a fork per call, and each fork passed the token check.
 -module(chappe_audio_listener).
 -behaviour(gen_server).
 
@@ -22,6 +22,7 @@
 -record(state, {
     lsock :: gen_tcp:socket(),
     acceptor :: pid(),
+    acceptor_mon :: reference(),
     cfg :: cfg()
 }).
 
@@ -69,7 +70,6 @@ stop(L) ->
 
 -spec init(map()) -> {ok, state()} | {stop, term()}.
 init(Opts) ->
-    process_flag(trap_exit, true),
     Ip = maps:get(ip, Opts, {127, 0, 0, 1}),
     Listen = [
         binary,
@@ -84,9 +84,18 @@ init(Opts) ->
         {ok, LSock} ->
             {ok, Port} = inet:port(LSock),
             Cfg = cfg(Opts, Ip, Port),
-            Self = self(),
-            Acceptor = spawn_link(fun() -> accept(Self, LSock, Cfg, #{}) end),
-            {ok, #state{lsock = LSock, acceptor = Acceptor, cfg = Cfg}};
+            case start_acceptor(LSock, Cfg) of
+                {ok, Acceptor, Mon} ->
+                    {ok, #state{
+                        lsock = LSock,
+                        acceptor = Acceptor,
+                        acceptor_mon = Mon,
+                        cfg = Cfg
+                    }};
+                {error, Reason} ->
+                    _ = gen_tcp:close(LSock),
+                    {stop, Reason}
+            end;
         {error, Reason} ->
             {stop, Reason}
     end.
@@ -130,75 +139,34 @@ handle_call(_Req, _From, S) ->
 handle_cast(_Msg, S) ->
     {noreply, S}.
 
-handle_info({'EXIT', Pid, Reason}, #state{acceptor = Pid} = S) ->
-    {stop, {acceptor, Reason}, S};
+handle_info(
+    {'DOWN', Mon, process, Pid, normal},
+    #state{acceptor = Pid, acceptor_mon = Mon} = S
+) ->
+    {stop, normal, S};
+handle_info(
+    {'DOWN', Mon, process, Pid, Reason},
+    #state{acceptor = Pid, acceptor_mon = Mon, lsock = LSock, cfg = Cfg} = S
+) ->
+    case start_acceptor(LSock, Cfg) of
+        {ok, NewAcc, NewMon} ->
+            {noreply, S#state{acceptor = NewAcc, acceptor_mon = NewMon}};
+        {error, _} ->
+            {stop, {acceptor, Reason}, S}
+    end;
 handle_info(_Info, S) ->
     {noreply, S}.
 
-terminate(_Reason, #state{lsock = LSock}) ->
+terminate(_Reason, #state{lsock = LSock, acceptor = Acc, acceptor_mon = Mon}) ->
+    _ = demonitor(Mon, [flush]),
     _ = gen_tcp:close(LSock),
+    Acc ! stop,
     ok.
 
-%% ---- acceptor ----
-
-%% Take a connection, start its handshake, and track the handshakes
-%% going (monitor => peer address) so their number stays under
-%% max_pending, and under max_pending_per_ip for each address.
-accept(Owner, LSock, Cfg, Pending0) ->
-    Pending = reap(Pending0),
-    case gen_tcp:accept(LSock, 1000) of
-        {ok, Sock} ->
-            case admit(Sock, Pending, Cfg) of
-                {ok, Ip} ->
-                    accept(
-                        Owner, LSock, Cfg, handshake(Sock, Ip, Cfg, Pending)
-                    );
-                full ->
-                    _ = gen_tcp:close(Sock),
-                    accept(Owner, LSock, Cfg, Pending)
-            end;
-        {error, timeout} ->
-            accept(Owner, LSock, Cfg, Pending);
-        {error, closed} ->
-            exit(normal);
-        {error, _} ->
-            %% emfile and the like: back off a little, then go on
-            timer:sleep(100),
-            accept(Owner, LSock, Cfg, Pending)
-    end.
-
-admit(_Sock, Pending, #{max_pending := Max}) when map_size(Pending) >= Max ->
-    full;
-admit(Sock, Pending, #{max_pending_per_ip := PerIp}) ->
-    case inet:peername(Sock) of
-        {ok, {Ip, _}} ->
-            case length([x || _ := I <- Pending, I =:= Ip]) >= PerIp of
-                true -> full;
-                false -> {ok, Ip}
-            end;
-        {error, _} ->
-            full
-    end.
-
-handshake(Sock, Ip, Cfg, Pending) ->
-    case supervisor:start_child(chappe_audio_conn_sup, [Cfg]) of
-        {ok, Pid} ->
-            case gen_tcp:controlling_process(Sock, Pid) of
-                ok ->
-                    chappe_audio_conn:go(Pid, Sock),
-                    Pending#{monitor(process, Pid) => Ip};
-                {error, _} ->
-                    _ = gen_tcp:close(Sock),
-                    exit(Pid, kill),
-                    Pending
-            end;
-        {error, _} ->
-            _ = gen_tcp:close(Sock),
-            Pending
-    end.
-
-reap(Pending) ->
-    receive
-        {'DOWN', Mon, process, _, _} -> reap(maps:remove(Mon, Pending))
-    after 0 -> Pending
+start_acceptor(LSock, Cfg) ->
+    case
+        supervisor:start_child(chappe_audio_acceptor_sup, [self(), LSock, Cfg])
+    of
+        {ok, Pid} -> {ok, Pid, monitor(process, Pid)};
+        {error, _} = Err -> Err
     end.

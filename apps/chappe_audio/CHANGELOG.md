@@ -12,6 +12,10 @@ says how apps are released.
   DTMF digits at `dtmf_max_queue` (default 64, checked before allocating
   input iodata, returning `{error, buffer_full}` on overflow) and cap
   `duration_ms` and `gap_ms` at 5000 ms.
+- WebSocket listener acceptors now run as supervised temporary children
+  (`chappe_audio_acceptor` under `chappe_audio_acceptor_sup`) monitoring
+  their listener, recovering transparently on acceptor crash and exiting
+  cleanly on listener shutdown or crash.
 
 ## [0.2.0] - 2026-12-15
 

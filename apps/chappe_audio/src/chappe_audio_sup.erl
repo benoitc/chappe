@@ -48,6 +48,7 @@ init(top) ->
             sup(chappe_audio_adopt_sup, chappe_audio_adopt),
             sup(chappe_audio_stream_sup, chappe_audio_stream),
             sup(chappe_audio_conn_sup, chappe_audio_conn),
+            sup(chappe_audio_acceptor_sup, chappe_audio_acceptor),
             sup(chappe_audio_listener_sup, chappe_audio_listener)
         ] ++ default_listener(application:get_env(chappe_audio, listener)),
     {ok, {#{strategy => rest_for_one, intensity => 5, period => 10}, Children}};
