@@ -26,7 +26,9 @@ leaf apps never depend on it.
 chappe_mrf_sup (one_for_one)
 |-- chappe_mrf_registry   one gen_server, writes the correlation ETS table
 |-- chappe_mrf_job_sup    simple_one_for_one, temporary
-|   `-- a cleanup job      one process per job (chappe_mrf_lib:later/1)
+|   `-- a cleanup/helper job  bounded pool (`chappe_mrf_sup:start_job/1,2`)
+|-- chappe_mrf_v18_pump_sup simple_one_for_one, temporary
+|   `-- chappe_mrf_v18_pump   one gen_server per active V.18 TX stream
 |-- chappe_mrf_ep_sup     simple_one_for_one, temporary
 |   `-- chappe_mrf_endpoint   one gen_statem per FreeSWITCH channel
 `-- chappe_mrf_conf_sup   simple_one_for_one, temporary
@@ -50,6 +52,7 @@ under chappe_esl's supervisor.
 | `chappe_mrf_ep_native` | Native endpoint process: terminates a loopback SIP dialog (`mrf-ep-<token>`) against a `chappe_audio_ep` worker. |
 | `chappe_mrf_ep_native_ops` | Caller-side playback, recording, and optional TTS callback operations on native endpoints. |
 | `chappe_mrf_ep_native_dsp` | Native endpoint DSP wiring (`chappe_dsp`): supervisory tone detection, fax CNG/CED detection, ITU-T V.18 textphones, and Group 3 audio softfax (`rxfax`/`txfax`). |
+| `chappe_mrf_v18_pump` | Supervised 20 ms V.18 TX PCM pump (`chappe_mrf_v18_pump_sup`) monitoring endpoint, audio endpoint, and DSP worker. |
 | `chappe_mrf_ep_native_sdp` | SDP negotiation, re-INVITE handling, and source/URI normalization for native endpoints. |
 | `chappe_mrf_play_collect` | Pure DTMF play-and-collect FSM and native endpoint runner (`chappe_mrf:play_collect/2`). |
 | `chappe_mrf_hold` | Music on hold of an endpoint: the music `hold/2` plays, and what each request does to a hold the endpoint keeps (rtpengine plays it through `chappe_sip_b2b:music_to_peer/2`). |

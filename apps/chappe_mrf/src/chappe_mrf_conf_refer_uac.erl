@@ -83,23 +83,43 @@ start(Target, Key, Cfg, #state{name = Name, room = MixRoom} = S) ->
         {ok, MS, RS} ->
             Conf = self(),
             MediaCfg = Native#{room => MixRoom},
-            Pid = spawn_link(fun() ->
-                run(Conf, Key, Id, Target, Cfg, MediaCfg, Timeout, {MS, RS})
-            end),
-            T = erlang:start_timer(Timeout, self(), {refer_dial, {uac, Id}}),
-            Entry = #{
-                key => Key,
-                timer => T,
-                helper => Pid,
-                session => MS,
-                rtpe => RS,
-                target => Target
-            },
-            D1 = (S#state.dialing)#{
-                {uac, Id} => Entry,
-                {helper, Pid} => #{key => Key, uac_id => Id}
-            },
-            {ok, S#state{dialing = D1}};
+            case
+                chappe_mrf_sup:start_monitored_job(
+                    fun() ->
+                        run(
+                            Conf, Key, Id, Target, Cfg, MediaCfg, Timeout, {
+                                MS, RS
+                            }
+                        )
+                    end,
+                    #{owner => Conf, timeout_ms => Timeout + 10000}
+                )
+            of
+                {ok, Pid, Mon} ->
+                    T = erlang:start_timer(
+                        Timeout, self(), {refer_dial, {uac, Id}}
+                    ),
+                    Entry = #{
+                        key => Key,
+                        timer => T,
+                        helper => Pid,
+                        helper_mon => Mon,
+                        session => MS,
+                        rtpe => RS,
+                        target => Target
+                    },
+                    D1 = (S#state.dialing)#{
+                        {uac, Id} => Entry,
+                        {helper, Pid} => #{key => Key, uac_id => Id, mon => Mon}
+                    },
+                    {ok, S#state{dialing = D1}};
+                {error, _} = Err ->
+                    _ = chappe_sip_media:leave(MS),
+                    _ = chappe_mrf_lib:later(fun() ->
+                        chappe_sip_media:stop(RS)
+                    end),
+                    {Err, S}
+            end;
         {error, _} = Err ->
             {Err, S}
     end.
@@ -196,8 +216,16 @@ cleanup_entry(E) ->
             end),
     _ =
         case E of
+            #{helper_mon := Mon} when is_reference(Mon) ->
+                demonitor(Mon, [flush]);
+            _ ->
+                ok
+        end,
+    _ =
+        case E of
             #{helper := Pid} when is_pid(Pid), Pid =/= self() ->
-                exit(Pid, kill);
+                _ = supervisor:terminate_child(chappe_mrf_job_sup, Pid),
+                ok;
             _ ->
                 ok
         end,

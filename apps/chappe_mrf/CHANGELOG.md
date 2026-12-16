@@ -6,6 +6,15 @@ says how apps are released.
 
 ## [Unreleased]
 
+### Fixed
+
+- Conference move/rehome helpers (`chappe_mrf_conf_move`), REFER dial and
+  nested-REFER helpers (`chappe_mrf_conf_refer_dial`,
+  `chappe_mrf_conf_refer_uac`), and the V.18 TX PCM pump
+  (`chappe_mrf_v18_pump` under `chappe_mrf_v18_pump_sup`) now run as
+  supervised temporary children under `chappe_mrf_sup` with owner monitors
+  and a bounded job pool (`max_jobs`, default 2048).
+
 ## [0.2.0] - 2026-12-15
 
 ### Breaking

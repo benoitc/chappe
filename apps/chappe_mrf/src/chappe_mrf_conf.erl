@@ -811,23 +811,21 @@ handle_info({chappe_cluster, Lost, lost}, #state{lease = Lease} = S) ->
     end;
 handle_info({'DOWN', Mon, process, _, _}, #state{owner_mon = Mon} = S) ->
     {stop, normal, S};
-handle_info({'DOWN', Mon, process, Pid, _} = Down, #state{listeners = L} = S) ->
+handle_info({'DOWN', Mon, process, Pid, Why} = Down, #state{listeners = L} = S) ->
     case L of
         #{Pid := Mon} ->
             {noreply, S#state{listeners = maps:remove(Pid, L)}};
         _ ->
-            %% a mover, the worker of a REFER the room reserved for, or
-            %% the backend's (the worker of a native join)
-            S1 = chappe_mrf_conf_refer:down(Mon, S),
+            %% a mover, the worker of a REFER the room reserved for, a
+            %% supervised dial helper, or the backend's (native join)
+            S0 = chappe_mrf_conf_refer_dial:down(Mon, Pid, Why, S),
+            S1 = chappe_mrf_conf_refer:down(Mon, S0),
             {M, Actions} = chappe_mrf_conf_transfer:mover_down(
                 Mon, S1#state.members
             ),
             S2 = chappe_mrf_conf_transfer:run(Actions, S1#state{members = M}),
             backend_info(Down, S2)
     end;
-handle_info({'EXIT', Pid, Why}, S) ->
-    %% a REFER's dial helper, or a link of no interest
-    {noreply, chappe_mrf_conf_refer_dial:exited(Pid, Why, S)};
 handle_info(Info, S) ->
     backend_info(Info, S).
 

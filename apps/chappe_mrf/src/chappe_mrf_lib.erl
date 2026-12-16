@@ -54,10 +54,8 @@ later(Fun) ->
     case chappe_mrf_sup:start_job(Fun) of
         {ok, _} ->
             ok;
-        {error, _} ->
-            %% the pool is gone (the app is stopping): the cleanup still
-            %% runs, on its own
-            _ = spawn(Fun),
+        {error, Reason} ->
+            logger:warning("chappe_mrf_lib: cleanup job dropped (~p)", [Reason]),
             ok
     end.
 

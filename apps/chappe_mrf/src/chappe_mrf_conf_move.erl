@@ -102,15 +102,17 @@ handoff(Conf, Deadline) ->
             Err
     end.
 
-%% In the room that lost its lease: the helper that rehomes its members,
-%% linked, so it ends with the room (which traps exits, so the helper's
-%% own end is only a message).
--spec start_rehome(binary(), map()) -> pid().
+%% In the room that lost its lease: supervised job that rehomes its members,
+%% aborting automatically if the room exits.
+-spec start_rehome(binary(), map()) -> {ok, pid()} | {error, term()}.
 start_rehome(Name, Opts) ->
     Self = self(),
     Ms = application:get_env(chappe_mrf, rehome_ms, 30000),
     Deadline = erlang:monotonic_time(millisecond) + Ms,
-    spawn_link(fun() -> rehome(Self, Name, Opts, Deadline) end).
+    chappe_mrf_sup:start_job(
+        fun() -> rehome(Self, Name, Opts, Deadline) end,
+        #{owner => Self, timeout_ms => Ms + 5000}
+    ).
 
 %% What a room handing off tells handoff/2: its name, the options it
 %% opens with elsewhere (without the processes of this node that is
@@ -179,16 +181,21 @@ move(Conf, Name, Opts, Ids, Nodes, Deadline) ->
     ok | {error, timeout}.
 transfer_all(Conf, Ids, New, Deadline) ->
     Self = self(),
-    Jobs = [
-        {
-            spawn_monitor(fun() ->
-                Self ! {moved, self(), job(Conf, Id, New)}
-            end),
-            Id
-        }
-     || Id <- Ids
-    ],
-    wait_jobs(Jobs, Deadline, [], []).
+    {Jobs, Failed0} = lists:foldr(
+        fun(Id, {Js, Fs}) ->
+            case
+                chappe_mrf_sup:start_job(fun() ->
+                    Self ! {moved, self(), job(Conf, Id, New)}
+                end)
+            of
+                {ok, Pid} -> {[{{Pid, monitor(process, Pid)}, Id} | Js], Fs};
+                {error, _} -> {Js, [Id | Fs]}
+            end
+        end,
+        {[], []},
+        Ids
+    ),
+    wait_jobs(Jobs, Deadline, Failed0, []).
 
 %% One member's move. A crash in it is that member's failed move: when
 %% the member never reached New, it is handed back to Conf for the next
