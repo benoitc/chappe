@@ -33,17 +33,18 @@ build_nif() {
 # preload. +Mea min turns the BEAM's own allocators off, so what the NIF
 # takes with enif_alloc comes from malloc and ASan sees a use after
 # enif_free or an overflow of it.
-# Compile and run every minimal reproduction in c_src/sofia-patches/repro/
+# Compile and run minimal reproductions in c_src/sofia-patches/repro/
 # against a built libsofia-sip-ua.a under ASan + UBSan (+ LSan when enabled).
 run_patch_repros() {
-    local dist=$1 cc=$2 extra=${3:-}
+    local dist=$1 cc=$2 extra=$3
+    shift 3
     local inc libs out rc=0 src name
     inc=$(ls -d "$dist"/include/sofia-sip-* | head -1)
     libs=$(PKG_CONFIG_PATH="$dist/lib/pkgconfig" \
         pkg-config --static --libs sofia-sip-ua 2>/dev/null || \
         echo "-L$dist/lib -lsofia-sip-ua -lssl -lcrypto -lpthread")
     out=$(mktemp -d)
-    for src in "$app"/c_src/sofia-patches/repro/*.c; do
+    for src in "$@"; do
         name=$(basename "$src" .c)
         echo "==> sofia-patch repro: $name ($cc)"
         "$cc" -O1 -g -Wall -Wextra -fno-omit-frame-pointer \
@@ -60,7 +61,8 @@ run_patch_repros() {
 
 run_asan_suites() {
     build_nif address,undefined -fno-sanitize-recover=undefined
-    run_patch_repros "$app/c_src/build/dist" gcc || return 1
+    run_patch_repros "$app/c_src/build/dist" gcc "" \
+        "$app"/c_src/sofia-patches/repro/*.c || return 1
     export LSAN_OPTIONS=suppressions=$supp/lsan.supp
     export ASAN_OPTIONS=detect_leaks=$DETECT_LEAKS:abort_on_error=1:halt_on_error=1
     export UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1
@@ -187,7 +189,11 @@ fuzz() {
     unset ENGINE_SANITIZE
     "$app"/c_src/fuzz/build.sh
     run_patch_repros "$app/c_src/build/fuzz/dist" clang-19 \
-        "-fsanitize=fuzzer-no-link -fno-sanitize=function" || rc=1
+        "-fsanitize=fuzzer-no-link -fno-sanitize=function" \
+        "$app/c_src/sofia-patches/repro/url_canonize.c" \
+        "$app/c_src/sofia-patches/repro/msg_serialize.c" \
+        "$app/c_src/sofia-patches/repro/url_param.c" \
+        "$app/c_src/sofia-patches/repro/msg_date.c" || rc=1
     "$app"/c_src/fuzz/run.sh "$FUZZ_TIME" /out || rc=1
     if [ -n "$SUITES" ]; then
         export FUZZ=1

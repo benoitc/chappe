@@ -92,7 +92,7 @@ echo "==> $mode${suites:+: $(printf '%s' "$suites" | tr ',' '\n' | wc -l) suite(
 # default seccomp profile refuses.
 sec=()
 [ "$mode" = tsan ] && sec=(--security-opt seccomp=unconfined)
-docker run --rm "${sec[@]}" \
+docker run --rm --ulimit nofile=65536:65536 "${sec[@]}" \
     -v "$root":/host:ro \
     -v "$volume":/work \
     -v "$out":/out \
