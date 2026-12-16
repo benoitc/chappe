@@ -53,9 +53,11 @@ if [ ! -f "$DIST/lib/libsofia-sip-ua.a" ] || [ "$(cat "$STAMP" 2>/dev/null)" != 
     rm -rf "$OUT/sofia" "$DIST"
     mkdir -p "$OUT/sofia"
     ( cd "$OUT/sofia" && \
+      ASAN_OPTIONS=detect_leaks=0 \
       "$SOFIA_COPY/configure" --prefix="$DIST" \
           --disable-shared --enable-static --with-pic \
           --disable-glib --disable-nth ac_cv_lib_z_compress=no \
+          ac_cv_tagstack=no \
           CC="$CLANG" CFLAGS="$CFLAGS_SOFIA" ) \
         >"$OUT/sofia-configure.log" 2>&1 || {
         echo "error: fuzz sofia configure failed:" >&2

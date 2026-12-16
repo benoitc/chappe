@@ -87,14 +87,16 @@ int main(void)
     return 2;
   }
 
-  for (int i = 0; i < 40 && gap < 0; i++)
-    su_root_step(root, 100);
+  double deadline = now_ms() + 3000.0;
+  while (gap < 0 && now_ms() < deadline)
+    su_root_step(root, 50);
 
   printf("timer A: first retransmission after %.0f ms (T1 = 100 ms)\n", gap);
 
   nta_leg_destroy(leg);
   nta_agent_destroy(agent);
   su_root_destroy(root);
+  close(sink);
   su_deinit();
   return gap >= 0 && gap < 500 ? 0 : 1;
 }
