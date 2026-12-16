@@ -154,6 +154,11 @@ default(hlc_max_offset_ms) -> 10000;
 default(esc_max_publications) -> 100000;
 default(esc_max_publications_per_resource) -> 16;
 default(esc_max_body_size) -> 65536;
+%% Bounds on an event publication agent (chappe_sip_publisher): pending
+%% updates buffered while one PUBLISH is in flight (RFC 3903 4), and max
+%% body size in bytes.
+default(publisher_max_queue) -> 16;
+default(publisher_max_body_size) -> 65536;
 %% Record-Route / flow-token authentication secret. When unset a per-node
 %% random secret is generated at boot; set a stable shared value only if
 %% record-routed dialogs must survive a restart or span a cluster.

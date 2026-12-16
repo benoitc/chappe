@@ -87,6 +87,8 @@
 -export([
     epa_lifecycle/1,
     epa_one_at_a_time/1,
+    epa_queue_overload_and_reclaim/1,
+    epa_failure_and_owner_death_reclaim/1,
     epa_412/1,
     epa_423/1,
     epa_digest/1
@@ -157,6 +159,8 @@ groups() ->
         {epa, [], [
             epa_lifecycle,
             epa_one_at_a_time,
+            epa_queue_overload_and_reclaim,
+            epa_failure_and_owner_death_reclaim,
             epa_412,
             epa_423,
             epa_digest
@@ -1162,6 +1166,160 @@ epa_one_at_a_time(Config) ->
     ),
     ?assertEqual([<<"e1">>], hdrs(<<"sip-if-match">>, P2)),
     ?assertEqual(doc(Uri, closed), body(P2)).
+
+%% Updates past max_queue are rejected with {error, overloaded} before
+%% queueing, oversized bodies are rejected with {error, body_too_large},
+%% queued updates drain in FIFO order, and unpublish supersedes queued
+%% modifications.
+%% req: R3903-03
+epa_queue_overload_and_reclaim(Config) ->
+    {EP, Sock} = {?config(ep, Config), ?config(sock, Config)},
+    Uri = esc_uri(Sock),
+    ?assertEqual(
+        {error, {bad_option, max_queue}},
+        chappe_sip:publish_state(Uri, <<"presence">>, doc(Uri, open), #{
+            max_queue => 0
+        })
+    ),
+    ?assertEqual(
+        {error, {bad_option, max_body_size}},
+        chappe_sip:publish_state(Uri, <<"presence">>, doc(Uri, open), #{
+            max_body_size => 0
+        })
+    ),
+    ?assertEqual(
+        {error, body_too_large},
+        chappe_sip:publish_state(Uri, <<"presence">>, doc(Uri, open), #{
+            max_body_size => 8
+        })
+    ),
+    {ok, Pub} = chappe_sip:publish_state(
+        Uri, <<"presence">>, doc(Uri, open), #{
+            max_queue => 2,
+            max_body_size => 1024
+        }
+    ),
+    {P1, _} = recv(Sock, {method, <<"PUBLISH">>}, 3000),
+    Seq1 = cseq(P1),
+    ?assertEqual(
+        {error, body_too_large},
+        chappe_sip_publisher:update(Pub, binary:copy(<<"x">>, 1025))
+    ),
+    Doc1 = doc(Uri, closed),
+    Doc2 = doc(Uri, open),
+    Results = [
+        chappe_sip_publisher:update(
+            Pub,
+            case N of
+                1 -> Doc1;
+                _ -> Doc2
+            end
+        )
+     || N <- lists:seq(1, 20)
+    ],
+    ?assertEqual([ok, ok], lists:sublist(Results, 2)),
+    ?assertEqual(
+        lists:duplicate(18, {error, overloaded}), lists:nthtail(2, Results)
+    ),
+    {message_queue_len, MQL} = process_info(Pub, message_queue_len),
+    ?assert(MQL =< 2),
+    ?assertMatch(
+        #{state := busy, pending := 2, overloaded := 18, in_flight := true},
+        chappe_sip_publisher:stats(Pub)
+    ),
+    send(Sock, EP, ok_pub(P1, <<"e1">>, 3600, [])),
+    {published, 3600} = pub_event(Pub),
+    {P2, _} = recv(
+        Sock, fun(B) -> is_publish(B) andalso cseq(B) =/= Seq1 end, 3000
+    ),
+    Seq2 = cseq(P2),
+    ?assertEqual(Doc1, body(P2)),
+    send(Sock, EP, ok_pub(P2, <<"e2">>, 3600, [])),
+    {published, 3600} = pub_event(Pub),
+    {P3, _} = recv(
+        Sock, fun(B) -> is_publish(B) andalso cseq(B) =/= Seq2 end, 3000
+    ),
+    Seq3 = cseq(P3),
+    ?assertEqual(Doc2, body(P3)),
+    %% Fill queue while P3 is in flight, then unpublish supersedes queued updates.
+    ok = chappe_sip_publisher:update(Pub, Doc1),
+    ok = chappe_sip_publisher:update(Pub, Doc2),
+    ok = chappe_sip_publisher:unpublish(Pub),
+    ?assertEqual({error, unpublishing}, chappe_sip_publisher:update(Pub, Doc1)),
+    ?assertMatch(
+        #{pending := 1, unpublishing := true},
+        chappe_sip_publisher:stats(Pub)
+    ),
+    send(Sock, EP, ok_pub(P3, <<"e3">>, 3600, [])),
+    {published, 3600} = pub_event(Pub),
+    {P4, _} = recv(
+        Sock, fun(B) -> is_publish(B) andalso cseq(B) =/= Seq3 end, 3000
+    ),
+    ?assertEqual(<<"0">>, hdr(<<"expires">>, P4)),
+    ?assertEqual([<<"e3">>], hdrs(<<"sip-if-match">>, P4)),
+    MRef = monitor(process, Pub),
+    send(Sock, EP, ok_pub(P4, <<"e4">>, 0, [])),
+    unpublished = pub_event(Pub),
+    receive
+        {'DOWN', MRef, process, Pub, normal} -> ok
+    after 3000 -> ct:fail(publisher_did_not_stop)
+    end,
+    ?assertEqual({error, closed}, chappe_sip_publisher:update(Pub, Doc1)).
+
+%% Failure response and owner death reclaim queued updates and stop cleanly.
+%% req: R3903-03
+epa_failure_and_owner_death_reclaim(Config) ->
+    {EP, Sock} = {?config(ep, Config), ?config(sock, Config)},
+    Uri = esc_uri(Sock),
+    {ok, Pub1} = chappe_sip:publish_state(
+        Uri, <<"presence">>, doc(Uri, open), #{
+            max_queue => 2
+        }
+    ),
+    {P1, _} = recv(Sock, {method, <<"PUBLISH">>}, 3000),
+    ok = chappe_sip_publisher:update(Pub1, doc(Uri, closed)),
+    ok = chappe_sip_publisher:update(Pub1, doc(Uri, open)),
+    MRef1 = monitor(process, Pub1),
+    send(Sock, EP, response(P1, 500, #{to_tag => tag()})),
+    {failed, 500} = pub_event(Pub1),
+    receive
+        {'DOWN', MRef1, process, Pub1, normal} -> ok
+    after 3000 -> ct:fail(failed_publisher_did_not_stop)
+    end,
+    Owner = spawn(fun() ->
+        receive
+            stop -> ok
+        end
+    end),
+    {ok, Pub2} = chappe_sip:publish_state(
+        Uri, <<"presence">>, doc(Uri, open), #{
+            owner => Owner,
+            max_queue => 2
+        }
+    ),
+    {P2, _} = recv(Sock, {method, <<"PUBLISH">>}, 3000),
+    Seq2 = cseq(P2),
+    send(Sock, EP, ok_pub(P2, <<"eo1">>, 3600, [])),
+    ok = chappe_sip_publisher:update(Pub2, doc(Uri, closed)),
+    {P3, _} = recv(
+        Sock, fun(B) -> is_publish(B) andalso cseq(B) =/= Seq2 end, 3000
+    ),
+    Seq3 = cseq(P3),
+    ok = chappe_sip_publisher:update(Pub2, doc(Uri, open)),
+    ok = chappe_sip_publisher:update(Pub2, doc(Uri, closed)),
+    MRef2 = monitor(process, Pub2),
+    exit(Owner, kill),
+    send(Sock, EP, ok_pub(P3, <<"eo2">>, 3600, [])),
+    {P4, _} = recv(
+        Sock, fun(B) -> is_publish(B) andalso cseq(B) =/= Seq3 end, 3000
+    ),
+    ?assertEqual(<<"0">>, hdr(<<"expires">>, P4)),
+    ?assertEqual([<<"eo2">>], hdrs(<<"sip-if-match">>, P4)),
+    send(Sock, EP, ok_pub(P4, <<"eo3">>, 0, [])),
+    receive
+        {'DOWN', MRef2, process, Pub2, normal} -> ok
+    after 3000 -> ct:fail(owner_death_publisher_did_not_stop)
+    end.
 
 %% A 412: the entity-tag goes, the whole state is published again without
 %% SIP-If-Match, and the next PUBLISH names the new entity-tag.
