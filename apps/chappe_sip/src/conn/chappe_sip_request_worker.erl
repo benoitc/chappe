@@ -129,11 +129,8 @@ run_1(Msg, TxnH, Meta, Res, Middlewares, Handler) ->
 
 dispatch(Msg, TxnH, Meta0, Res, Middlewares, Handler) ->
     {CallRef, Meta} = maps:take(call_ref, Meta0),
-    Req = chappe_sip_req:new(Msg, TxnH, Meta, CallRef),
+    Req = chappe_sip_req:new(Msg, TxnH, Meta, CallRef, Res),
     Method = chappe_sip_msg:method(Msg),
-    %% expose Res so helpers that complete the transaction directly
-    %% (proxy_request) can mark it final and avoid a spurious 500
-    put(chappe_sip_current_res, Res),
     Chain = chappe_sip_middleware:select(Middlewares, Method),
     try
         chappe_sip_middleware:run(Chain, Handler, Req, Res)
@@ -152,6 +149,8 @@ dispatch(Msg, TxnH, Meta0, Res, Middlewares, Handler) ->
             end;
         Class:Reason:Stack ->
             crashed(Class, Reason, Stack, Res)
+    after
+        chappe_sip_b2b_hunt:erase(TxnH)
     end.
 
 -spec crashed(error | exit | throw, term(), list(), chappe_sip_res:res()) ->

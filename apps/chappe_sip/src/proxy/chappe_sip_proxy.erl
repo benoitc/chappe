@@ -133,10 +133,7 @@ proxy_checked(Req, Dests, Opts) ->
         end,
     %% the proxy completed the server transaction itself; stop the worker
     %% exit from sending a spurious 500
-    case get(chappe_sip_current_res) of
-        undefined -> ok;
-        Res -> chappe_sip_res:mark_final(Res)
-    end,
+    ok = chappe_sip_req:mark_final(Req),
     Result.
 
 forward(Req, Msg, Dests, Opts) ->

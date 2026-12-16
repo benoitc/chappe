@@ -8,7 +8,7 @@
 %% surface application handlers see.
 -module(chappe_sip_req).
 
--export([new/3, new/4]).
+-export([new/3, new/4, new/5, mark_final/1]).
 -export([
     msg/1,
     txn/1,
@@ -35,6 +35,9 @@
     meta :: map(),
     %% the call this request belongs to (chappe_sip_call)
     call_ref :: binary() | undefined,
+    %% response handle for this server transaction (so proxy_request can mark
+    %% it final without process-dictionary state)
+    res :: chappe_sip_res:res() | undefined,
     %% what middleware and handlers attach to the request (set_local/3)
     locals = #{} :: map()
 }).
@@ -55,6 +58,24 @@ new(Msg, TxnH, Meta) ->
 ) -> req().
 new(Msg, TxnH, Meta, CallRef) ->
     #req{msg = Msg, txn = TxnH, meta = Meta, call_ref = CallRef}.
+
+%% new/4 carrying the transaction's response handle explicitly.
+-spec new(
+    chappe_sip_msg:msg(),
+    non_neg_integer() | undefined,
+    map(),
+    binary() | undefined,
+    chappe_sip_res:res() | undefined
+) -> req().
+new(Msg, TxnH, Meta, CallRef, Res) ->
+    #req{msg = Msg, txn = TxnH, meta = Meta, call_ref = CallRef, res = Res}.
+
+%% Mark the request's response handle as answered (used by chappe_sip_proxy).
+-spec mark_final(req()) -> ok.
+mark_final(#req{res = undefined}) ->
+    ok;
+mark_final(#req{res = Res}) ->
+    chappe_sip_res:mark_final(Res).
 
 %% The call_ref of the call this request belongs to: made when the first
 %% request of a call arrives, the dialog's for an in-dialog request.

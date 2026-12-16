@@ -77,6 +77,7 @@ chappe_sip_sup (one_for_one)
 |-- chappe_sip_media_sup (one_for_one)
 |   `-- chappe_sip_media_mix       added when `mix` is configured
 |-- chappe_sip_b2b_sup (one_for_one)
+|   |-- chappe_sip_b2b_hunt        ETS owner for serial-hunt A-side state
 |   |-- chappe_sip_b2b_relays      (simple_one_for_one: temporary chappe_sip_b2b_async)
 |   `-- chappe_sip_b2b_transfers   (simple_one_for_one: temporary chappe_sip_b2b_transfer)
 |-- chappe_sip_stack_sup (rest_for_one)

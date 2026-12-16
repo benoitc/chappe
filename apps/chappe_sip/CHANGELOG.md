@@ -34,6 +34,13 @@ says how apps are released.
   children under `chappe_sip_job_sup` (`max_ack_workers`, default 1024;
   `max_sip_jobs`, default 4096), with owner monitoring on B2BUA helper
   jobs and crash recovery for early UPDATE relays.
+- Removed all process-dictionary state from `chappe_sip_request_worker` /
+  `chappe_sip_proxy` (response handle now carried explicitly in
+  `chappe_sip_req`), `chappe_sip_b2b` (hunt state moved to supervised ETS
+  table `chappe_sip_b2b_hunt` with worker monitoring), and
+  `chappe_sip_subscriber` (registry keys stored in FSM state with cleanup
+  on normal stop, init failure, exception, owner death, and supervisor
+  shutdown).
 
 ## [0.4.0] - 2026-12-15
 
