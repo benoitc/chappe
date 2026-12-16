@@ -196,6 +196,8 @@ rtcp_port(Pid) ->
         replayed := non_neg_integer(),
         rtcp_sent => non_neg_integer(),
         rtcp_received => non_neg_integer(),
+        collisions => non_neg_integer(),
+        loops => non_neg_integer(),
         sources => [map()]
     }.
 stats(Pid) ->
@@ -565,7 +567,7 @@ rtcp_source(_Ip, _S) -> false.
 take(Mode, Packet, From, #state{srtp = undefined} = S) ->
     case Mode =:= mux andalso chappe_audio_rtcp:is_rtcp(Packet) of
         true -> rtcp_in(Packet, From, S);
-        false -> rtp(Packet, S#state{latched = From})
+        false -> rtp(Packet, From, S#state{latched = From})
     end;
 take(Mode, Packet, From, #state{srtp = Ctx} = S) ->
     case chappe_audio_rtcp:is_rtcp(Packet) of
@@ -577,7 +579,7 @@ take(Mode, Packet, From, #state{srtp = Ctx} = S) ->
     end.
 
 srtp({ok, Rtp, Ctx}, From, S) ->
-    rtp(Rtp, S#state{srtp = Ctx, latched = From});
+    rtp(Rtp, From, S#state{srtp = Ctx, latched = From});
 srtp({error, Why}, _From, S) ->
     dropped(Why, S).
 
@@ -598,17 +600,23 @@ rtcp_port_in(Packet, From, #state{srtp = Ctx} = S) ->
     end.
 
 rtcp_in(Packet, From, #state{rtcp = R} = S) ->
-    S#state{rtcp = chappe_audio_rtp_rtcp:input(R, Packet, From)}.
+    flush_bye(S#state{rtcp = chappe_audio_rtp_rtcp:input(R, Packet, From)}).
 
 %% an RTP packet: in its source's statistics with RTCP on, at its codec's
-%% clock, then decoded
-rtp(Rtp, #state{rtcp = undefined} = S) ->
+%% clock, then decoded; own looped traffic (RFC 3550 8.2) is dropped
+rtp(Rtp, _From, #state{rtcp = undefined} = S) ->
     packet(Rtp, S);
-rtp(Rtp, #state{rtcp = R} = S) ->
-    Rtcp = chappe_audio_rtp_rtcp:rtp(
-        R, Rtp, erlang:monotonic_time(microsecond), clock(Rtp, S)
-    ),
-    packet(Rtp, S#state{rtcp = Rtcp}).
+rtp(Rtp, From, #state{rtcp = R} = S) ->
+    case
+        chappe_audio_rtp_rtcp:rtp_in(
+            R, Rtp, erlang:monotonic_time(microsecond), clock(Rtp, S), From
+        )
+    of
+        {loop, Rtcp} ->
+            S#state{rtcp = Rtcp};
+        {ok, Rtcp} ->
+            packet(Rtp, flush_bye(S#state{rtcp = Rtcp}))
+    end.
 
 %% the RTP clock of a packet's payload type (RFC 3551 4.5.11: L16's is
 %% its sampling rate), G.711's 8000 for one the stream does not decode
@@ -672,25 +680,44 @@ bye(#state{rtcp = R} = S) ->
     end.
 
 %% a report to where the source's RTCP goes, if it is known, from the
-%% socket RTCP comes in on (symmetric RTCP, RFC 7866 8.1.8)
-report(Bye, #state{rtcp = R, latched = L, remote = Remote} = S) ->
-    case chappe_audio_rtp_rtcp:dest(R, L, Remote) of
+%% socket RTCP comes in on (symmetric RTCP, RFC 7866 8.1.8); source
+%% timeout (RFC 3550 6.3.5) runs even when no destination is known yet
+report(Bye, #state{rtcp = R0, latched = L, remote = Remote} = S) ->
+    Now = erlang:monotonic_time(microsecond),
+    case chappe_audio_rtp_rtcp:dest(R0, L, Remote) of
         undefined ->
-            S;
+            S#state{rtcp = chappe_audio_rtp_rtcp:timeout(R0, Now)};
         {Ip, Port} ->
-            {Bin, R1} = chappe_audio_rtp_rtcp:report(R, Bye),
-            case protect(Bin, S#state{rtcp = R1}) of
-                {ok, Out, S1} ->
-                    case send(rtcp_out_sock(S1), Ip, Port, Out) of
-                        ok ->
-                            R2 = chappe_audio_rtp_rtcp:sent(R1, byte_size(Out)),
-                            S1#state{rtcp = R2};
-                        {error, _} ->
-                            S1
-                    end;
-                skip ->
-                    S
+            {Bin, R1} = chappe_audio_rtp_rtcp:report(R0, Bye, Now),
+            send_rtcp_to(Bin, Ip, Port, S#state{rtcp = R1})
+    end.
+
+%% send any RTCP BYE queued by an SSRC collision (RFC 3550 8.2)
+flush_bye(#state{rtcp = undefined} = S) ->
+    S;
+flush_bye(#state{rtcp = R, latched = L, remote = Remote} = S) ->
+    case chappe_audio_rtp_rtcp:take_bye(R) of
+        {undefined, R1} ->
+            S#state{rtcp = R1};
+        {Bin, R1} ->
+            case chappe_audio_rtp_rtcp:dest(R1, L, Remote) of
+                undefined -> S#state{rtcp = R1};
+                {Ip, Port} -> send_rtcp_to(Bin, Ip, Port, S#state{rtcp = R1})
             end
+    end.
+
+send_rtcp_to(Bin, Ip, Port, #state{rtcp = R1} = S) ->
+    case protect(Bin, S) of
+        {ok, Out, S1} ->
+            case send(rtcp_out_sock(S1), Ip, Port, Out) of
+                ok ->
+                    R2 = chappe_audio_rtp_rtcp:sent(R1, byte_size(Out)),
+                    S1#state{rtcp = R2};
+                {error, _} ->
+                    S1
+            end;
+        skip ->
+            S
     end.
 
 %% RFC 3711 3.4: on an SRTP stream, SRTCP with the receiver's own key, or
