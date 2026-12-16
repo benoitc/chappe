@@ -166,6 +166,12 @@ default(record_route_ttl_s) -> 86400;
 %% may ring, reset by every provisional. On expiry the branch is cancelled
 %% and counts as a 408. The RFC wants more than 3 minutes; 185 s is nta's.
 default(timer_c_ms) -> 185000;
+%% B2BUA reliable provisional relay queue (RFC 3262 3): maximum number of
+%% B-side reliable 1xx responses buffered while an A-side PRACK is pending,
+%% and maximum wait for A's PRACK before rejecting the INVITE with 504
+%% (64*T1 per RFC 3262 3).
+default(b2b_max_reliable_provisionals) -> 16;
+default(b2b_prack_timeout_ms) -> t64();
 %% RFC 6026 7.2: after the first 2xx a proxy keeps forwarding new 2xx
 %% (other forks) for Timer M, 64*T1 of the stack's T1 unless set.
 default(proxy_accepted_ms) -> t64();

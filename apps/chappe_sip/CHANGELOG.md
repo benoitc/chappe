@@ -6,6 +6,16 @@ says how apps are released.
 
 ## [Unreleased]
 
+### Fixed
+
+- B2BUA reliable provisional response relay now buffers B-side reliable 1xx
+  responses in a bounded O(1) FIFO queue (`b2b_max_reliable_provisionals`,
+  default 16) preserving RFC 3262 Section 3 RSeq order, enforces the
+  64*T1 PRACK wait timeout (`b2b_prack_timeout_ms`) with a 504 response,
+  rejects queue overflow deterministically with 500 plus a bounded metric
+  and event, and releases queued provisionals and branch monitors on final
+  response, CANCEL, owner death, or UAC child failure.
+
 ## [0.4.0] - 2026-12-15
 
 ### Breaking

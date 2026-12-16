@@ -31,7 +31,7 @@
 
 -export([setup/0, enabled/0, refresh/0, handler/0]).
 -export([listen/1, stop_listening/0]).
--export([request/2, response/2, guard_blocked/1]).
+-export([request/2, response/2, guard_blocked/1, b2b_overflow/1]).
 
 -define(ON, {?MODULE, on}).
 
@@ -43,57 +43,70 @@ setup() ->
         false ->
             persistent_term:put(?ON, false);
         _ ->
-            ok = new(fun() ->
-                instrument_metric:new_counter_vec(
-                    chappe_sip_requests,
-                    <<"SIP requests by direction and method">>,
-                    [direction, method]
-                )
-            end),
-            ok = new(fun() ->
-                instrument_metric:new_counter_vec(
-                    chappe_sip_responses,
-                    <<"SIP responses by direction and status">>,
-                    [direction, status]
-                )
-            end),
-            ok = new(fun() ->
-                instrument_metric:new_counter_vec(
-                    chappe_sip_guard_blocked,
-                    <<"Requests chappe_sip_guard turned away, by reason">>,
-                    [reason]
-                )
-            end),
-            ok = new(fun() ->
-                _ = instrument_metric:new_gauge(
-                    chappe_sip_dialogs, <<"SIP dialogs alive">>
-                ),
-                ok
-            end),
-            ok = new(fun() ->
-                _ = instrument_metric:new_gauge(
-                    chappe_sip_registrar_bindings,
-                    <<"Live bindings in the location store">>
-                ),
-                ok
-            end),
-            ok = new(fun() ->
-                instrument_metric:new_gauge_vec(
-                    chappe_sip_registrations,
-                    <<"Outbound registrations by status">>,
-                    [status]
-                )
-            end),
-            ok = new(fun() ->
-                instrument_metric:new_gauge_vec(
-                    chappe_sip_peers,
-                    <<"Monitored SIP peers by state">>,
-                    [state]
-                )
-            end),
+            setup_counters(),
+            setup_gauges(),
             persistent_term:put(?ON, true)
     end,
     ok.
+
+setup_counters() ->
+    ok = new(fun() ->
+        instrument_metric:new_counter_vec(
+            chappe_sip_requests,
+            <<"SIP requests by direction and method">>,
+            [direction, method]
+        )
+    end),
+    ok = new(fun() ->
+        instrument_metric:new_counter_vec(
+            chappe_sip_responses,
+            <<"SIP responses by direction and status">>,
+            [direction, status]
+        )
+    end),
+    ok = new(fun() ->
+        instrument_metric:new_counter_vec(
+            chappe_sip_guard_blocked,
+            <<"Requests chappe_sip_guard turned away, by reason">>,
+            [reason]
+        )
+    end),
+    ok = new(fun() ->
+        instrument_metric:new_counter_vec(
+            chappe_sip_b2b_overflow,
+            <<"B2BUA bounded-queue overflow and timeout events">>,
+            [reason]
+        )
+    end).
+
+setup_gauges() ->
+    ok = new(fun() ->
+        _ = instrument_metric:new_gauge(
+            chappe_sip_dialogs, <<"SIP dialogs alive">>
+        ),
+        ok
+    end),
+    ok = new(fun() ->
+        _ = instrument_metric:new_gauge(
+            chappe_sip_registrar_bindings,
+            <<"Live bindings in the location store">>
+        ),
+        ok
+    end),
+    ok = new(fun() ->
+        instrument_metric:new_gauge_vec(
+            chappe_sip_registrations,
+            <<"Outbound registrations by status">>,
+            [status]
+        )
+    end),
+    ok = new(fun() ->
+        instrument_metric:new_gauge_vec(
+            chappe_sip_peers,
+            <<"Monitored SIP peers by state">>,
+            [state]
+        )
+    end).
 
 %% a metric registered before (the application restarted) is kept
 new(Fun) ->
@@ -135,6 +148,12 @@ response(_Dir, _Status) ->
 -spec guard_blocked(atom()) -> ok.
 guard_blocked(Why) ->
     inc(chappe_sip_guard_blocked, [atom_to_binary(Why)]).
+
+-spec b2b_overflow(reliable_provisional | prack_timeout) -> ok.
+b2b_overflow(reliable_provisional) ->
+    inc(chappe_sip_b2b_overflow, [<<"reliable_provisional">>]);
+b2b_overflow(prack_timeout) ->
+    inc(chappe_sip_b2b_overflow, [<<"prack_timeout">>]).
 
 %% the methods we know by name; any other is `other', so a peer cannot
 %% grow the label set

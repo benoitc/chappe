@@ -26,7 +26,7 @@
 -module(chappe_sip_uac).
 
 -export([start/2, await/2, await_response/2, cancel/1, cancel/2, abandon/1]).
--export([abandon/2]).
+-export([abandon/2, pid/1]).
 
 -include("chappe_sip_uac.hrl").
 -opaque uac_ref() :: #uac_ref{}.
@@ -177,3 +177,8 @@ abandon(#uac_ref{pid = Pid}, Opts) ->
         Pid,
         {abandon, maps:get(why, Opts, cancel), maps:get(headers, Opts, [])}
     ).
+
+%% The UAC FSM process behind a handle, for monitoring child lifecycles.
+-spec pid(uac_ref()) -> pid().
+pid(#uac_ref{pid = Pid}) ->
+    Pid.
