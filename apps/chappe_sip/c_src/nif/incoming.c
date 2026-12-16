@@ -13,26 +13,35 @@
 
 #include "engine.h"
 
-/* PRACK arrived for a reliable provisional. Notify Erlang (routed by the
- * INVITE handle). Without a body nta answers it 200 on our return; with
- * one (an offer, RFC 3262 5) the answer is the app's, so the PRACK gets a
- * handle and its 2xx goes out through OP_RESPOND. nta still matches a
- * PRACK for a response it already saw PRACKed: that one gets 481 (3). */
+/* PRACK arrived for a reliable provisional (or nta flushed/timed out
+ * the reliable response with prack == NULL). Destroy rel so it leaves
+ * irq->irq_reliable: nta otherwise treats the first unfreed rel as still
+ * pending and silently stalls subsequent nta_reliable_treply calls.
+ * Without a body nta answers it 200 on our return; with one (an offer,
+ * RFC 3262 5) the answer is the app's, so the PRACK gets a handle and
+ * its 2xx goes out through OP_RESPOND. */
 int prack_cb(nta_reliable_magic_t *magic, nta_reliable_t *rel,
                     nta_incoming_t *prack, sip_t const *sip) {
-    (void)rel;
     obj_ctx_t *ctx = (obj_ctx_t *)magic;
     engine_t *e = ctx->e;
-    if (prack && sip && sip->sip_rack) {
+    if (!prack || !sip) {
+        /* reliable_flush on final response or timeout: keep rel linked so
+         * a late PRACK arriving after 2xx still matches (RFC 3262 3), and
+         * do not emit a spurious PRACK event to Erlang. */
+        return 0;
+    }
+    if (sip->sip_rack) {
         uint32_t rseq = sip->sip_rack->ra_response;
         if (ctx->rel_acked && rseq <= ctx->rel_acked) {
+            if (rel) nta_reliable_destroy(rel);
             nta_incoming_treply(prack, SIP_481_NO_TRANSACTION, TAG_END());
             return 0;
         }
         ctx->rel_acked = rseq;
     }
+    if (rel) nta_reliable_destroy(rel);
     uint64_t ph = 0;
-    int body = prack && sip && sip->sip_payload && sip->sip_payload->pl_len > 0;
+    int body = sip->sip_payload && sip->sip_payload->pl_len > 0;
     if (body && ctx->rel_offer == 1) {
         /* the answer to the offer our reliable 1xx made: nta says 200 */
         ctx->rel_offer = 2;
@@ -46,7 +55,7 @@ int prack_cb(nta_reliable_magic_t *magic, nta_reliable_t *rel,
     }
     char *raw = NULL;
     size_t raw_len = 0;
-    msg_t *req = prack ? nta_incoming_getrequest(prack) : NULL;
+    msg_t *req = nta_incoming_getrequest(prack);
     if (req) {
         raw = msg_as_string(e->home, req, NULL, 0, &raw_len);
         msg_destroy(req);

@@ -22,7 +22,10 @@
 
 -export([start/2, branch/1, sdp/3, answer/3, won/3, cancel/2, failed/3]).
 -export([targets/2, ringing/1, failover/1, fail/2, refuse/3]).
--export([winner/1, media/2]).
+-export([
+    winner/1, media/2, monitor_branch/2, demonitor_branch/2, demonitor_all/1
+]).
+-export([prune_queue/2, clear_queue/1]).
 
 -export_type([dest/0]).
 
@@ -46,21 +49,25 @@
 -spec start([dest()], map()) ->
     {wait, map()} | {failed, term(), map()}.
 start(Dests, W0) ->
-    {Branches, Finals} = lists:foldl(
-        fun(#{uri := Uri, bopts := BOpts} = Dest, {Bs, Fs}) ->
+    {Branches, Mons, Finals} = lists:foldl(
+        fun(#{uri := Uri, bopts := BOpts} = Dest, {Bs, Ms, Fs}) ->
             case chappe_sip_uac:start(Uri, BOpts) of
-                {ok, BRef} -> {Bs#{BRef => branch(Dest)}, Fs};
-                {error, Why} -> {Bs, [Why | Fs]}
+                {ok, BRef} ->
+                    Mon = erlang:monitor(process, chappe_sip_uac:pid(BRef)),
+                    {Bs#{BRef => branch(Dest)}, Ms#{Mon => BRef}, Fs};
+                {error, Why} ->
+                    {Bs, Ms, [Why | Fs]}
             end
         end,
-        {#{}, []},
+        {#{}, maps:get(branch_mons, W0, #{}), []},
         Dests
     ),
     W = W0#{
         bref => undefined,
         branches => Branches,
+        branch_mons => Mons,
         rest => [],
-        finals => lists:reverse(Finals)
+        finals => Finals
     },
     case map_size(Branches) of
         0 -> {failed, best(W), W};
@@ -110,9 +117,11 @@ answer(BRef, BMsg, #{branches := Bs} = W) ->
 
 %% BRef answered first: it is the call's B leg, the others are given up.
 -spec won(term(), chappe_sip_dialog:dialog(), map()) -> map().
-won(BRef, BDialog, #{branches := Bs} = W) ->
+won(BRef, BDialog, #{branches := Bs} = W0) ->
     #{answer := Answer, b_sdp := Sdp} = maps:get(BRef, Bs),
-    abandon(maps:keys(maps:remove(BRef, Bs)), [{<<"Reason">>, ?ELSEWHERE}]),
+    Losers = maps:keys(maps:remove(BRef, Bs)),
+    abandon(Losers, [{<<"Reason">>, ?ELSEWHERE}]),
+    W = lists:foldl(fun demonitor_branch/2, W0, Losers),
     W#{
         bref := BRef,
         branches := maps:with([BRef], Bs),
@@ -136,13 +145,14 @@ cancel(#{branches := Bs}, Hdrs) ->
     {wait, map()} | {failed, term(), map()}.
 failed(BRef, Error, #{branches := Bs0, finals := Fs} = W0) ->
     Bs = maps:remove(BRef, Bs0),
-    W = W0#{branches := Bs, finals := Fs ++ [Error]},
+    W1 = prune_queue(BRef, demonitor_branch(BRef, W0)),
+    W = W1#{branches := Bs, finals := [Error | Fs]},
     case {status(Error), map_size(Bs)} of
         {St, _} when St >= 600 ->
             abandon(maps:keys(Bs), []),
-            {failed, best(W), W#{branches := #{}}};
+            {failed, best(W), demonitor_all(clear_queue(W#{branches := #{}}))};
         {_, 0} ->
-            {failed, best(W), W};
+            {failed, best(W), demonitor_all(clear_queue(W))};
         _ ->
             {wait, W}
     end.
@@ -194,9 +204,56 @@ failover(_Other) -> true.
 %% The B leg failed for good: A gets the failure (unless pass_failure is
 %% false) and the call's media is released.
 -spec fail(term(), map()) -> {error, term()}.
-fail(Error, #{res := Res, opts := Opts, media := M}) ->
+fail(Error, #{res := Res, opts := Opts, media := M} = W) ->
+    _ = demonitor_all(clear_queue(W)),
     _ = chappe_sip_b2b_media:stop(M),
     handle_b_failure(Res, Error, Opts).
+
+-spec monitor_branch(chappe_sip_uac:uac_ref(), map()) -> map().
+monitor_branch(BRef, #{branch_mons := Mons} = W) ->
+    Mon = erlang:monitor(process, chappe_sip_uac:pid(BRef)),
+    W#{branch_mons := Mons#{Mon => BRef}}.
+
+-spec demonitor_branch(chappe_sip_uac:uac_ref(), map()) -> map().
+demonitor_branch(BRef, #{branch_mons := Mons} = W) ->
+    Mons1 = maps:fold(
+        fun
+            (Mon, Ref, Acc) when Ref =:= BRef ->
+                erlang:demonitor(Mon, [flush]),
+                Acc;
+            (Mon, Ref, Acc) ->
+                Acc#{Mon => Ref}
+        end,
+        #{},
+        Mons
+    ),
+    W#{branch_mons := Mons1};
+demonitor_branch(_BRef, W) ->
+    W.
+
+-spec demonitor_all(map()) -> map().
+demonitor_all(W0) ->
+    _ = [
+        erlang:demonitor(Mon, [flush])
+     || Mon <- maps:keys(maps:get(branch_mons, W0, #{}))
+    ],
+    _ =
+        case maps:get(owner_mon, W0, undefined) of
+            undefined -> ok;
+            OMon -> erlang:demonitor(OMon, [flush])
+        end,
+    W0#{branch_mons => #{}, owner_mon => undefined}.
+
+-spec clear_queue(map()) -> map().
+clear_queue(W) ->
+    W#{queue => queue:new(), queue_len => 0}.
+
+-spec prune_queue(term(), map()) -> map().
+prune_queue(BRef, #{queue := Q, queue_len := Len} = W) when Len > 0 ->
+    Q1 = queue:filter(fun({Ref, _}) -> Ref =/= BRef end, Q),
+    W#{queue := Q1, queue_len := queue:len(Q1)};
+prune_queue(_BRef, W) ->
+    W.
 
 %% The call cannot start, before any media or leg exists: A is answered as
 %% for a target that cannot be called.
@@ -249,7 +306,8 @@ flush(BRef) ->
     end.
 
 %% the best of the finals; failures below SIP alone stay as they are
-best(#{finals := Finals}) ->
+best(#{finals := RevFinals}) ->
+    Finals = lists:reverse(RevFinals),
     case [E || #chappe_sip_error{} = E <- Finals] of
         [] ->
             hd(Finals);

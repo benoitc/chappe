@@ -280,7 +280,8 @@ established(info, {chappe_sip_engine_restart, _}, #data{txn = TxnH} = D) ->
 established(info, _Other, D) ->
     {keep_state, D}.
 
-terminate(_Reason, _State, D) ->
+terminate(_Reason, _State, #data{prack_txns = PTxns} = D) ->
+    _ = [chappe_sip_engine:finish_txn(PTxn) || PTxn <- PTxns],
     _ = chappe_sip_uac_early:end_early(undefined, D),
     ok.
 
@@ -335,6 +336,9 @@ response(Status, Msg, D) ->
     %% non-2xx final (includes 486, 603, 480, and 401/407 without auth)
     fail(sip_error(Status, Msg), D).
 
+provisional(_Status, _Msg, #data{abandoned = true} = D) ->
+    %% Do not acknowledge or relay provisionals once the UAC is abandoned.
+    {keep_state, D};
 provisional(Status, Msg, D) ->
     case chappe_sip_uac_early:reliable(Status, Msg, D) of
         drop ->

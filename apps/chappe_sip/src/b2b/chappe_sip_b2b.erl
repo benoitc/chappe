@@ -327,11 +327,31 @@ create_b2bua(Req, Res, Uri, Opts) ->
         chappe_sip_b2b_hdr:valid_from(Opts) andalso
             chappe_sip_call:valid_opts(Opts) andalso
             chappe_sip_b2b_transfer:valid(Opts) andalso
+            valid_prack_opts(Opts) andalso
             is_boolean(maps:get(conference, Opts, false)) andalso
             is_boolean(maps:get(prefer_wideband, Opts, false))
     of
         true -> check_music(Req, Res, Uri, Opts);
         false -> chappe_sip_b2b_fork:refuse(Res, badarg, Opts)
+    end.
+
+valid_prack_opts(Opts) ->
+    valid_pos_opt(max_reliable_provisionals, Opts) andalso
+        valid_pos_opt(prack_timeout, Opts) andalso
+        valid_owner_opt(Opts).
+
+valid_pos_opt(Key, Opts) ->
+    case maps:find(Key, Opts) of
+        error -> true;
+        {ok, N} when is_integer(N), N > 0 -> true;
+        _ -> false
+    end.
+
+valid_owner_opt(Opts) ->
+    case maps:find(owner, Opts) of
+        error -> true;
+        {ok, Pid} when is_pid(Pid) -> true;
+        _ -> false
     end.
 
 check_music(Req, Res, Uri, Opts) ->
@@ -564,6 +584,20 @@ start_b(Req, Res, {Fork, Dests}, Opts, LateOffer, M) ->
         },
         maps:with(?B_UAC_OPTS, Opts)
     ),
+    W = init_wait(Fork, Req, Res, Opts, BOpts, ARel, M),
+    Dests1 = [D#{bopts => dest_bopts(D, BOpts)} || D <- Dests],
+    case Fork of
+        serial ->
+            attempt(Dests1, W);
+        parallel ->
+            fork_next(
+                chappe_sip_b2b_fork:start(
+                    Dests1, chappe_sip_b2b_fork:ringing(W)
+                )
+            )
+    end.
+
+init_wait(Fork, Req, Res, Opts, BOpts, ARel, M) ->
     %% pre-choose the A-leg dialog tag so relayed provisionals and the
     %% final 2xx share one To-tag (otherwise nta auto-tags the first
     %% provisional and the leg tag never matches); an earlier attempt on
@@ -581,25 +615,20 @@ start_b(Req, Res, {Fork, Dests}, Opts, LateOffer, M) ->
         arel => ARel,
         %% a reliable 1xx to A not PRACKed yet: {true, CarriedSdp}
         prack_wait => false,
-        queue => [],
+        prack_deadline => undefined,
+        prack_timeout => prack_timeout(Opts),
+        queue => queue:new(),
+        queue_len => 0,
+        max_queue => max_reliable_provisionals(Opts),
+        branch_mons => #{},
+        owner_mon => monitor_owner(Opts),
         media => M,
         %% an UPDATE relayed in the early dialogs, waiting for its answer
         early_up => undefined,
-        %% the finals of the branches that failed, in arrival order
+        %% the finals of the branches that failed, in reverse arrival order
         finals => []
     },
-    W = maps:merge(W0, maps:with([aleg, acseq], A)),
-    Dests1 = [D#{bopts => dest_bopts(D, BOpts)} || D <- Dests],
-    case Fork of
-        serial ->
-            attempt(Dests1, W);
-        parallel ->
-            fork_next(
-                chappe_sip_b2b_fork:start(
-                    Dests1, chappe_sip_b2b_fork:ringing(W)
-                )
-            )
-    end.
+    maps:merge(W0, maps:with([aleg, acseq], A)).
 
 not_call_ref(Hdrs) ->
     Name = chappe_sip_lib:lower(chappe_sip_call:header()),
@@ -625,10 +654,14 @@ dest_bopts(#{opts := BranchOpts, sdp := Sdp}, #{headers := Hdrs} = BOpts) ->
 
 %% Call the next target. Timer C: B may ring as long as it keeps sending
 %% provisionals, each one restarting the timer.
-attempt([#{uri := Uri, bopts := BOpts} = Dest | Rest], W) ->
+attempt([#{uri := Uri, bopts := BOpts} = Dest | Rest], W0) ->
+    W = chappe_sip_b2b_fork:clear_queue(W0),
     case chappe_sip_uac:start(Uri, BOpts) of
         {ok, BRef} ->
-            b2b_wait((chappe_sip_b2b_fork:ringing(W))#{
+            W1 = chappe_sip_b2b_fork:monitor_branch(
+                BRef, chappe_sip_b2b_fork:ringing(W)
+            ),
+            b2b_wait(W1#{
                 bref => BRef,
                 branches => #{BRef => chappe_sip_b2b_fork:branch(Dest)},
                 rest => Rest
@@ -672,13 +705,48 @@ restart_timer_c(BMsg, #{timer_c := TimerC} = W) ->
             W#{deadline := erlang:monotonic_time(millisecond) + TimerC}
     end.
 
-b2b_wait(#{res := Res, branches := Branches, deadline := Deadline} = W) ->
+max_reliable_provisionals(Opts) ->
+    maps:get(
+        max_reliable_provisionals,
+        Opts,
+        chappe_sip_config:get(b2b_max_reliable_provisionals)
+    ).
+
+prack_timeout(Opts) ->
+    maps:get(
+        prack_timeout, Opts, chappe_sip_config:get(b2b_prack_timeout_ms)
+    ).
+
+monitor_owner(#{owner := Pid}) when is_pid(Pid), Pid =/= self() ->
+    erlang:monitor(process, Pid);
+monitor_owner(_Opts) ->
+    undefined.
+
+wait_timeout(#{deadline := Deadline, prack_deadline := undefined}) ->
+    max(0, Deadline - erlang:monotonic_time(millisecond));
+wait_timeout(#{deadline := Deadline, prack_deadline := PrackDeadline}) ->
+    max(0, min(Deadline, PrackDeadline) - erlang:monotonic_time(millisecond)).
+
+b2b_wait(
+    #{
+        res := Res,
+        branches := Branches,
+        branch_mons := BranchMons,
+        owner_mon := OwnerMon
+    } = W
+) ->
     keep_a_side(W),
     ATxn = chappe_sip_res:req_txn(Res),
     ALeg = maps:get(aleg, W, none),
     receive
         {chappe_sip_uac, BRef, Event} when is_map_key(BRef, Branches) ->
             b_event(BRef, Event, W);
+        {'DOWN', OwnerMon, process, _Pid, _Reason} when
+            OwnerMon =/= undefined
+        ->
+            abort_b2b(owner_down, 487, <<"Request Terminated">>, W);
+        {'DOWN', Mon, process, _Pid, Reason} when is_map_key(Mon, BranchMons) ->
+            branch_down(Mon, Reason, W);
         {chappe_sip_dialog, BEarly, update, UReq, URes} ->
             %% an UPDATE in an early dialog of B (of a branch, when forking)
             b2b_wait(
@@ -697,31 +765,58 @@ b2b_wait(#{res := Res, branches := Branches, deadline := Deadline} = W) ->
         {chappe_sip_prack, ATxn, _Raw} ->
             %% A acknowledged our reliable 1xx: the next one may go, or the
             %% 2xx that waited for it
-            pracked(W#{prack_wait := false});
+            pracked(W#{prack_wait := false, prack_deadline := undefined});
         {chappe_sip_prack, ATxn, _Raw, PrackH} ->
             %% an offer in A's PRACK (RFC 3262 5) is not carried to a
             %% ringing B: refuse it, the 1xx is acknowledged all the same
             _ = chappe_sip_res:send(
                 chappe_sip_res:prack_res(Res, PrackH), 488, #{}
             ),
-            pracked(W#{prack_wait := false});
+            pracked(W#{prack_wait := false, prack_deadline := undefined});
         {chappe_sip_cancel, ATxn, CancelReq} ->
             %% RFC 3326 2: the CANCEL to B carries A's Reason
             cancel_b(W, chappe_sip_b2b_hdr:reason_headers(CancelReq)),
+            _ = chappe_sip_b2b_fork:demonitor_all(
+                chappe_sip_b2b_fork:clear_queue(W)
+            ),
             _ = chappe_sip_res:send(Res, 487, #{
                 reason => <<"Request Terminated">>
             }),
             _ = chappe_sip_b2b_media:stop(maps:get(media, W)),
             {error, cancelled}
-    after max(0, Deadline - erlang:monotonic_time(millisecond)) ->
-        %% Timer C fired (RFC 3261 16.8): CANCEL B (every branch), A gets a
-        %% 408 unless pass_failure is false
-        cancel_b(W, []),
-        _ =
-            maps:get(pass_failure, maps:get(opts, W), true) andalso
-                chappe_sip_res:send(Res, 408, #{reason => <<"Request Timeout">>}),
-        _ = chappe_sip_b2b_media:stop(maps:get(media, W)),
-        {error, timeout}
+    after wait_timeout(W) ->
+        on_wait_timeout(W)
+    end.
+
+on_wait_timeout(#{prack_deadline := PD, queue_len := Len} = W) when
+    is_integer(PD)
+->
+    case erlang:monotonic_time(millisecond) >= PD of
+        true ->
+            chappe_sip_metrics:b2b_overflow(prack_timeout),
+            notify({b_prack_timeout, #{queued => Len}}, W),
+            abort_b2b(prack_timeout, 504, <<"Server Time-out">>, W);
+        false ->
+            abort_b2b(timeout, 408, <<"Request Timeout">>, W)
+    end;
+on_wait_timeout(W) ->
+    abort_b2b(timeout, 408, <<"Request Timeout">>, W).
+
+abort_b2b(Reason, Status, Phrase, #{res := Res, opts := Opts} = W) ->
+    cancel_b(W, []),
+    _ = chappe_sip_b2b_fork:demonitor_all(chappe_sip_b2b_fork:clear_queue(W)),
+    _ =
+        maps:get(pass_failure, Opts, true) andalso
+            chappe_sip_res:send(Res, Status, #{reason => Phrase}),
+    _ = chappe_sip_b2b_media:stop(maps:get(media, W)),
+    {error, Reason}.
+
+branch_down(Mon, Reason, #{branch_mons := Mons, branches := Bs} = W0) ->
+    {BRef, Mons1} = maps:take(Mon, Mons),
+    W1 = W0#{branch_mons := Mons1},
+    case is_map_key(BRef, Bs) of
+        true -> b_failed(BRef, {uac_down, Reason}, W1);
+        false -> b2b_wait(W1)
     end.
 
 %% an event of the UAC of a branch; the notify process hears of B's
@@ -737,13 +832,22 @@ b_event(_BRef, {early_dialog, D}, W) ->
     b2b_wait(W#{bearly := D});
 b_event(BRef, {provisional, BMsg}, W) ->
     notify({b_provisional, BMsg}, W),
-    b2b_wait(
-        provisional(
-            BRef,
-            BMsg,
-            chappe_sip_b2b_fork:sdp(BRef, BMsg, restart_timer_c(BMsg, W))
-        )
-    );
+    W1 = chappe_sip_b2b_fork:sdp(BRef, BMsg, restart_timer_c(BMsg, W)),
+    case provisional(BRef, BMsg, W1) of
+        {ok, W2} ->
+            b2b_wait(W2);
+        {overflow, #{queue_len := Len, max_queue := Max} = W2} ->
+            chappe_sip_metrics:b2b_overflow(reliable_provisional),
+            notify(
+                {b_provisional_overflow, #{queued => Len, limit => Max}}, W2
+            ),
+            abort_b2b(
+                reliable_provisional_overflow,
+                500,
+                <<"Server Internal Error">>,
+                W2
+            )
+    end;
 b_event(BRef, {answer, BMsg}, W) ->
     b2b_wait(
         chappe_sip_b2b_fork:answer(
@@ -769,22 +873,30 @@ cancel_b(#{fork := serial, bref := BRef}, Hdrs) ->
 cancel_b(W, Hdrs) ->
     chappe_sip_b2b_fork:cancel(W, Hdrs).
 
-%% RFC 3262 3: a 2xx waits for the PRACK of a reliable 1xx carrying SDP
+%% RFC 3262 3: a 2xx waits for the PRACK of a reliable 1xx carrying SDP;
+%% once a final response is ready, queued provisionals are discarded and
+%% never relayed after the 2xx.
 answered(#{prack_wait := {true, true}} = W) ->
-    b2b_wait(W);
+    b2b_wait(chappe_sip_b2b_fork:clear_queue(W));
 answered(#{ready := BDialog} = W) ->
-    answer_a(W, BDialog).
+    W1 = chappe_sip_b2b_fork:demonitor_all(chappe_sip_b2b_fork:clear_queue(W)),
+    answer_a(W1, BDialog).
 
-pracked(#{queue := [{BRef, Next} | Rest]} = W) ->
-    b2b_wait(
-        send_provisional(
-            Next, chappe_sip_b2b_fork:media(BRef, W#{queue := Rest})
-        )
-    );
-pracked(#{ready := undefined} = W) ->
-    b2b_wait(W);
+pracked(#{ready := BDialog} = W) when BDialog =/= undefined ->
+    answered(W);
+pracked(#{queue := Q, queue_len := Len, branches := Bs} = W) when Len > 0 ->
+    {{value, {BRef, Next}}, Rest} = queue:out(Q),
+    W1 = W#{queue := Rest, queue_len := Len - 1},
+    case is_map_key(BRef, Bs) of
+        true ->
+            b2b_wait(
+                send_provisional(Next, chappe_sip_b2b_fork:media(BRef, W1))
+            );
+        false ->
+            pracked(W1)
+    end;
 pracked(W) ->
-    answered(W).
+    b2b_wait(W).
 
 %% B may hang up the moment it has our ACK, before A is answered: A still
 %% gets the 2xx, and relay/2 then passes B's BYE (and its Reason) on
@@ -930,33 +1042,48 @@ destroy_quietly(Dialog, Hdrs) ->
 %% failure below SIP (RFC 3263 4.3 treats a 503 the same way). A fork
 %% waits for its last branch, or a 6xx (RFC 3261 16.7 step 5), then
 %% answers A with the best final (16.7 step 6).
-b_failed(_BRef, SipError, #{fork := serial, rest := [_ | _] = Rest} = W) ->
+b_failed(BRef, SipError, #{fork := serial, rest := [_ | _] = Rest} = W0) ->
+    W = chappe_sip_b2b_fork:demonitor_branch(BRef, W0),
     case chappe_sip_b2b_fork:failover(SipError) of
         true -> attempt(Rest, W);
         false -> chappe_sip_b2b_fork:fail(SipError, W)
     end;
-b_failed(_BRef, SipError, #{fork := serial} = W) ->
-    chappe_sip_b2b_fork:fail(SipError, W);
+b_failed(BRef, SipError, #{fork := serial} = W) ->
+    chappe_sip_b2b_fork:fail(
+        SipError, chappe_sip_b2b_fork:demonitor_branch(BRef, W)
+    );
 b_failed(BRef, SipError, W) ->
     fork_next(chappe_sip_b2b_fork:failed(BRef, SipError, W)).
 
 %% ---- provisionals ----
 
-provisional(BRef, BMsg, #{opts := Opts} = W) ->
+provisional(
+    BRef,
+    BMsg,
+    #{opts := Opts, queue := Q, queue_len := Len, max_queue := Max} = W
+) ->
     case
         maps:get(pass_provisional_responses, Opts, true) andalso
             chappe_sip_msg:status(BMsg) =/= 100
     of
         false ->
             % never relay 100 Trying
-            W;
+            {ok, W};
         true ->
             case {reliable(BMsg, W), maps:get(prack_wait, W)} of
-                {true, {true, _}} ->
+                {true, {true, _}} when Len < Max ->
                     %% RFC 3262 3: one unacknowledged reliable 1xx at a time
-                    W#{queue := maps:get(queue, W) ++ [{BRef, BMsg}]};
+                    {ok, W#{
+                        queue := queue:in({BRef, BMsg}, Q),
+                        queue_len := Len + 1
+                    }};
+                {true, {true, _}} ->
+                    {overflow, W};
                 _ ->
-                    send_provisional(BMsg, chappe_sip_b2b_fork:media(BRef, W))
+                    {ok,
+                        send_provisional(
+                            BMsg, chappe_sip_b2b_fork:media(BRef, W)
+                        )}
             end
     end.
 
@@ -989,8 +1116,16 @@ send_provisional(BMsg, #{req := Req, res := Res, atag := ATag} = W0) ->
         reliable => Reliable
     }),
     case Reliable of
-        true -> W1#{prack_wait := {true, Body =/= <<>>}};
-        false -> W1
+        true ->
+            PrackDeadline =
+                erlang:monotonic_time(millisecond) +
+                    maps:get(prack_timeout, W1),
+            W1#{
+                prack_wait := {true, Body =/= <<>>},
+                prack_deadline := PrackDeadline
+            };
+        false ->
+            W1
     end.
 
 %% early media SDP goes through the hook and the anchor as B's answer; a
