@@ -15,6 +15,13 @@ says how apps are released.
   rejects queue overflow deterministically with 500 plus a bounded metric
   and event, and releases queued provisionals and branch monitors on final
   response, CANCEL, owner death, or UAC child failure.
+- Event publication agents (`chappe_sip_publisher`) now buffer pending
+  modifications in a bounded O(1) queue (`publisher_max_queue`, default 16)
+  with synchronous admission and body-size checks (`publisher_max_body_size`,
+  default 65536 bytes), rejecting excess updates with `{error, overloaded}`
+  or `{error, body_too_large}` while preserving the RFC 3903 Section 4
+  single-in-flight PUBLISH rule, superseding queued updates on `unpublish/1`
+  or owner exit, and clearing pending state on failure.
 
 ## [0.4.0] - 2026-12-15
 
