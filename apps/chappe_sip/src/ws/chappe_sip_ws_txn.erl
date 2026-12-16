@@ -238,12 +238,23 @@ find_rel(Flow, CallId, CSeq, RSeq, S) ->
     #state{}.
 add_ctxn(TxnH, Flow, Branch, Pid, Req, S) ->
     TRef = start_timer(ws_client_txn_timeout_ms, {ctxn_b, TxnH}),
+    Uac =
+        case chappe_sip_msg:parse(Req) of
+            {ok, M} ->
+                case chappe_sip_ws_msg:via_values(M) of
+                    [_] -> true;
+                    _ -> false
+                end;
+            _ ->
+                true
+        end,
     Ct = #{
         flow => Flow,
         branch => Branch,
         pid => Pid,
         req => Req,
         method => chappe_sip_ws_msg:request_method(Req),
+        uac => Uac,
         timer => TRef,
         prov => false,
         final => false,

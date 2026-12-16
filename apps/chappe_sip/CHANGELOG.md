@@ -8,6 +8,12 @@ says how apps are released.
 
 ### Fixed
 
+- Client transports (both the native `nta` transport and the WebSocket
+  transport) now verify the top `Via` `sent-by` host, port, and protocol
+  before matching SIP responses to client transactions, and discard
+  responses carrying more than one `Via` header value on UAC transactions
+  while keeping multi-`Via` responses working for proxied transactions
+  (RFC 3261 Sections 8.1.3.3, 17.1.3, and 18.1.2).
 - B2BUA reliable provisional response relay now buffers B-side reliable 1xx
   responses in a bounded O(1) FIFO queue (`b2b_max_reliable_provisionals`,
   default 16) preserving RFC 3262 Section 3 RSeq order, enforces the

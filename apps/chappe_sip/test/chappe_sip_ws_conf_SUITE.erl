@@ -33,6 +33,7 @@
     deadline_500/1,
     ws_only_node_sheds/1,
     timer_b/1,
+    response_via_sent_by_and_multi_via/1,
     timer_c_cancels_and_acks/1,
     cancel_held_until_provisional/1,
     unacked_2xx_byes/1,
@@ -78,6 +79,7 @@ all() ->
         deadline_500,
         ws_only_node_sheds,
         timer_b,
+        response_via_sent_by_and_multi_via,
         timer_c_cancels_and_acks,
         cancel_held_until_provisional,
         unacked_2xx_byes,
@@ -559,6 +561,68 @@ timer_b(_Config) ->
     receive
         {chappe_sip_op, TxnH, {error, timeout}} -> ok
     after 3000 -> ct:fail(no_timer_b)
+    end,
+    ws:close(C, 1000).
+
+%% RFC 3261 18.1.2, 17.1.3, 8.1.3.3 over WebSocket: discard responses with
+%% mismatched Via sent-by, mismatched CSeq method, or extra Via headers on
+%% a UAC request, while accepting the valid single-Via response.
+%% req: R3261-353 R3261-047
+response_via_sent_by_and_multi_via(_Config) ->
+    {_EP, WP} = start(),
+    {C, Flow} = ws_ua(WP),
+    {ok, TxnH} = chappe_sip_engine:send_request(
+        {ws, Flow}, out_invite(<<"via-ws@ct">>), self()
+    ),
+    Inv = recv_ws_method(<<"INVITE">>),
+    OrigVia = top_via(Inv),
+    Br = top_branch(Inv),
+    R486 = resp(Inv, 486, <<"bad">>),
+    %% Wrong sent-by host
+    ws:send(
+        C,
+        {text,
+            binary:replace(
+                R486,
+                <<"Via: ", OrigVia/binary>>,
+                <<"Via: SIP/2.0/WS evil.invalid;branch=", Br/binary>>
+            )}
+    ),
+    %% Wrong sent-by port
+    ws:send(
+        C,
+        {text,
+            binary:replace(
+                R486,
+                <<"Via: ", OrigVia/binary>>,
+                <<"Via: SIP/2.0/WS chappe.invalid:9999;branch=", Br/binary>>
+            )}
+    ),
+    %% Extra Via value on UAC response
+    ws:send(
+        C,
+        {text,
+            binary:replace(
+                R486,
+                <<"Via: ", OrigVia/binary, "\r\n">>,
+                <<"Via: ", OrigVia/binary,
+                    "\r\nVia: SIP/2.0/WS other.invalid;branch=z9hG4bKextra\r\n">>
+            )}
+    ),
+    %% Wrong CSeq method on matching branch
+    ws:send(
+        C,
+        {text, binary:replace(R486, <<"1 INVITE\r\n">>, <<"1 INFO\r\n">>)}
+    ),
+    receive
+        {chappe_sip_response, TxnH, #{status := BadSt}, _} ->
+            ct:fail({accepted_bad_ws_response, BadSt})
+    after 400 -> ok
+    end,
+    ws:send(C, {text, resp(Inv, 200, <<"oktag">>)}),
+    receive
+        {chappe_sip_response, TxnH, #{status := 200}, _} -> ok
+    after 3000 -> ct:fail(no_200)
     end,
     ws:close(C, 1000).
 

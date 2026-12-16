@@ -380,9 +380,21 @@ int stray_cb(nta_agent_magic_t *magic, nta_agent_t *agent,
         sip->sip_status->st_status >= 200 &&
         sip->sip_status->st_status < 300 && sip->sip_cseq &&
         sip->sip_cseq->cs_method == sip_method_invite && sip->sip_via &&
-        sip->sip_via->v_branch) {
+        sip->sip_via->v_branch && sip->sip_via->v_next) {
+        sip_via_t const *v = sip->sip_via;
+        const char *vp =
+            (v->v_port && v->v_port[0])
+                ? v->v_port
+                : ((v->v_protocol &&
+                    su_casematch(v->v_protocol, sip_transport_tls))
+                       ? "5061"
+                       : "5060");
         for (obj_ctx_t *c = e->px_head; c; c = c->px_next) {
-            if (!su_casematch(c->px_branch, sip->sip_via->v_branch)) continue;
+            if (!su_casematch(c->px_branch, v->v_branch)) continue;
+            if (c->px_host[0] &&
+                (!v->v_host || !su_casematch(c->px_host, v->v_host) ||
+                 !su_strmatch(c->px_port, vp)))
+                continue;
             size_t raw_len = 0;
             char *raw = msg_as_string(e->home, msg, NULL, 0, &raw_len);
             struct resp_ev r = {c->h, sip->sip_status->st_status, raw,

@@ -65,6 +65,7 @@
     answer_in_first_sdp/1,
     non_invite_retransmits/1,
     response_matching/1,
+    response_via_sent_by_and_multi_via/1,
     invite_timeout/1,
     offer_in_2xx_rejected/1,
     uac_first_remote_cseq/1,
@@ -153,6 +154,7 @@ groups() ->
             answer_in_first_sdp,
             non_invite_retransmits,
             response_matching,
+            response_via_sent_by_and_multi_via,
             offer_in_2xx_rejected,
             uac_first_remote_cseq,
             uac_tagless_2xx,
@@ -893,6 +895,52 @@ response_matching(Config) ->
         {chappe_sip_uac, Ref, {response, Early}} ->
             ct:fail({taken, chappe_sip_msg:status(Early)})
     after 1000 -> ok
+    end,
+    send(Sock, EP, response(Opt, 200, #{to_tag => tag()})),
+    {ok, Resp} = chappe_sip_uac:await_response(Ref, 3000),
+    ?assertEqual(200, chappe_sip_msg:status(Resp)).
+
+%% RFC 3261 18.1.2, 17.1.3, 8.1.3.3: discard responses whose top Via
+%% sent-by does not match ours (host or port) and multi-Via responses
+%% to a UAC request, while accepting the matching single-Via response.
+%% req: R3261-353 R3261-047
+response_via_sent_by_and_multi_via(Config) ->
+    {EP, Sock} = {?config(ep, Config), ?config(sock, Config)},
+    {ok, Ref} = chappe_sip:request(callee(Sock), #{
+        method => <<"OPTIONS">>,
+        notify => self()
+    }),
+    {Opt, _} = recv(Sock, {method, <<"OPTIONS">>}, 3000),
+    OrigVia = top_via(Opt),
+    Branch = via_branch(Opt),
+    Base486 = response(Opt, 486, #{to_tag => tag()}),
+    %% Wrong sent-by host with matching branch
+    WrongHost = binary:replace(
+        Base486,
+        <<"Via: ", OrigVia/binary>>,
+        <<"Via: SIP/2.0/UDP 198.51.100.1:", (integer_to_binary(EP))/binary,
+            ";branch=", Branch/binary>>
+    ),
+    send(Sock, EP, WrongHost),
+    %% Wrong sent-by port with matching branch
+    WrongPort = binary:replace(
+        Base486,
+        <<"Via: ", OrigVia/binary>>,
+        <<"Via: SIP/2.0/UDP 127.0.0.1:9;branch=", Branch/binary>>
+    ),
+    send(Sock, EP, WrongPort),
+    %% Matching sent-by and branch, but two Via values on a UAC response
+    TwoVias = binary:replace(
+        Base486,
+        <<"Via: ", OrigVia/binary, "\r\n">>,
+        <<"Via: ", OrigVia/binary,
+            "\r\nVia: SIP/2.0/UDP 198.51.100.2:5060;branch=z9hG4bKextra\r\n">>
+    ),
+    send(Sock, EP, TwoVias),
+    receive
+        {chappe_sip_uac, Ref, {response, Bad}} ->
+            ct:fail({accepted_bad_via_response, chappe_sip_msg:status(Bad)})
+    after 600 -> ok
     end,
     send(Sock, EP, response(Opt, 200, #{to_tag => tag()})),
     {ok, Resp} = chappe_sip_uac:await_response(Ref, 3000),
