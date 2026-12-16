@@ -262,6 +262,24 @@ send_dtmf_rfc4733(_Config) ->
         Pkts
     ),
     ?assertEqual([<<"4">>, <<"2">>, <<"#">>], lists:reverse(Digits)),
+    %% Overflow and bad option enforcement on live endpoint.
+    ?assertEqual(
+        {error, {bad_option, dtmf_max_queue}},
+        chappe_audio:endpoint(#{rate => 8000, dtmf_max_queue => 0})
+    ),
+    {ok, Ep2} = chappe_audio:endpoint(#{
+        rate => 8000, remote => {?LO, PeerPort}, dtmf_max_queue => 4
+    }),
+    ok = chappe_audio_ep:set_mute(Ep2, write, true),
+    ok = chappe_audio_ep:send_dtmf(Ep2, <<"1234">>),
+    ?assertEqual(
+        {error, buffer_full}, chappe_audio_ep:send_dtmf(Ep2, <<"5">>)
+    ),
+    #{dtmf_queue_len := QLen} = chappe_audio_ep:info(Ep2),
+    ?assert(QLen =< 4),
+    {message_queue_len, MqLen} = process_info(Ep2, message_queue_len),
+    ?assert(MqLen < 10),
+    ok = chappe_audio_ep:stop(Ep2),
     ok = chappe_audio_ep:stop(Ep),
     gen_udp:close(PeerSock).
 

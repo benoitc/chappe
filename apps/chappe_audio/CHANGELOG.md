@@ -6,6 +6,13 @@ says how apps are released.
 
 ## [Unreleased]
 
+### Fixed
+
+- `chappe_audio_dtmf` and `chappe_audio_ep` now cap queued outbound RFC 4733
+  DTMF digits at `dtmf_max_queue` (default 64, checked before allocating
+  input iodata, returning `{error, buffer_full}` on overflow) and cap
+  `duration_ms` and `gap_ms` at 5000 ms.
+
 ## [0.2.0] - 2026-12-15
 
 ### Breaking

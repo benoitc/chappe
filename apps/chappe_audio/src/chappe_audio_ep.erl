@@ -61,7 +61,8 @@
     dtmf_pt => 0..127 | undefined,
     remote => addr() | undefined,
     tag => atom(),
-    max_queue => pos_integer()
+    max_queue => pos_integer(),
+    dtmf_max_queue => pos_integer()
 }.
 
 -record(state, {
@@ -229,7 +230,8 @@ init(#{
     dtmf_pt := DtmfPt,
     remote := Remote,
     tag := Tag,
-    max_queue := MaxQ
+    max_queue := MaxQ,
+    dtmf_max_queue := DtmfMaxQ
 }) ->
     case chappe_audio_ep_rtp:open_socket(Ip, Ports, ?SOCKET_ACTIVE) of
         {ok, Sock, Port} ->
@@ -257,7 +259,7 @@ init(#{
                 media = chappe_audio_ep_media:new(Rate),
                 dtmf = #{
                     rx => chappe_audio_dtmf:rx_new(),
-                    tx => chappe_audio_dtmf:tx_new(Rate)
+                    tx => chappe_audio_dtmf:tx_new(Rate, DtmfMaxQ)
                 },
                 flags = #{
                     echo => false,
@@ -274,19 +276,17 @@ handle_call(stop, _From, S) ->
     {stop, normal, ok, S};
 handle_call(port, _From, #state{port = P} = S) ->
     {reply, P, S};
-handle_call(
-    info,
-    _From,
-    #state{
-        port = Port,
-        fmt = Fmt,
-        net = Net,
-        media = M,
-        flags = Flags,
-        stats = Stats
-    } = S
-) ->
-    {reply, chappe_audio_ep_rtp:build_info(Port, Fmt, Net, M, Flags, Stats), S};
+handle_call(info, _From, S) ->
+    Info = chappe_audio_ep_rtp:build_info(
+        S#state.port,
+        S#state.fmt,
+        S#state.net,
+        S#state.media,
+        S#state.flags,
+        S#state.stats
+    ),
+    #{tx := DtmfTx} = S#state.dtmf,
+    {reply, Info#{dtmf_queue_len => chappe_audio_dtmf:tx_queue_len(DtmfTx)}, S};
 handle_call({media, Cmd}, _From, S) ->
     {Reply, S1} = handle_media(Cmd, S),
     {reply, Reply, S1};
