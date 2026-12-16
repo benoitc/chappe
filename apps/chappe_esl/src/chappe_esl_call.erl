@@ -46,7 +46,7 @@
 %% Raw execute on a connection.
 -export([exec/5]).
 %% Call process.
--export([start/1, start/2, stop/1, uuid/1, ref/1, stats/1]).
+-export([start/1, start/2, start_link/1, stop/1, uuid/1, ref/1, stats/1]).
 -export([exec/3, exec/4, api/2, subscribe/2, event_word/1]).
 %% Typed helpers.
 -export([answer/1, playback/2, playback/3, play_and_get_digits/2]).
@@ -225,10 +225,15 @@ start(Conn, Opts) ->
     case check_call_limits(Opts) of
         ok ->
             Owner = maps:get(owner, Opts, self()),
-            gen_server:start(?MODULE, {Conn, Owner, Opts}, []);
+            chappe_esl_sup:start_call({Conn, Owner, Opts});
         {error, _} = Err ->
             Err
     end.
+
+-spec start_link({chappe_esl:conn(), pid(), start_opts()}) ->
+    {ok, call()} | {error, term()}.
+start_link(Args) ->
+    gen_server:start_link(?MODULE, Args, []).
 
 check_call_limits(Opts) ->
     Keys = [max_pending, max_jobs, max_cancelled],

@@ -13,8 +13,17 @@
 %% (chappe_esl_call does): the connection then ends with that process.
 -module(chappe_esl_handler).
 
+-export([start_link/4]).
+
 -callback handle_channel(
     Conn :: pid(),
     Channel :: chappe_esl_event:event(),
     Args :: term()
 ) -> term().
+
+%% Supervisor child entrypoint for one outbound channel handler.
+-spec start_link(pid(), module(), chappe_esl_event:event(), term()) ->
+    {ok, pid()}.
+start_link(Conn, Mod, Channel, Args) ->
+    {ok,
+        proc_lib:spawn_link(fun() -> Mod:handle_channel(Conn, Channel, Args) end)}.
