@@ -237,6 +237,9 @@ auto_answer(options, _Req, D) ->
         {<<"Supported">>, ?SUPPORTED}
     ],
     {200, <<"OK">>, Hdrs, <<>>, D};
+auto_answer(notify, _Req, D) ->
+    %% RFC 6665 4.1.3: an unclaimed in-dialog NOTIFY matches no subscription
+    {481, <<"Subscription Does Not Exist">>, [], <<>>, D};
 auto_answer({method, <<"PRACK">>}, _Req, D) ->
     %% no reliable provisional of ours is pending in a confirmed dialog
     {481, <<"Call/Transaction Does Not Exist">>, [], <<>>, D};

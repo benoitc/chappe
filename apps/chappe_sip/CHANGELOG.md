@@ -8,6 +8,13 @@ says how apps are released.
 
 ### Fixed
 
+- Enforced NOTIFY authorization directly in the subscriber and REFER
+  protocol paths (`chappe_sip_notify_auth`): subscriptions and sent REFERs
+  now support RFC 3261 Section 22.2 Digest challenges (`notify_auth`) or
+  custom verifiers, enforce peer source-IP, flow, and TLS non-downgrade
+  binding by default, verify `Call-ID` and remote tag on out-of-dialog
+  REFER NOTIFYs, and reject unclaimed in-dialog NOTIFYs with 481
+  (RFC 6665 Section 4.1.3).
 - Client transport (`nta`) now discards UDP responses whose `Content-Length`
   exceeds the datagram body (or that fail message framing) instead of
   delivering them to the client transaction (RFC 3261 Section 18.3).

@@ -69,6 +69,11 @@ request(_X, Event, _Req, Res, _S) ->
 default_answer(refer, Res) ->
     _ = chappe_sip_res:send(Res, 603, #{reason => <<"Declined">>}),
     ok;
+default_answer(notify, Res) ->
+    _ = chappe_sip_res:send(Res, 481, #{
+        reason => <<"Subscription Does Not Exist">>
+    }),
+    ok;
 default_answer(_Event, Res) ->
     _ = chappe_sip_res:send(Res, 200, #{reason => <<"OK">>}),
     ok.

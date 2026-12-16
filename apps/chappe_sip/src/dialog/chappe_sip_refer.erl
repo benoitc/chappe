@@ -389,7 +389,11 @@ send(To, Target, Opts) when is_binary(To) ->
 send(D, Target, Opts) ->
     DPid = chappe_sip_dialog:pid(D),
     First = chappe_sip_refer_registry:bump(sent, DPid) =:= 1,
-    Info0 = #{cseq => pending, first => First},
+    Info0 = #{
+        cseq => pending,
+        first => First,
+        auth => chappe_sip_notify_auth:dialog_policy(D, Opts)
+    },
     Owner = maps:get(owner, Opts, self()),
     Id = chappe_sip_refer_registry:add(
         subscriber, {dialog, DPid}, Owner, Info0
@@ -402,13 +406,24 @@ send(D, Target, Opts) ->
 
 send_ood(Uri, Target, Opts) ->
     Tag = chappe_sip_dialog:gen_tag(),
+    CallId = <<
+        (binary:encode_hex(crypto:strong_rand_bytes(8), lowercase))/binary,
+        "@chappe"
+    >>,
     Owner = maps:get(owner, Opts, self()),
-    Info0 = #{cseq => any, first => true},
+    Info0 = #{
+        cseq => any,
+        first => true,
+        call_id => CallId,
+        remote_tag => undefined,
+        auth => chappe_sip_notify_auth:policy(Uri, Opts)
+    },
     Id = chappe_sip_refer_registry:add(subscriber, {tag, Tag}, Owner, Info0),
     UacOpts = (maps:with(
         [to, proxy, contact, contact_params, auth, flow], Opts
     ))#{
         method => <<"REFER">>,
+        call_id => CallId,
         from => <<(from_base(Opts))/binary, ";tag=", Tag/binary>>,
         headers => refer_headers(Target, Opts) ++ tdialog(Opts)
     },
@@ -452,6 +467,14 @@ sent(Id, Info0, Msg) ->
 subscribed(Id, #{cseq := pending} = Info0, Msg, St) ->
     {ok, #{seq := Seq}} = chappe_sip_msg:cseq(Msg),
     ok = chappe_sip_refer_registry:update(Id, Info0#{cseq => Seq}),
+    {ok, Id, #{status => St, subscription => true}};
+subscribed(Id, #{remote_tag := undefined} = Info0, Msg, St) ->
+    case chappe_sip_msg:to_tag(Msg) of
+        Tag when is_binary(Tag) ->
+            ok = chappe_sip_refer_registry:update(Id, Info0#{remote_tag => Tag});
+        _ ->
+            ok
+    end,
     {ok, Id, #{status => St, subscription => true}};
 subscribed(Id, _Info0, _Msg, St) ->
     {ok, Id, #{status => St, subscription => true}}.
