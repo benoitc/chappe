@@ -11,9 +11,11 @@
     rx_new/0,
     rx_packet/3,
     tx_new/1,
+    tx_new/2,
     tx_enqueue/3,
     tx_step/2,
-    tx_active/1
+    tx_active/1,
+    tx_queue_len/1
 ]).
 
 -export_type([rx/0, tx/0, tx_opts/0]).
@@ -24,6 +26,9 @@
 -define(DEFAULT_VOLUME, 10).
 -define(TICK_MS, 20).
 -define(RECENT_LIMIT, 8).
+-define(DEFAULT_MAX_QUEUE, 64).
+-define(MAX_TONE_MS, 5000).
+-define(MAX_GAP_MS, 5000).
 
 -record(rx, {
     %% Recent {Ts, Event} pairs already delivered, preventing duplicate
@@ -49,7 +54,9 @@
     cur = undefined :: #tx_cur{} | undefined,
     queue = queue:new() :: queue:queue({
         0..15, pos_integer(), non_neg_integer(), 0..63
-    })
+    }),
+    queue_len = 0 :: non_neg_integer(),
+    max_queue = ?DEFAULT_MAX_QUEUE :: pos_integer()
 }).
 
 -opaque rx() :: #rx{}.
@@ -108,43 +115,81 @@ rx_packet(_Ts, _Other, Rx) ->
 
 -spec tx_new(pos_integer()) -> tx().
 tx_new(Rate) when is_integer(Rate), Rate > 0 ->
-    #tx{rate = Rate}.
+    MaxQ = application:get_env(
+        chappe_audio, dtmf_max_queue, ?DEFAULT_MAX_QUEUE
+    ),
+    tx_new(Rate, MaxQ).
+
+-spec tx_new(pos_integer(), pos_integer()) -> tx().
+tx_new(Rate, MaxQueue) when
+    is_integer(Rate), Rate > 0, is_integer(MaxQueue), MaxQueue > 0
+->
+    #tx{rate = Rate, max_queue = MaxQueue}.
 
 -spec tx_active(tx()) -> boolean().
-tx_active(#tx{cur = undefined, queue = Q}) ->
-    not queue:is_empty(Q);
+tx_active(#tx{cur = undefined, queue_len = 0}) ->
+    false;
 tx_active(_) ->
     true.
 
+-spec tx_queue_len(tx()) -> non_neg_integer().
+tx_queue_len(#tx{queue_len = Len}) ->
+    Len.
+
 %% Enqueue DTMF digits for RFC 4733 transmission.
--spec tx_enqueue(iodata(), tx_opts(), tx()) -> {ok, tx()} | {error, bad_digits}.
-tx_enqueue(Digits0, Opts, #tx{queue = Q0} = Tx) when is_map(Opts) ->
-    Bin = iolist_to_binary(Digits0),
+%% Checks capacity before allocating or parsing payload data and rejects
+%% overflow with `{error, buffer_full}'.
+-spec tx_enqueue(iodata(), tx_opts(), tx()) ->
+    {ok, tx()} | {error, bad_digits | buffer_full}.
+tx_enqueue(
+    Digits0, Opts, #tx{queue = Q0, queue_len = Len, max_queue = Max} = Tx
+) when
+    is_map(Opts)
+->
+    case safe_iodata_size(Digits0) of
+        error ->
+            {error, bad_digits};
+        N when Len + N > Max ->
+            {error, buffer_full};
+        N ->
+            enqueue_validated(Digits0, N, Opts, Q0, Len, Tx)
+    end;
+tx_enqueue(_, _, _) ->
+    {error, bad_digits}.
+
+safe_iodata_size(Data) ->
+    try
+        iolist_size(Data)
+    catch
+        error:badarg -> error
+    end.
+
+enqueue_validated(Digits0, N, Opts, Q0, Len, Tx) ->
     DurMs = maps:get(duration_ms, Opts, ?DEFAULT_TONE_MS),
     GapMs = maps:get(gap_ms, Opts, ?DEFAULT_GAP_MS),
     Vol = maps:get(volume, Opts, ?DEFAULT_VOLUME),
     case
         is_integer(DurMs) andalso DurMs >= ?TICK_MS andalso
+            DurMs =< ?MAX_TONE_MS andalso
             is_integer(GapMs) andalso GapMs >= 0 andalso
+            GapMs =< ?MAX_GAP_MS andalso
             is_integer(Vol) andalso Vol >= 0 andalso Vol =< 63
     of
         true ->
-            case parse_digits(Bin, []) of
+            case parse_digits(iolist_to_binary(Digits0), []) of
                 {ok, Events} ->
                     Q1 = lists:foldl(
                         fun(Ev, Q) -> queue:in({Ev, DurMs, GapMs, Vol}, Q) end,
                         Q0,
                         Events
                     ),
-                    {ok, Tx#tx{queue = Q1}};
+                    {ok, Tx#tx{queue = Q1, queue_len = Len + N}};
                 error ->
                     {error, bad_digits}
             end;
         false ->
             {error, bad_digits}
-    end;
-tx_enqueue(_, _, _) ->
-    {error, bad_digits}.
+    end.
 
 parse_digits(<<>>, Acc) ->
     {ok, lists:reverse(Acc)};
@@ -158,7 +203,9 @@ parse_digits(<<C, Rest/binary>>, Acc) ->
 %% Returns none (idle or in inter-digit gap) or {packet, StartTs, M, Payload}.
 -spec tx_step(non_neg_integer(), tx()) ->
     {none | {packet, non_neg_integer(), 0 | 1, binary()}, tx()}.
-tx_step(NowTs, #tx{cur = undefined, queue = Q, rate = Rate} = Tx) ->
+tx_step(
+    NowTs, #tx{cur = undefined, queue = Q, queue_len = Len, rate = Rate} = Tx
+) ->
     case queue:out(Q) of
         {empty, _} ->
             {none, Tx};
@@ -176,7 +223,9 @@ tx_step(NowTs, #tx{cur = undefined, queue = Q, rate = Rate} = Tx) ->
                 step_units = Rate div 50,
                 volume = Vol
             },
-            tx_step(NowTs, Tx#tx{cur = Cur, queue = Q1})
+            tx_step(NowTs, Tx#tx{
+                cur = Cur, queue = Q1, queue_len = max(0, Len - 1)
+            })
     end;
 tx_step(_NowTs, #tx{cur = #tx_cur{ticks_left = T} = C} = Tx) when T > 0 ->
     Dur1 = min(16#FFFF, C#tx_cur.dur_units + C#tx_cur.step_units),

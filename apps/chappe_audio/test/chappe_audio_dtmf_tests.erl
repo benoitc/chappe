@@ -83,6 +83,43 @@ tx_rfc4733_packets_test() ->
     ),
     ?assertEqual([<<"1">>, <<"#">>], lists:reverse(Digits)).
 
+%% req: R4733-TX-1
+tx_queue_bound_and_reclaim_test() ->
+    Tx0 = chappe_audio_dtmf:tx_new(8000, 4),
+    ?assertEqual(0, chappe_audio_dtmf:tx_queue_len(Tx0)),
+    %% Oversized input rejected before enqueue without mutating state.
+    ?assertEqual(
+        {error, buffer_full},
+        chappe_audio_dtmf:tx_enqueue(<<"12345">>, #{}, Tx0)
+    ),
+    ?assertEqual(0, chappe_audio_dtmf:tx_queue_len(Tx0)),
+    %% Excessive duration/gap rejected.
+    ?assertEqual(
+        {error, bad_digits},
+        chappe_audio_dtmf:tx_enqueue(<<"1">>, #{duration_ms => 10000}, Tx0)
+    ),
+    ?assertEqual(
+        {error, bad_digits},
+        chappe_audio_dtmf:tx_enqueue(<<"1">>, #{gap_ms => 10000}, Tx0)
+    ),
+    %% Fill to exact cap, then reject excess.
+    {ok, Tx1} = chappe_audio_dtmf:tx_enqueue(
+        <<"12">>, #{duration_ms => 20, gap_ms => 0}, Tx0
+    ),
+    {ok, Tx2} = chappe_audio_dtmf:tx_enqueue(
+        <<"34">>, #{duration_ms => 20, gap_ms => 0}, Tx1
+    ),
+    ?assertEqual(4, chappe_audio_dtmf:tx_queue_len(Tx2)),
+    ?assertEqual(
+        {error, buffer_full},
+        chappe_audio_dtmf:tx_enqueue(<<"5">>, #{}, Tx2)
+    ),
+    %% Advancing one digit frees a slot so a new digit fits again.
+    {_, Tx3} = chappe_audio_dtmf:tx_step(0, Tx2),
+    ?assertEqual(3, chappe_audio_dtmf:tx_queue_len(Tx3)),
+    {ok, Tx4} = chappe_audio_dtmf:tx_enqueue(<<"5">>, #{}, Tx3),
+    ?assertEqual(4, chappe_audio_dtmf:tx_queue_len(Tx4)).
+
 step_all(_Ts, _Step, Tx, Acc) ->
     case chappe_audio_dtmf:tx_active(Tx) of
         false ->

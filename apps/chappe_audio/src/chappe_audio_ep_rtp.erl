@@ -48,6 +48,11 @@ validate_opts(Opts) ->
     Remote = maps:get(remote, Opts, undefined),
     Tag = maps:get(tag, Opts, chappe_audio_ep),
     MaxQ = maps:get(max_queue, Opts, 500),
+    DtmfMaxQ = maps:get(
+        dtmf_max_queue,
+        Opts,
+        application:get_env(chappe_audio, dtmf_max_queue, 64)
+    ),
     Checks = [
         {owner, is_pid(Owner)},
         {rate, lists:member(Rate, [8000, 16000, 48000])},
@@ -58,7 +63,8 @@ validate_opts(Opts) ->
         {ports, valid_ports(Ports)},
         {remote, valid_remote(Remote)},
         {tag, is_atom(Tag)},
-        {max_queue, is_integer(MaxQ) andalso MaxQ > 0}
+        {max_queue, is_integer(MaxQ) andalso MaxQ > 0},
+        {dtmf_max_queue, is_integer(DtmfMaxQ) andalso DtmfMaxQ > 0}
     ],
     case [K || {K, false} <- Checks] of
         [] ->
@@ -72,7 +78,8 @@ validate_opts(Opts) ->
                 dtmf_pt => DtmfPt,
                 remote => Remote,
                 tag => Tag,
-                max_queue => MaxQ
+                max_queue => MaxQ,
+                dtmf_max_queue => DtmfMaxQ
             }};
         [Bad | _] ->
             {error, {bad_option, Bad}}
