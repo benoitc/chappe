@@ -66,6 +66,7 @@
     non_invite_retransmits/1,
     response_matching/1,
     response_via_sent_by_and_multi_via/1,
+    truncated_udp_response_discarded/1,
     invite_timeout/1,
     offer_in_2xx_rejected/1,
     uac_first_remote_cseq/1,
@@ -155,6 +156,7 @@ groups() ->
             non_invite_retransmits,
             response_matching,
             response_via_sent_by_and_multi_via,
+            truncated_udp_response_discarded,
             offer_in_2xx_rejected,
             uac_first_remote_cseq,
             uac_tagless_2xx,
@@ -945,6 +947,58 @@ response_via_sent_by_and_multi_via(Config) ->
     send(Sock, EP, response(Opt, 200, #{to_tag => tag()})),
     {ok, Resp} = chappe_sip_uac:await_response(Ref, 3000),
     ?assertEqual(200, chappe_sip_msg:status(Resp)).
+
+%% RFC 3261 18.3: discard a UDP response whose Content-Length exceeds the
+%% bytes in the datagram, while accepting a valid complete response.
+%% req: R3261-372
+truncated_udp_response_discarded(Config) ->
+    {EP, Sock} = {?config(ep, Config), ?config(sock, Config)},
+    {ok, Ref} = chappe_sip:request(callee(Sock), #{
+        method => <<"OPTIONS">>,
+        notify => self()
+    }),
+    {Opt, _} = recv(Sock, {method, <<"OPTIONS">>}, 3000),
+    Base486 = response(Opt, 486, #{to_tag => tag()}),
+    %% Content-Length exceeds 0-byte datagram body
+    TruncEmpty = binary:replace(
+        Base486,
+        <<"Content-Length: 0\r\n\r\n">>,
+        <<"Content-Type: text/plain\r\nContent-Length: 200\r\n\r\n">>
+    ),
+    send(Sock, EP, TruncEmpty),
+    %% Content-Length exceeds 4-byte datagram body
+    TruncBody = binary:replace(
+        Base486,
+        <<"Content-Length: 0\r\n\r\n">>,
+        <<"Content-Type: text/plain\r\nContent-Length: 200\r\n\r\nbody">>
+    ),
+    send(Sock, EP, TruncBody),
+    %% Truncated before empty-line separator with Content-Length > 0
+    TruncHdrs = binary:replace(
+        Base486,
+        <<"Content-Length: 0\r\n\r\n">>,
+        <<"Content-Length: 200\r\n">>
+    ),
+    send(Sock, EP, TruncHdrs),
+    receive
+        {chappe_sip_uac, Ref, {response, Bad}} ->
+            ct:fail({accepted_truncated_response, chappe_sip_msg:status(Bad)})
+    after 600 -> ok
+    end,
+    %% Complete response with extra trailing bytes (RFC 3261 18.3:
+    %% extra bytes past Content-Length are discarded, body is <<"ok">>)
+    Valid = <<
+        (response(Opt, 200, #{
+            to_tag => tag(),
+            content_type => <<"text/plain">>,
+            body => <<"ok">>
+        }))/binary,
+        "EXTRA"
+    >>,
+    send(Sock, EP, Valid),
+    {ok, Resp} = chappe_sip_uac:await_response(Ref, 3000),
+    ?assertEqual(200, chappe_sip_msg:status(Resp)),
+    ?assertEqual(<<"ok">>, chappe_sip_msg:body(Resp)).
 
 %% An offer in the 200 the app does not answer: the ACK still carries a
 %% valid answer (every stream refused), then a BYE ends the call and the

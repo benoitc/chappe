@@ -35,6 +35,7 @@ from its build system (a cross build), and when you set
 | `0006-tport-tls-san-leak.patch` | `tls_post_connection_check()` leaked the decoded subjectAltName of the peer's certificate on every outbound TLS connection | [`tickets/0006-tport-tls-san-leak.md`](tickets/0006-tport-tls-san-leak.md), not filed yet |
 | `0007-tport-reload-tls-without-nth.patch` | `tport_reload_tls()` called the WSS code even when nth (and so ws) is not built, so `--disable-nth` did not link | [`tickets/0007-tport-reload-tls-without-nth.md`](tickets/0007-tport-reload-tls-without-nth.md), not filed yet |
 | `0008-nta-response-via-match.patch` | `agent_recv_response()` and `outgoing_find()` matched responses on branch alone without checking Via `sent-by` (RFC 3261 18.1.2) or discarding multi-Via responses to UAC requests (RFC 3261 8.1.3.3) | [`tickets/0008-nta-response-via-match.md`](tickets/0008-nta-response-via-match.md), not filed yet |
+| `0009-nta-discard-truncated-response.patch` | `agent_recv_response()` omitted `MSG_FLG_ERROR`/`MSG_FLG_TOOLARGE`/`MSG_FLG_TRUNC` checks, delivering UDP responses whose `Content-Length` exceeded the datagram instead of discarding them (RFC 3261 18.3) | [`tickets/0009-nta-discard-truncated-response.md`](tickets/0009-nta-discard-truncated-response.md), not filed yet |
 
 0001 and 0002 were found by the libFuzzer targets in `../fuzz` under
 UBSan, 0003 by the NIF fuzz suite (`chappe_sip_nif_fuzz_SUITE`) under ASan,

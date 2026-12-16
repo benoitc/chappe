@@ -8,6 +8,9 @@ says how apps are released.
 
 ### Fixed
 
+- Client transport (`nta`) now discards UDP responses whose `Content-Length`
+  exceeds the datagram body (or that fail message framing) instead of
+  delivering them to the client transaction (RFC 3261 Section 18.3).
 - Client transports (both the native `nta` transport and the WebSocket
   transport) now verify the top `Via` `sent-by` host, port, and protocol
   before matching SIP responses to client transactions, and discard
