@@ -142,10 +142,12 @@ waiting(
         {error, _} = Err ->
             {keep_state_and_data, [{reply, From, Err}]}
     end;
-waiting({call, _From}, Req, _Data) when Req =:= await; Req =:= target ->
-    {keep_state_and_data, [postpone]};
+waiting({call, _From}, await, _Data) ->
+    postpone();
+waiting({call, _From}, target, _Data) ->
+    postpone();
 waiting({call, _From}, {held, _}, _Data) ->
-    {keep_state_and_data, [postpone]};
+    postpone();
 waiting(cast, {loop_failed, Token}, #state{token = Token} = Data) ->
     hungup(<<"CALL_REJECTED">>, Data);
 waiting(EventType, Msg, Data) ->
@@ -186,17 +188,17 @@ ready(info, {chappe_sip_b2b, music_to_peer, {ended, Why}}, Data) ->
     _ = Data#state.held andalso notify(Data, {unheld, Why}),
     {keep_state, Data#state{held = false}};
 ready(
-    info, {chappe_sip_dialog, D, Ev, Req, Res}, #state{uas_dialog = D} = Data
-) when
-    Ev =:= modify; Ev =:= update
-->
-    #{advertise := Adv} = Data#state.net,
-    ok = chappe_mrf_ep_native_sdp:reoffer(
-        Ev, Req, Res, Data#state.audio, #{
-            rate => Data#state.rate, advertise => Adv
-        }
-    ),
-    keep_state_and_data;
+    info,
+    {chappe_sip_dialog, D, modify, Req, Res},
+    #state{uas_dialog = D} = Data
+) ->
+    reoffer(modify, Req, Res, Data);
+ready(
+    info,
+    {chappe_sip_dialog, D, update, Req, Res},
+    #state{uas_dialog = D} = Data
+) ->
+    reoffer(update, Req, Res, Data);
 ready(info, {chappe_sip_dialog, D, destroy, _}, #state{uas_dialog = D} = Data) ->
     hungup(<<"NORMAL_CLEARING">>, Data#state{uas_dialog = undefined});
 ready(info, {'DOWN', Mon, process, _Pid, _Why}, #state{audio_mon = Mon} = Data) ->
@@ -206,12 +208,13 @@ ready(info, {'DOWN', Mon, process, _Pid, _Why}, #state{audio_mon = Mon} = Data) 
 ready(EventType, Msg, Data) ->
     common(EventType, Msg, ready, Data).
 
-gone({call, From}, Req, _Data) when
-    Req =:= await;
-    Req =:= target;
-    element(1, Req) =:= media;
-    element(1, Req) =:= ctl
-->
+gone({call, From}, await, _Data) ->
+    reply_err(From, hangup);
+gone({call, From}, target, _Data) ->
+    reply_err(From, hangup);
+gone({call, From}, {media, _}, _Data) ->
+    reply_err(From, hangup);
+gone({call, From}, {ctl, _}, _Data) ->
     reply_err(From, hangup);
 gone({call, From}, {held, {fs_exec, _}}, _Data) ->
     reply_err(From, unsupported);
@@ -271,8 +274,22 @@ common(
     info, {chappe_sip_dialog, D, destroy, _}, _State, #state{dialog = D} = Data
 ) ->
     {keep_state, Data#state{dialog = undefined}};
+common({call, From}, _Unknown, _State, _Data) ->
+    reply_err(From, unknown_call);
 common(_EventType, _Msg, _State, _Data) ->
     keep_state_and_data.
+
+reoffer(Ev, Req, Res, Data) ->
+    #{advertise := Adv} = Data#state.net,
+    ok = chappe_mrf_ep_native_sdp:reoffer(
+        Ev, Req, Res, Data#state.audio, #{
+            rate => Data#state.rate, advertise => Adv
+        }
+    ),
+    keep_state_and_data.
+
+postpone() ->
+    {keep_state_and_data, [postpone]}.
 
 reply_err(From, Reason) ->
     {keep_state_and_data, [{reply, From, {error, Reason}}]}.
@@ -404,19 +421,12 @@ hungup(Cause, #state{linger = Linger} = Data) ->
 teardown(Data) ->
     ok = chappe_mrf_registry:delete({ep_loop, Data#state.token}),
     Data1 = stop_audio_and_rec(Data),
-    _ =
-        case Data1#state.uas_dialog of
-            undefined -> ok;
-            Uas -> chappe_mrf_lib:destroy_later(Uas)
-        end,
-    _ =
-        case Data1 of
-            #state{dialog = D, handed = false} when D =/= undefined ->
-                chappe_mrf_lib:destroy_later(D);
-            _ ->
-                ok
-        end,
+    _ = destroy_if(Data1#state.uas_dialog),
+    _ = not Data1#state.handed andalso destroy_if(Data1#state.dialog),
     Data1#state{uas_dialog = undefined, dialog = undefined}.
+
+destroy_if(undefined) -> ok;
+destroy_if(D) -> chappe_mrf_lib:destroy_later(D).
 
 stop_audio_and_rec(#state{audio = undefined, dsp = Dsp} = Data) ->
     Dsp1 = chappe_mrf_ep_native_dsp:cleanup(undefined, Dsp),
@@ -472,20 +482,17 @@ emit_playback_start(Label, #state{events = Events} = Data) ->
     ok.
 
 emit_playback_stop(Ref, Reason, #state{events = Events} = Data) ->
-    Label =
-        case Data#state.play_ref of
-            Ref -> Data#state.play_label;
-            _ -> <<>>
-        end,
-    Status =
-        case Reason of
-            eof -> <<"done">>;
-            _ -> <<"break">>
-        end,
+    Label = play_label(Ref, Data),
     _ =
         lists:member(playback_stop, Events) andalso
-            notify(Data, {playback_stop, Label, Status}),
+            notify(Data, {playback_stop, Label, play_status(Reason)}),
     ok.
+
+play_label(Ref, #state{play_ref = Ref, play_label = Label}) -> Label;
+play_label(_Ref, _Data) -> <<>>.
+
+play_status(eof) -> <<"done">>;
+play_status(_) -> <<"break">>.
 
 notify(#state{owner = Owner}, Event) ->
     Owner ! {chappe_mrf, self(), Event},
@@ -499,11 +506,8 @@ tell_waiters(#state{waiters = W}, Event) ->
     _ = [Pid ! {native_ep, self(), Event} || Pid <- maps:keys(W)],
     ok.
 
-add_mon(Pid, Map) ->
-    case Map of
-        #{Pid := _} -> Map;
-        _ -> Map#{Pid => monitor(process, Pid)}
-    end.
+add_mon(Pid, Map) when is_map_key(Pid, Map) -> Map;
+add_mon(Pid, Map) -> Map#{Pid => monitor(process, Pid)}.
 
 drop_mon(Pid, Mon, Map) ->
     case Map of

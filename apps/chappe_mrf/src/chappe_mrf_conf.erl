@@ -498,9 +498,9 @@ init(#{name := Name, caller := Caller, wait := true} = Args) ->
         name = Name,
         backend = native,
         room = <<>>,
-        waiting = #{
-            args => Args, mon => monitor(process, Caller), deferred => []
-        }
+        waiting = chappe_mrf_conf_cluster:waiting_init(
+            Args, monitor(process, Caller)
+        )
     }};
 init(#{name := Name, opts := Opts, caller := Caller}) ->
     process_flag(trap_exit, true),
@@ -535,22 +535,11 @@ activate(Lease, #state{waiting = W} = S) ->
             {stop, normal, {error, no_quorum}, S}
     end.
 
-%% A waiting room takes only its lease; it ends when its starter goes or
-%% never hands the lease over.
-waiting_call({activate, Lease}, _From, _Ms, S) ->
-    activate(Lease, S);
-waiting_call(Req, From, Ms, #state{waiting = #{deferred := D} = W} = S) ->
-    %% answered once it runs (or never, when it stops: the caller's call
-    %% exits noproc), unless its caller gave up first (Ms, its timeout)
-    Expires = erlang:monotonic_time(millisecond) + timeout_ms(Ms),
-    {noreply, S#state{waiting = W#{deferred := [{Req, From, Expires} | D]}}}.
-
-%% a call with its caller's timeout (call/3): a waiting room holds it for
-%% that long at most
-within(Ms, Req, From, #state{waiting = #{}} = S) ->
-    waiting_call(Req, From, Ms, S);
-within(_Ms, Req, From, S) ->
-    handle_call(Req, From, S).
+defer_call(Req, From, Ms, #state{waiting = W} = S) ->
+    case chappe_mrf_conf_cluster:defer(Req, From, Ms, W) of
+        {ok, W1} -> {noreply, S#state{waiting = W1}};
+        {error, Reason} -> {reply, {error, Reason}, S}
+    end.
 
 info_map(#state{mod = Mod, bstate = B} = S) ->
     maps:merge(Mod:info(B), #{
@@ -564,38 +553,20 @@ info_map(#state{mod = Mod, bstate = B} = S) ->
         lost => S#state.lost
     }).
 
-timeout_ms(infinity) -> chappe_mrf_conf_cluster:start_timeout();
-timeout_ms(Ms) -> Ms.
-
-%% The calls that came while it waited, in their order, now it runs.
-run_deferred([], S) ->
-    S;
-run_deferred([{Req, From, Expires} | Rest], S) ->
-    case erlang:monotonic_time(millisecond) > Expires of
-        true ->
-            %% its caller gave up: the request is not run
-            run_deferred(Rest, S);
-        false ->
-            run_deferred_one(Req, From, Rest, S)
+%% The calls that came while it waited, in FIFO order, now it runs.
+run_deferred(Q, S) ->
+    case chappe_mrf_conf_cluster:next_deferred(Q) of
+        done ->
+            S;
+        {run, Req, From, Q1} ->
+            case handle_call(Req, From, S) of
+                {reply, Reply, S1} ->
+                    gen_server:reply(From, Reply),
+                    run_deferred(Q1, S1);
+                {noreply, S1} ->
+                    run_deferred(Q1, S1)
+            end
     end.
-
-run_deferred_one(Req, From, Rest, S) ->
-    case handle_call(Req, From, S) of
-        {reply, Reply, S1} ->
-            gen_server:reply(From, Reply),
-            run_deferred(Rest, S1);
-        {noreply, S1} ->
-            run_deferred(Rest, S1)
-    end.
-
-waiting_info(wait_timeout, S) ->
-    {stop, normal, S};
-waiting_info({'DOWN', Mon, process, _, _}, #state{waiting = #{mon := Mon}} = S) ->
-    {stop, normal, S};
-waiting_info(_Info, S) ->
-    %% a lost before the lease was handed over: activate/2 finds the
-    %% lease no longer valid
-    {noreply, S}.
 
 activate_name(Name, Opts, Caller, Lease, Deferred, S) ->
     case chappe_mrf_registry:put({conf, Name}, self()) of
@@ -618,7 +589,7 @@ activate_name(Name, Opts, Caller, Lease, Deferred, S) ->
 
 run_backend(Name, Opts, Caller, Lease, Deferred, S) ->
     case init_backend(Name, Opts, Caller, Lease) of
-        {ok, S1} -> {reply, ok, run_deferred(lists:reverse(Deferred), S1)};
+        {ok, S1} -> {reply, ok, run_deferred(Deferred, S1)};
         {stop, Why} -> {stop, normal, {error, Why}, S}
     end.
 
@@ -659,53 +630,58 @@ init_room(Name, #{backend := Backend} = Opts, Caller, Lease) ->
             {stop, Err}
     end.
 
-handle_call({within, Ms, Req}, From, S) ->
-    within(Ms, Req, From, S);
-handle_call(Req, From, #state{waiting = #{}} = S) ->
-    waiting_call(Req, From, infinity, S);
-handle_call(info, _From, S) ->
+handle_call({activate, Lease}, _From, #state{waiting = #{}} = S) ->
+    activate(Lease, S);
+handle_call({within, _Ms, {activate, Lease}}, _From, #state{waiting = #{}} = S) ->
+    activate(Lease, S);
+handle_call({within, Ms, Req}, From, #state{waiting = #{}} = S) ->
+    defer_call(Req, From, Ms, S);
+handle_call({within, _Ms, {within, _, _}}, _From, S) ->
+    {reply, {error, unknown_call}, S};
+handle_call({within, _Ms, Req}, From, #state{waiting = undefined} = S) ->
+    handle_call(Req, From, S);
+handle_call(info, _From, #state{waiting = undefined} = S) ->
     {reply, info_map(S), S};
-handle_call({record, Req}, _From, S) ->
+handle_call({record, Req}, _From, #state{waiting = undefined} = S) ->
     record_req(Req, S);
-handle_call({refer, Req}, _From, S) ->
+handle_call({refer, Req}, _From, #state{waiting = undefined} = S) ->
     owned(S, fun(S1) -> chappe_mrf_conf_refer:call(Req, S1) end);
-handle_call({transfer, Step, Arg}, {Pid, _}, S) ->
+handle_call({transfer, Step, Arg}, {Pid, _}, #state{waiting = undefined} = S) ->
     transfer_step(Step, Arg, Pid, S);
-handle_call({events, Pid}, _From, #state{listeners = L} = S) ->
+handle_call({events, Pid}, _From, #state{waiting = undefined} = S) ->
+    add_listener(Pid, S);
+handle_call({join, Req}, From, #state{waiting = undefined} = S) ->
+    owned(S, fun(S1) -> join_open(Req, From, S1) end);
+handle_call({backend, Req}, From, #state{waiting = undefined} = S) ->
+    chappe_mrf_conf_backend:supported(handle_call, 3, S, fun(Mod) ->
+        Mod:handle_call(Req, From, S)
+    end);
+handle_call(members, _From, #state{waiting = undefined, members = M} = S) ->
+    Sorted = lists:sort(maps:to_list(M)),
+    {reply, [chappe_mrf_conf_backend:public(Id, Mb) || {Id, Mb} <- Sorted], S};
+handle_call({lock, Lock}, _From, #state{waiting = undefined, mod = Mod} = S) ->
+    _ = chappe_mrf_conf_backend:has(lock, 2, S) andalso Mod:lock(Lock, S),
+    {reply, ok, S#state{locked = Lock}};
+handle_call({drop, Id, Reason}, _From, #state{waiting = undefined} = S) ->
+    with_member(Id, S, fun(_Mb) ->
+        chappe_mrf_conf_backend:drop_member(Id, Reason, S)
+    end);
+handle_call({set, Id, Flag, Value}, _From, #state{waiting = undefined} = S) ->
+    with_member(Id, S, fun(Mb) -> set_flag(Id, Mb, Flag, Value, S) end);
+handle_call({relate, Req}, _From, #state{waiting = undefined} = S) ->
+    chappe_mrf_conf_whisper:call(Req, S);
+handle_call({play, Who, File}, _From, #state{waiting = undefined} = S) ->
+    {reply, play_to(Who, File, S), S};
+handle_call(_Req, _From, S) ->
+    {reply, {error, unknown_call}, S}.
+
+add_listener(Pid, #state{listeners = L} = S) ->
     L1 =
         case L of
             #{Pid := _} -> L;
             _ -> L#{Pid => monitor(process, Pid)}
         end,
-    {reply, ok, S#state{listeners = L1}};
-handle_call({join, Req}, From, S) ->
-    owned(S, fun(S1) -> join_open(Req, From, S1) end);
-handle_call({backend, Req}, From, S) ->
-    %% the backend's own calls (chappe_mrf_conf_backend)
-    chappe_mrf_conf_backend:supported(handle_call, 3, S, fun(Mod) ->
-        Mod:handle_call(Req, From, S)
-    end);
-handle_call(members, _From, #state{members = M} = S) ->
-    Sorted = lists:sort(maps:to_list(M)),
-    {reply, [chappe_mrf_conf_backend:public(Id, Mb) || {Id, Mb} <- Sorted], S};
-handle_call({lock, Lock}, _From, #state{mod = Mod} = S) ->
-    _ =
-        chappe_mrf_conf_backend:has(lock, 2, S) andalso
-            Mod:lock(Lock, S),
-    {reply, ok, S#state{locked = Lock}};
-handle_call({drop, Id, Reason}, _From, S) ->
-    with_member(Id, S, fun(_Mb) ->
-        chappe_mrf_conf_backend:drop_member(Id, Reason, S)
-    end);
-handle_call({set, Id, Flag, Value}, _From, S) ->
-    with_member(Id, S, fun(Mb) -> set_flag(Id, Mb, Flag, Value, S) end);
-handle_call({relate, Req}, _From, S) ->
-    %% relate/4, whisper/3, unwhisper/2: who hears whom
-    chappe_mrf_conf_whisper:call(Req, S);
-handle_call({play, Who, File}, _From, S) ->
-    {reply, play_to(Who, File, S), S};
-handle_call(_Req, _From, S) ->
-    {reply, {error, unknown_call}, S}.
+    {reply, ok, S#state{listeners = L1}}.
 
 %% Every way in for a member, sent as {join, Req}. A join already under
 %% way still completes; a locked or full room takes no new member,
@@ -795,8 +771,14 @@ handle_cast(lost_empty, S) ->
 handle_cast(_Msg, S) ->
     {noreply, S}.
 
-handle_info(Info, #state{waiting = #{}} = S) ->
-    waiting_info(Info, S);
+handle_info(wait_timeout, #state{waiting = #{}} = S) ->
+    {stop, normal, S};
+handle_info(
+    {'DOWN', Mon, process, _, _}, #state{waiting = #{mon := Mon}} = S
+) ->
+    {stop, normal, S};
+handle_info(_Info, #state{waiting = #{}} = S) ->
+    {noreply, S};
 handle_info({chappe_sip_dialog, D, destroy, _Why}, S) ->
     case chappe_mrf_conf_backend:member_by(dialog, D, S) of
         {ok, Id} -> {noreply, chappe_mrf_conf_backend:gone(Id, S)};
