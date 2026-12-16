@@ -73,7 +73,8 @@
     pa_pending/1,
     pa_polite/1,
     pa_digest/1,
-    pa_fetch/1
+    pa_fetch/1,
+    pa_expires_event_and_state/1
 ]).
 -export([
     mwi_initial_and_update/1,
@@ -146,7 +147,8 @@ groups() ->
             pa_pending,
             pa_polite,
             pa_digest,
-            pa_fetch
+            pa_fetch,
+            pa_expires_event_and_state
         ]},
         {mwi, [], [
             mwi_initial_and_update,
@@ -833,6 +835,96 @@ pa_fetch(Config) ->
     {200, N} = ok_and_notify(Sock),
     ?assertMatch(<<"terminated", _/binary>>, hdr(<<"subscription-state">>, N)),
     {ok, #{tuples := [_]}} = chappe_sip_pidf:parse(body(N)).
+
+%% RFC 6665 3.1.1, 3.2.1, 4.2.2: SUBSCRIBE 200 Expires MUST NOT exceed the
+%% requested duration (and below min_expires gets 423); NOTIFY Event MUST
+%% match the SUBSCRIBE Event (mismatched Event is rejected); NOTIFY carries
+%% Subscription-State active/pending/terminated (invalid state is rejected).
+%% req: R6665-02 R6665-03 R6665-23
+pa_expires_event_and_state(Config) ->
+    {EP, Sock, User} = {
+        ?config(ep, Config), ?config(sock, Config), ?config(user, Config)
+    },
+    Self = self(),
+    ok = chappe_sip:subscribe(fun(Req, Res) ->
+        case
+            chappe_sip:create_uas(Req, Res, #{
+                owner => Self, expires => 3600, min_expires => 30
+            })
+        of
+            {ok, D} ->
+                Self ! {sub_dlg, D},
+                _ = chappe_sip_dialog:notify(D, #{
+                    state => active,
+                    body => pidf(res(User), [{<<"a">>, open}]),
+                    content_type => ?PIDF
+                }),
+                ok;
+            {error, _} ->
+                ok
+        end
+    end),
+    Uri = res(User),
+    %% Reject path: below min_expires gets 423 with Min-Expires
+    send(
+        Sock,
+        EP,
+        subscribe(Sock, Uri, <<"presence">>, [{<<"Expires">>, <<"10">>}])
+    ),
+    {R423, _} = recv(Sock, final, 3000),
+    ?assertEqual(423, status(R423)),
+    ?assertEqual(<<"30">>, hdr(<<"min-expires">>, R423)),
+    %% Accept path: Expires: 60 gets 200 with Expires <= 60 (never lengthened)
+    send(
+        Sock,
+        EP,
+        subscribe(Sock, Uri, <<"presence">>, [{<<"Expires">>, <<"60">>}])
+    ),
+    {R200, N} = ok_resp_and_notify(Sock),
+    ?assertEqual(200, status(R200)),
+    Granted = binary_to_integer(string:trim(hdr(<<"expires">>, R200))),
+    ?assert(Granted > 0 andalso Granted =< 60),
+    ?assertEqual(<<"presence">>, hdr(<<"event">>, N)),
+    ?assertMatch(
+        <<"active;expires=", _/binary>>, hdr(<<"subscription-state">>, N)
+    ),
+    Dlg =
+        receive
+            {sub_dlg, D} -> D
+        after 2000 -> ct:fail(no_sub_dlg)
+        end,
+    %% Reject paths on NOTIFY: mismatched Event (RFC 6665 3.2.1) and invalid
+    %% Subscription-State (RFC 6665 4.2.2)
+    ?assertEqual(
+        {error, event_mismatch},
+        chappe_sip_dialog:notify(Dlg, #{
+            event => <<"message-summary">>, state => active
+        })
+    ),
+    ?assertEqual(
+        {error, badarg},
+        chappe_sip_dialog:notify(Dlg, #{state => bogus})
+    ),
+    %% Terminated NOTIFY carries Subscription-State: terminated;...
+    ok = chappe_sip_dialog:destroy(Dlg),
+    {NTerm, NSrc} = recv(Sock, {method, <<"NOTIFY">>}, 3000),
+    send(Sock, NSrc, response(NTerm, 200, #{})),
+    ?assertEqual(<<"presence">>, hdr(<<"event">>, NTerm)),
+    ?assertMatch(
+        <<"terminated;reason=", _/binary>>, hdr(<<"subscription-state">>, NTerm)
+    ).
+
+ok_resp_and_notify(Sock) ->
+    {A, AS} = recv(Sock, any, 3000),
+    {B, BS} = recv(Sock, any, 3000),
+    case A of
+        <<"SIP/2.0 ", _/binary>> ->
+            send(Sock, BS, response(B, 200, #{})),
+            {A, B};
+        _ ->
+            send(Sock, AS, response(A, 200, #{})),
+            {B, A}
+    end.
 
 %% ---- message waiting notifier (RFC 3842) ----
 

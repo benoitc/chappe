@@ -31,7 +31,8 @@
     uas_contact_sips/1,
     forked_2xx_over_tls/1,
     sips_request_sips_contact/1,
-    subscribe_notify_over_tls/1
+    subscribe_notify_over_tls/1,
+    presence_over_tls/1
 ]).
 -export([
     uac_secure_contact/1,
@@ -61,6 +62,7 @@ all() ->
         forked_2xx_over_tls,
         sips_request_sips_contact,
         subscribe_notify_over_tls,
+        presence_over_tls,
         uac_secure_contact,
         uac_dialog_sips_contact,
         sips_ruri_via_sip_proxy,
@@ -531,6 +533,60 @@ subscribe_notify_over_tls(Config) ->
             {notified, R} -> ?assertMatch({ok, _}, R)
         after 5000 -> ct:fail(no_notify_result)
         end,
+        ssl:close(S)
+    end).
+
+%% RFC 3856 9.2: the presence agent supports TLS and SIPS subscriptions
+%% (accepts SUBSCRIBE over TLS and delivers PIDF NOTIFY over TLS).
+%% req: R3856-16
+presence_over_tls(Config) ->
+    with_ca(Config, "patls", fun(Dir) ->
+        TP = start_tls(Dir, #{}),
+        ok = chappe_sip_presence:serve(#{
+            authorize => fun(_Req, _User, _Res) -> allow end
+        }),
+        S = tls_client(TP),
+        {ok, {_, LP}} = ssl:sockname(S),
+        P = integer_to_binary(LP),
+        Sub = <<
+            "SUBSCRIBE sips:alice@127.0.0.1 SIP/2.0\r\n"
+            "Via: SIP/2.0/TLS 127.0.0.1:",
+            P/binary,
+            ";branch=z9hG4bK",
+            (binary:encode_hex(crypto:strong_rand_bytes(6)))/binary,
+            "\r\n"
+            "Max-Forwards: 70\r\n"
+            "From: <sips:watcher@127.0.0.1>;tag=pt1\r\n"
+            "To: <sips:alice@127.0.0.1>\r\n"
+            "Contact: <sips:watcher@127.0.0.1:",
+            P/binary,
+            ">\r\n"
+            "Call-ID: patls-",
+            P/binary,
+            "@ct\r\nCSeq: 1 SUBSCRIBE\r\n"
+            "Event: presence\r\nExpires: 60\r\n"
+            "Accept: application/pidf+xml\r\n"
+            "Content-Length: 0\r\n\r\n"
+        >>,
+        ok = ssl:send(S, Sub),
+        {R200, Rest} = tls_next_msg(S, <<>>),
+        ?assertMatch(<<"SIP/2.0 200", _/binary>>, R200),
+        {ok, M200} = chappe_sip_msg:parse(R200),
+        ?assertMatch(
+            <<"<sips:", _/binary>>, chappe_sip_msg:get(<<"contact">>, M200)
+        ),
+        {Notify, _} = tls_next_msg(S, Rest),
+        {ok, N} = chappe_sip_msg:parse(Notify),
+        ?assertEqual(<<"NOTIFY">>, chappe_sip_msg:method(N)),
+        ?assertEqual(<<"presence">>, chappe_sip_msg:get(<<"event">>, N)),
+        ?assertMatch(
+            <<"application/pidf+xml", _/binary>>,
+            chappe_sip_msg:get(<<"content-type">>, N)
+        ),
+        ?assertMatch(
+            <<"SIP/2.0/TLS ", _/binary>>, chappe_sip_msg:get(<<"via">>, N)
+        ),
+        ok = ssl:send(S, resp_2xx(N, <<"pt2">>)),
         ssl:close(S)
     end).
 
