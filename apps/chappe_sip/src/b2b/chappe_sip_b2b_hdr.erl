@@ -64,10 +64,20 @@ one_per_protocol([], _Seen, Acc) ->
 one_per_protocol([V | Rest], Seen, Acc) ->
     [Proto | _] = binary:split(V, <<";">>),
     P = string:lowercase(string:trim(Proto)),
-    case lists:member(P, Seen) of
-        true -> one_per_protocol(Rest, Seen, Acc);
-        false -> one_per_protocol(Rest, [P | Seen], [V | Acc])
+    case
+        chappe_sip_hdr:is_token(P) andalso
+            valid_reason_value(V) andalso
+            not lists:member(P, Seen)
+    of
+        true -> one_per_protocol(Rest, [P | Seen], [V | Acc]);
+        false -> one_per_protocol(Rest, Seen, Acc)
     end.
+
+valid_reason_value(Bin) ->
+    lists:all(
+        fun(C) -> (C >= 16#20 andalso C =/= 16#7F) orelse C =:= $\t end,
+        binary_to_list(Bin)
+    ).
 
 %% B's From: the `from' option, else A's display name and URI without A's
 %% tag (the B leg adds its own), anonymous under user or header privacy

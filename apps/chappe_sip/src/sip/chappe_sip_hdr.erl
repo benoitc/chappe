@@ -9,7 +9,7 @@
 %% record-route, refer-to), digest auth headers, and RFC 3891 Replaces.
 -module(chappe_sip_hdr).
 
--export([has_param/2]).
+-export([has_param/2, is_token/1]).
 -export([
     via/1,
     cseq/1,
@@ -736,6 +736,16 @@ is_callid(CallId) ->
 
 is_word(W) ->
     W =/= <<>> andalso all_bytes(fun is_word_char/1, W).
+
+%% RFC 3261 25.1: token = 1*(alphanum / "-" / "." / "!" / "%" / "*" / "_"
+%%                          / "+" / "`" / "'" / "~")
+-spec is_token(binary()) -> boolean().
+is_token(<<>>) ->
+    false;
+is_token(Bin) when is_binary(Bin) ->
+    all_bytes(fun is_token_char/1, Bin);
+is_token(_) ->
+    false.
 
 all_bytes(F, Bin) ->
     lists:all(F, binary_to_list(Bin)).
