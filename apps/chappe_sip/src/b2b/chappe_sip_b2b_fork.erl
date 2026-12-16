@@ -297,7 +297,7 @@ abandon(BRefs, Hdrs) ->
 flush(BRef) ->
     receive
         {chappe_sip_uac, BRef, {ok, D}} ->
-            _ = spawn(fun() -> chappe_sip_b2b:destroy_quietly(D, []) end),
+            _ = chappe_sip_job_sup:destroy_dialog(D, #{}),
             flush(BRef);
         {chappe_sip_uac, BRef, _} ->
             flush(BRef)

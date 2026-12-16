@@ -39,8 +39,19 @@ handled(Requests, RelayInfo, Mode) ->
     ok.
 request(X, info, Req, Res, #{relay_info := true} = S) ->
     Peer = maps:get(other(X), S),
-    _ = spawn(fun() -> relay_info(Peer, Req, Res) end),
-    ok;
+    case
+        chappe_sip_job_sup:start_job(
+            fun() -> relay_info(Peer, Req, Res) end, #{owner => self()}
+        )
+    of
+        {ok, _} ->
+            ok;
+        {error, _} ->
+            _ = chappe_sip_res:send(Res, 503, #{
+                reason => <<"Service Unavailable">>
+            }),
+            ok
+    end;
 request(X, Event, Req, Res, #{media := #{notify := Pid, ref := Ref}} = S) when
     is_pid(Pid)
 ->

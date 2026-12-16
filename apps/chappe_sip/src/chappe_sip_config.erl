@@ -70,6 +70,8 @@ default(engine_start_retries) -> 10;
 %% Limits (enforced from M2 on).
 default(max_message_size) -> 262144;
 default(max_request_workers) -> 10000;
+default(max_ack_workers) -> 1024;
+default(max_sip_jobs) -> 4096;
 default(max_dialogs) -> 100000;
 default(max_uac_transactions) -> 100000;
 default(handler_deadline_ms) -> 30000;
@@ -148,42 +150,44 @@ default(registrar_retry_after) -> 5;
 %% (ms) a stamp from another node may move it past that wall clock.
 default(wall_clock) -> {hlc, physical_clock, []};
 default(hlc_max_offset_ms) -> 10000;
+default(Key) -> default_ext(Key).
+
 %% Bounds on the event state compositor (chappe_sip_esc): live publications
 %% in all, and for one resource across its packages (a new one past either
 %% gets 503 with Retry-After); the bytes of one PUBLISH body (413 above).
-default(esc_max_publications) -> 100000;
-default(esc_max_publications_per_resource) -> 16;
-default(esc_max_body_size) -> 65536;
+default_ext(esc_max_publications) -> 100000;
+default_ext(esc_max_publications_per_resource) -> 16;
+default_ext(esc_max_body_size) -> 65536;
 %% Bounds on an event publication agent (chappe_sip_publisher): pending
 %% updates buffered while one PUBLISH is in flight (RFC 3903 4), and max
 %% body size in bytes.
-default(publisher_max_queue) -> 16;
-default(publisher_max_body_size) -> 65536;
+default_ext(publisher_max_queue) -> 16;
+default_ext(publisher_max_body_size) -> 65536;
 %% Bounds on per-watcher NOTIFY senders (chappe_sip_notify_sender): max
 %% queued NOTIFY requests in ordered mode and runner deadline (ms).
-default(notify_sender_max_queue) -> 16;
-default(notify_sender_timeout_ms) -> t64() + 5000;
+default_ext(notify_sender_max_queue) -> 16;
+default_ext(notify_sender_timeout_ms) -> t64() + 5000;
 %% Record-Route / flow-token authentication secret. When unset a per-node
 %% random secret is generated at boot; set a stable shared value only if
 %% record-routed dialogs must survive a restart or span a cluster.
-default(flow_token_secret) -> undefined;
+default_ext(flow_token_secret) -> undefined;
 %% How long a Record-Route marker stays valid (seconds). The expiry is
 %% signed into the marker, so a dialog record-routed through us must end
 %% within it.
-default(record_route_ttl_s) -> 86400;
+default_ext(record_route_ttl_s) -> 86400;
 %% Timer C (RFC 3261 16.6 step 11): how long a proxy or b2bua INVITE branch
 %% may ring, reset by every provisional. On expiry the branch is cancelled
 %% and counts as a 408. The RFC wants more than 3 minutes; 185 s is nta's.
-default(timer_c_ms) -> 185000;
+default_ext(timer_c_ms) -> 185000;
 %% B2BUA reliable provisional relay queue (RFC 3262 3): maximum number of
 %% B-side reliable 1xx responses buffered while an A-side PRACK is pending,
 %% and maximum wait for A's PRACK before rejecting the INVITE with 504
 %% (64*T1 per RFC 3262 3).
-default(b2b_max_reliable_provisionals) -> 16;
-default(b2b_prack_timeout_ms) -> t64();
+default_ext(b2b_max_reliable_provisionals) -> 16;
+default_ext(b2b_prack_timeout_ms) -> t64();
 %% RFC 6026 7.2: after the first 2xx a proxy keeps forwarding new 2xx
 %% (other forks) for Timer M, 64*T1 of the stack's T1 unless set.
-default(proxy_accepted_ms) -> t64();
+default_ext(proxy_accepted_ms) -> t64();
 %% Media control-plane backends (chappe_sip_media), read when
 %% chappe_sip:start/1 gets no `media' option. Empty disables media entirely;
 %% nothing in chappe_rtpengine/chappe_mix is started. Shape:
@@ -191,30 +195,30 @@ default(proxy_accepted_ms) -> t64();
 %%     mix => #{ip => inet:ip_address(), advertise => inet:ip_address(),
 %%              rate => 8000 | 16000, law => ulaw | alaw,
 %%              depth => pos_integer()}}
-default(media) -> #{};
+default_ext(media) -> #{};
 %% OPTIONS-monitored peers (chappe_sip_peers) added at start: a list of
 %% {Name, Opts}, or a map Name => Opts.
-default(peers) -> [];
+default_ext(peers) -> [];
 %% Session timers (RFC 4028). session_expires: the interval (s) a UAC asks
 %% for and a UAS asks for when the caller supports timers; undefined never
 %% asks (a peer's request is still honored). session_min_se: the smallest
 %% interval accepted, below it a request with Supported: timer gets 422
 %% (RFC 4028 5 puts the floor at 90). session_refresher: who refreshes when
 %% the UAS picks (uac | uas).
-default(session_expires) -> undefined;
-default(session_min_se) -> 90;
-default(session_refresher) -> uac;
+default_ext(session_expires) -> undefined;
+default_ext(session_min_se) -> 90;
+default_ext(session_refresher) -> uac;
 %% SIPREC client (chappe_sip_siprec): the recording server a recording goes
 %% to when start/3 names none; how many recordings one call may have at
 %% once; how long a recording server may take to answer an INVITE or a
 %% re-INVITE before the recording is given up (ms).
-default(siprec_srs) -> undefined;
-default(siprec_max_per_call) -> 2;
-default(siprec_answer_timeout_ms) -> 10000;
+default_ext(siprec_srs) -> undefined;
+default_ext(siprec_max_per_call) -> 2;
+default_ext(siprec_answer_timeout_ms) -> 10000;
 %% SIPREC recording server (chappe_sip_siprec_srs): the store module
 %% `store => default' writes each stream to (open/2, write/2, close/2).
-default(siprec_store) -> chappe_audio_store;
+default_ext(siprec_store) -> chappe_audio_store;
 %% The UDP ports its receivers bind, {Min, Max} (a container publishes only
 %% those); undefined binds any port. serve/3's rtp_ports overrides it.
-default(siprec_rtp_ports) -> undefined;
-default(_) -> undefined.
+default_ext(siprec_rtp_ports) -> undefined;
+default_ext(_) -> undefined.

@@ -185,7 +185,7 @@ loop(#{a := A, b := B, refs := {RefA, RefB}, ref := Ref, pending := P} = S) ->
             loop(handle_call(From, Req, S));
         {chappe_sip_uac, _, {ok, Late}} ->
             %% a fork's branch answered after another won: end it
-            _ = spawn(fun() -> chappe_sip_b2b:destroy_quietly(Late, []) end),
+            _ = chappe_sip_job_sup:destroy_dialog(Late, #{}),
             loop(S);
         {chappe_sip_uac, _, _} ->
             loop(S);
@@ -606,7 +606,7 @@ helper_down(Why, #{pending := #{step := Step}} = S) ->
 %% leg may be busy with its own session refresh
 ack_leg(Leg, Sdp, S) ->
     Dlg = maps:get(Leg, S),
-    _ = spawn(fun() ->
+    _ = chappe_sip_job_sup:start_job(fun() ->
         try chappe_sip_dialog:ack(Dlg, #{local_sdp => Sdp}) of
             _ -> ok
         catch

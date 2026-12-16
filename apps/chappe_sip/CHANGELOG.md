@@ -29,6 +29,11 @@ says how apps are released.
   (`notify_sender_max_queue`, default 16) with full-state coalescing for
   presence/MWI, and isolating sender crashes without killing the notifier
   or conference owner.
+- Proxy 2xx-ACK forwarders, B2BUA INFO/early-UPDATE/manual-ACK helpers,
+  and asynchronous dialog cleanup jobs now run as bounded temporary
+  children under `chappe_sip_job_sup` (`max_ack_workers`, default 1024;
+  `max_sip_jobs`, default 4096), with owner monitoring on B2BUA helper
+  jobs and crash recovery for early UPDATE relays.
 
 ## [0.4.0] - 2026-12-15
 
