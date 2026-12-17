@@ -566,11 +566,13 @@ start_b(Req, Res, {Fork, Dests}, Opts, LateOffer, M) ->
         handled_events => handled(Opts),
         report_answer => true
     }),
-    %% B may send reliable 1xx only if A can take them on its own leg
+    %% B may send reliable 1xx only if A can take them on its own leg;
+    %% hold B-side PRACK until the B2BUA accepts the provisional into its
+    %% bounded relay queue so an overflowing 1xx is never acknowledged
     BOpts1 =
         case ARel of
             none -> BOpts0;
-            _ -> BOpts0#{rel100 => supported}
+            _ -> BOpts0#{rel100 => supported, prack_mode => manual}
         end,
     %% flow' lets the B-leg originate over a registered flow (a WS or an
     %% RFC 5626 TCP/TLS/UDP one)
@@ -844,6 +846,7 @@ b_event(BRef, {provisional, BMsg}, W) ->
     W1 = chappe_sip_b2b_fork:sdp(BRef, BMsg, restart_timer_c(BMsg, W)),
     case provisional(BRef, BMsg, W1) of
         {ok, W2} ->
+            maybe_prack_b(BRef, BMsg, W2),
             b2b_wait(W2);
         {overflow, #{queue_len := Len, max_queue := Max} = W2} ->
             chappe_sip_metrics:b2b_overflow(reliable_provisional),
@@ -1102,6 +1105,18 @@ reliable(BMsg, #{arel := supported}) ->
     chappe_sip_msg:get(<<"rseq">>, BMsg) =/= undefined;
 reliable(_BMsg, _W) ->
     false.
+
+maybe_prack_b(_BRef, _BMsg, #{arel := none}) ->
+    ok;
+maybe_prack_b(BRef, BMsg, _W) ->
+    case
+        chappe_sip_uac_early:reliable_rseq(chappe_sip_msg:status(BMsg), BMsg)
+    of
+        undefined ->
+            ok;
+        RSeq ->
+            chappe_sip_uac:prack(BRef, chappe_sip_msg:to_tag(BMsg), RSeq)
+    end.
 
 %% relay B's 1xx to A under the pre-chosen tag, with its body (early media)
 send_provisional(BMsg, #{req := Req, res := Res, atag := ATag} = W0) ->

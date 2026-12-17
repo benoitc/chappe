@@ -56,6 +56,10 @@
     prack_txns = [] :: [non_neg_integer()],
     %% RFC 3262 4: the last in-order RSeq of each early dialog (To tag)
     rseq = #{} :: #{binary() | undefined => pos_integer()},
+    %% reliable provisionals awaiting manual PRACK approval (prack_mode => manual)
+    pending_pracks = #{} :: #{
+        binary() | undefined => {pos_integer(), chappe_sip_msg:msg()}
+    },
     %% the answer we gave to an offer, in a PRACK or the ACK
     local_answer = <<>> :: binary(),
     %% RFC 4028 7.4: the largest Min-SE of the 422s to this INVITE, and how

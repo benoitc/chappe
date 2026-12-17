@@ -32,11 +32,13 @@ says how apps are released.
   (RFC 3261 Sections 8.1.3.3, 17.1.3, and 18.1.2).
 - B2BUA reliable provisional response relay now buffers B-side reliable 1xx
   responses in a bounded O(1) FIFO queue (`b2b_max_reliable_provisionals`,
-  default 16) preserving RFC 3262 Section 3 RSeq order, enforces the
-  64*T1 PRACK wait timeout (`b2b_prack_timeout_ms`) with a 504 response,
-  rejects queue overflow deterministically with 500 plus a bounded metric
-  and event, and releases queued provisionals and branch monitors on final
-  response, CANCEL, owner death, or UAC child failure.
+  default 16) preserving RFC 3262 Section 3 RSeq order, holds B-side PRACK
+  until the provisional is accepted so overflowing responses are never
+  acknowledged, enforces the 64*T1 PRACK wait timeout
+  (`b2b_prack_timeout_ms`) with a 504 response, rejects queue overflow
+  deterministically with 500 plus a bounded metric and event, and releases
+  queued provisionals and branch monitors on final response, CANCEL, owner
+  death, or UAC child failure.
 - Event publication agents (`chappe_sip_publisher`) now buffer pending
   modifications in a bounded O(1) queue (`publisher_max_queue`, default 16)
   with synchronous admission and body-size checks (`publisher_max_body_size`,

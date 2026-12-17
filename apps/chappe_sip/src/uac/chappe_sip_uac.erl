@@ -26,7 +26,7 @@
 -module(chappe_sip_uac).
 
 -export([start/2, await/2, await_response/2, cancel/1, cancel/2, abandon/1]).
--export([abandon/2, pid/1]).
+-export([abandon/2, prack/3, pid/1]).
 
 -include("chappe_sip_uac.hrl").
 -opaque uac_ref() :: #uac_ref{}.
@@ -182,3 +182,10 @@ abandon(#uac_ref{pid = Pid}, Opts) ->
 -spec pid(uac_ref()) -> pid().
 pid(#uac_ref{pid = Pid}) ->
     Pid.
+
+%% Acknowledge a reliable provisional response when started with
+%% prack_mode => manual (used by the B2BUA so an overflowing reliable
+%% provisional is never PRACKed).
+-spec prack(uac_ref(), binary() | undefined, pos_integer()) -> ok.
+prack(#uac_ref{pid = Pid}, Key, RSeq) ->
+    gen_statem:cast(Pid, {prack, Key, RSeq}).
