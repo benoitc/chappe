@@ -10,7 +10,7 @@
 -include("chappe_sip_uac_fsm.hrl").
 
 -export([early_dialog/3, take_early/2, end_early/2]).
--export([reliable/3, send_prack/3, prack_done/2]).
+-export([reliable/3, reliable_rseq/2, send_prack/3, prack_done/2]).
 -export([establish_dialog/3, drop_dialog/1]).
 
 %% ---- early dialogs (RFC 3261 12.1, 13.2.2.4) ----
@@ -86,14 +86,8 @@ end_early(Status, #data{early = Early} = D) ->
 %% PRACKed. In each early dialog the first one sets the sequence; after it
 %% only RSeq + 1 is new, a lower or equal RSeq is a retransmission and a
 %% higher one is out of order: both are dropped without a PRACK.
-reliable(Status, Msg, #data{rseq = Seen}) when Status > 100 ->
-    Required = lists:member(
-        <<"100rel">>,
-        chappe_sip_hdr:option_tags(chappe_sip_msg:get_all(<<"require">>, Msg))
-    ),
-    case Required andalso rseq(Msg) of
-        false ->
-            unreliable;
+reliable(Status, Msg, #data{rseq = Seen}) ->
+    case reliable_rseq(Status, Msg) of
         undefined ->
             unreliable;
         N ->
@@ -103,9 +97,21 @@ reliable(Status, Msg, #data{rseq = Seen}) when Status > 100 ->
                 Last when N =:= Last + 1 -> {new, N, Key};
                 _ -> drop
             end
+    end.
+
+-spec reliable_rseq(100..699, chappe_sip_msg:msg()) ->
+    pos_integer() | undefined.
+reliable_rseq(Status, Msg) when Status > 100, Status < 200 ->
+    Required = lists:member(
+        <<"100rel">>,
+        chappe_sip_hdr:option_tags(chappe_sip_msg:get_all(<<"require">>, Msg))
+    ),
+    case Required of
+        true -> rseq(Msg);
+        false -> undefined
     end;
-reliable(_Status, _Msg, _D) ->
-    unreliable.
+reliable_rseq(_Status, _Msg) ->
+    undefined.
 
 rseq(Msg) ->
     case chappe_sip_msg:get(<<"rseq">>, Msg) of

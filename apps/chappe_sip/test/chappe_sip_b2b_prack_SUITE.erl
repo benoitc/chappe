@@ -156,8 +156,9 @@ overflow_rejects_and_bounds_queue(_Config) ->
     ),
     {GotCancel, PrackCount} = got(b_flood),
     ?assertEqual(true, GotCancel),
-    %% At most 1 in-flight + Limit queued + 1 triggering overflow.
-    ?assert(PrackCount =< Limit + 2),
+    %% Exactly 1 in-flight + Limit queued PRACKed; the overflowing response
+    %% is never acknowledged with PRACK.
+    ?assertEqual(Limit + 1, PrackCount),
     After = overflow_metric(<<"reliable_provisional">>),
     ?assert(After >= Before + 1),
     Worker = got(worker_pid),

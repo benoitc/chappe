@@ -38,6 +38,9 @@
 %% for the helpers: an early dialog is reported to the caller
 -export([notify/2]).
 
+%% Cap on simultaneous early dialogs awaiting manual PRACK approval.
+-define(MAX_PENDING_PRACKS, 16).
+
 start_link(Args) ->
     gen_statem:start_link(?MODULE, Args, []).
 
@@ -149,7 +152,11 @@ trying(
     #data{txn = TxnH} = D
 ) when Status >= 300 ->
     %% a non-2xx final ends the early dialogs of the INVITE (RFC 3261 12.3)
-    handle_response(Status, Raw, chappe_sip_uac_early:end_early(Status, D));
+    handle_response(
+        Status,
+        Raw,
+        chappe_sip_uac_early:end_early(Status, D#data{pending_pracks = #{}})
+    );
 trying(
     info,
     {chappe_sip_response, TxnH, #{status := Status}, Raw},
@@ -165,13 +172,12 @@ trying(info, {chappe_sip_response, PTxn, #{status := St}, _Raw}, D) when
 ->
     %% a PRACK's own 2xx (or a stray final): release the PRACK transaction
     {keep_state, chappe_sip_uac_early:prack_done(PTxn, D)};
+trying(cast, {prack, Key, RSeq}, D) ->
+    send_manual_prack(Key, RSeq, D);
 trying(cast, cancel, D) ->
-    trying(cast, {cancel, []}, D);
-trying(cast, {cancel, Hdrs}, #data{txn = TxnH} = D) when TxnH =/= undefined ->
-    _ = chappe_sip_engine:cancel_txn(TxnH, Hdrs),
-    {keep_state, D#data{cancelled = true}};
-trying(cast, {cancel, _}, D) ->
-    {keep_state, D};
+    cancel_trying([], D);
+trying(cast, {cancel, Hdrs}, D) ->
+    cancel_trying(Hdrs, D);
 trying(cast, abandon, D) ->
     %% create_uac's timeout passed
     abandon(D, timeout);
@@ -191,7 +197,9 @@ trying({call, From}, {destroy, Opts}, #data{txn = TxnH} = D) when
 ->
     %% an early dialog of ours named by a Replaces: CANCEL the INVITE
     _ = chappe_sip_engine:cancel_txn(TxnH, maps:get(headers, Opts, [])),
-    {keep_state, D#data{cancelled = true}, [{reply, From, ok}]};
+    {keep_state, D#data{cancelled = true, pending_pracks = #{}}, [
+        {reply, From, ok}
+    ]};
 trying({call, From}, _Req, D) ->
     %% only destroy applies to an early dialog handle
     {keep_state, D, [{reply, From, {error, early}}]};
@@ -214,6 +222,27 @@ sent(D) ->
         }}
     ),
     {keep_state, D}.
+
+send_manual_prack(
+    Key,
+    RSeq,
+    #data{abandoned = false, cancelled = false, pending_pracks = Pending} = D
+) ->
+    case maps:take(Key, Pending) of
+        {{RSeq, Msg}, Rest} ->
+            D1 = chappe_sip_uac_early:send_prack(
+                RSeq, Msg, D#data{pending_pracks = Rest}
+            ),
+            {keep_state, D1};
+        _ ->
+            {keep_state, D}
+    end;
+send_manual_prack(_Key, _RSeq, D) ->
+    {keep_state, D}.
+
+cancel_trying(Hdrs, #data{txn = TxnH} = D) ->
+    _ = TxnH =/= undefined andalso chappe_sip_engine:cancel_txn(TxnH, Hdrs),
+    {keep_state, D#data{cancelled = true, pending_pracks = #{}}}.
 
 %% ---- established: first 2xx accepted, linger for forked 2xx ----
 
@@ -242,6 +271,8 @@ established(info, {chappe_sip_response, PTxn, #{status := St}, _Raw}, D) when
 established(info, {chappe_sip_response, _TxnH, _Meta, _Raw}, D) ->
     {keep_state, D};
 established(info, {chappe_sip_op, _H, _}, D) ->
+    {keep_state, D};
+established(cast, {prack, _Key, _RSeq}, D) ->
     {keep_state, D};
 established(cast, cancel, D) ->
     {keep_state, D};
@@ -337,27 +368,58 @@ response(Status, Msg, D) ->
 provisional(_Status, _Msg, #data{abandoned = true} = D) ->
     %% Do not acknowledge or relay provisionals once the UAC is abandoned.
     {keep_state, D};
+provisional(_Status, _Msg, #data{cancelled = true} = D) ->
+    %% Do not acknowledge or relay provisionals once the UAC is cancelled.
+    {keep_state, D};
 provisional(Status, Msg, D) ->
     case chappe_sip_uac_early:reliable(Status, Msg, D) of
         drop ->
             %% RFC 3262 4: a retransmission or out of order, not processed
             {keep_state, D};
-        Rel ->
-            D1 = chappe_sip_uac_early:early_dialog(Status, Msg, D),
-            %% a reliable provisional (100rel) is PRACKed
-            D2 =
-                case Rel of
-                    {new, RSeq, Key} ->
-                        chappe_sip_uac_early:send_prack(RSeq, Msg, D1#data{
-                            rseq = (D1#data.rseq)#{Key => RSeq}
-                        });
-                    unreliable ->
-                        D1
-                end,
-            chappe_sip_cdr:progress(D#data.cdr, Status, #{}),
-            notify(D, {provisional, Msg}),
-            {keep_state, chappe_sip_uac_sdp:first_sdp(Msg, D2)}
+        {new, RSeq, Key} ->
+            reliable_provisional(Status, RSeq, Key, Msg, D);
+        unreliable ->
+            deliver_provisional(
+                Status, Msg, chappe_sip_uac_early:early_dialog(Status, Msg, D)
+            )
     end.
+
+reliable_provisional(Status, RSeq, Key, Msg, #data{opts = Opts} = D) ->
+    case maps:get(prack_mode, Opts, auto) of
+        manual ->
+            manual_provisional(Status, RSeq, Key, Msg, D);
+        auto ->
+            D1 = chappe_sip_uac_early:early_dialog(Status, Msg, D),
+            D2 = chappe_sip_uac_early:send_prack(RSeq, Msg, D1#data{
+                rseq = (D1#data.rseq)#{Key => RSeq}
+            }),
+            deliver_provisional(Status, Msg, D2)
+    end.
+
+manual_provisional(
+    Status, RSeq, Key, Msg, #data{pending_pracks = Pending} = D
+) ->
+    case
+        maps:is_key(Key, Pending) orelse
+            map_size(Pending) >= ?MAX_PENDING_PRACKS
+    of
+        true ->
+            %% RFC 3262 3: at most one unacknowledged reliable 1xx per early
+            %% dialog; drop excess without PRACKing
+            {keep_state, D};
+        false ->
+            D1 = chappe_sip_uac_early:early_dialog(Status, Msg, D),
+            D2 = D1#data{
+                rseq = (D1#data.rseq)#{Key => RSeq},
+                pending_pracks = Pending#{Key => {RSeq, Msg}}
+            },
+            deliver_provisional(Status, Msg, D2)
+    end.
+
+deliver_provisional(Status, Msg, D) ->
+    chappe_sip_cdr:progress(D#data.cdr, Status, #{}),
+    notify(D, {provisional, Msg}),
+    {keep_state, chappe_sip_uac_sdp:first_sdp(Msg, D)}.
 
 %% the caller timed out and our CANCEL lost the race: end the call
 abandoned_2xx(Status, Msg, D) ->
@@ -440,7 +502,12 @@ answered(Msg, AckBody, D) ->
                             notify(D, {answer, Msg}),
                     notify(D, {ok, Dialog}),
                     {next_state, established,
-                        D1#data{winner_tag = ToTag, dialog = Dialog}, [
+                        D1#data{
+                            winner_tag = ToTag,
+                            dialog = Dialog,
+                            pending_pracks = #{}
+                        },
+                        [
                             {state_timeout, 4000, linger_done}
                         ]};
                 {error, Reason} ->
@@ -500,7 +567,9 @@ abandon(#data{abandoned = true} = D, _Why) ->
     {keep_state, D};
 abandon(#data{txn = TxnH, abandon_hdrs = Hdrs} = D, Why) ->
     _ = TxnH =/= undefined andalso chappe_sip_engine:cancel_txn(TxnH, Hdrs),
-    {keep_state, D#data{abandoned = true, cdr_why = Why}}.
+    {keep_state, D#data{
+        abandoned = true, cdr_why = Why, pending_pracks = #{}
+    }}.
 
 %% ---- call records (chappe_sip_cdr) ----
 
