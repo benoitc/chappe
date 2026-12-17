@@ -5,7 +5,7 @@ the `%% req:` annotations in `test/*_SUITE.erl` and `test/*_tests.erl`, and
 the results of the newest Common Test run and EUnit reports. Do not edit
 by hand.
 
-7 requirements: 7 pass, 0 fail, 0 untested, 0 n/a, 0 deviation, 0 spec defect
+8 requirements: 8 pass, 0 fail, 0 untested, 0 n/a, 0 deviation, 0 spec defect
 
 What chappe does not meet on purpose, and why, is listed under
 [Deviations](#deviations).
@@ -20,6 +20,7 @@ None.
 | --- | ---: | ---: | ---: | ---: |
 | fax-tone | 1 | 0 | 0 | 0 |
 | isolation | 1 | 0 | 0 | 0 |
+| limits | 1 | 0 | 0 | 0 |
 | softfax-audio | 1 | 0 | 0 | 0 |
 | softfax-t38 | 1 | 0 | 0 | 0 |
 | super-tone | 1 | 0 | 0 | 0 |
@@ -37,3 +38,4 @@ None.
 | DSP-05 | MUST | udptl | demo | pass | chappe_dsp_tests:udptl_roundtrip_and_redundancy_test | Encode and decode ITU-T T.38 UDPTL Basic Aligned PER packets with sequence numbers and secondary redundancy recovery. |
 | DSP-06 | MUST | softfax-t38 | demo | pass | chappe_dsp_SUITE:t38_softfax_loopback_over_udptl | Transmit and receive ITU-T T.38 terminal fax pages to and from TIFF files over IFP packets. |
 | DSP-07 | MUST | isolation | demo | pass | chappe_dsp_SUITE:owner_exit_cleans_up_port | Run libspandsp and libtiff outside the BEAM address space and tear down the OS port when the owner exits. |
+| DSP-08 | MUST | limits | demo | pass | chappe_dsp_SUITE:worker_bounds_and_overload, chappe_dsp_SUITE:worker_port_exit_reclaims_pending | Bound pending synchronous port calls and real-time media mailbox growth, rejecting overload without blocking and reclaiming pending callers on port exit or stop. |

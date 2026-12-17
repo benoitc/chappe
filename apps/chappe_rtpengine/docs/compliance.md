@@ -5,7 +5,7 @@ the `%% req:` annotations in `test/*_SUITE.erl` and `test/*_tests.erl`, and
 the results of the newest Common Test run and EUnit reports. Do not edit
 by hand.
 
-13 requirements: 13 pass, 0 fail, 0 untested, 0 n/a, 0 deviation, 0 spec defect
+14 requirements: 14 pass, 0 fail, 0 untested, 0 n/a, 0 deviation, 0 spec defect
 
 What chappe does not meet on purpose, and why, is listed under
 [Deviations](#deviations).
@@ -22,6 +22,7 @@ None.
 | commands | 3 | 0 | 0 | 0 |
 | cookie | 1 | 0 | 0 | 0 |
 | framing | 3 | 0 | 0 | 0 |
+| limits | 1 | 0 | 0 | 0 |
 | replies | 1 | 0 | 0 | 0 |
 | resolution | 1 | 0 | 0 | 0 |
 | retransmission | 2 | 0 | 0 | 0 |
@@ -43,3 +44,4 @@ None.
 | RNG-11 | MUST | commands | platform | pass | chappe_rtpengine_session_SUITE:callee_reinvite_swaps_tags, chappe_rtpengine_session_SUITE:full_lifecycle, chappe_rtpengine_session_SUITE:node_restart_notifies_owner, chappe_rtpengine_session_SUITE:owner_crash_sends_delete, chappe_rtpengine_session_SUITE:owner_dies_while_offering, chappe_rtpengine_session_SUITE:publish_one_sided, chappe_rtpengine_session_SUITE:stop_while_offer_pending | A call is created by offer (or publish), completed by answer and removed by delete, all keyed by call-id and from-tag; the from-tag is always the tag of the party sending the offer. |
 | RNG-12 | SHOULD | commands | platform | pass | chappe_rtpengine_session_SUITE:competing_offers_are_glare, chappe_rtpengine_session_SUITE:reinvite_glare_rejected, chappe_rtpengine_session_SUITE:reoffer_rejected_rolls_back | Only one offer/answer exchange is open per call at a time. |
 | RNG-13 | SHOULD | resolution | platform | pass | chappe_rtpengine_client_SUITE:tcp_unresolved_host_retries, chappe_rtpengine_client_SUITE:udp_resolve_interval_follows_move, chappe_rtpengine_client_SUITE:udp_timeouts_re_resolve | A node addressed by name may move; the client follows the name to its current address. |
+| RNG-14 | MUST | limits | platform | pass | chappe_rtpengine_client_SUITE:async_caller_death_reclaims_pending, chappe_rtpengine_client_SUITE:max_pending_overload_and_timeout_reclaim | Bound in-flight NG commands per node and reclaim pending entries on reply, timeout, caller death, disconnect, and shutdown. |
