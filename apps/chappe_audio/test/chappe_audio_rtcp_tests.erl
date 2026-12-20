@@ -260,6 +260,40 @@ jitter_burst_test() ->
     {B, _} = ?R:block(S, 0),
     ?assertMatch(#{jitter := 114}, B).
 
+%% RFC 7160 4.3 (Appendix A Table 4): switching RTP clock rates on the
+%% same SSRC computes D(i,j) using packet i's clock rate so steady packets
+%% produce zero jitter, while real delay right on a rate transition is
+%% measured accurately in packet i's timestamp units.
+%% req: R7160-01
+jitter_clock_rate_switch_test() ->
+    %% Table 4: {Seq, Rate, Ts, ArrivalUs}
+    Table4 = [
+        {1, 8000, 0, 100000},
+        {2, 8000, 160, 120000},
+        {3, 8000, 320, 140000},
+        {4, 8000, 480, 160000},
+        {5, 16000, 640, 180000},
+        {6, 16000, 960, 200000},
+        {7, 16000, 1280, 220000},
+        {8, 8000, 1600, 240000},
+        {9, 8000, 1760, 260000}
+    ],
+    S = lists:foldl(
+        fun({Seq, Rate, Ts, Us}, Acc) ->
+            ?R:src_rtp(Acc, Seq, Ts, Us, Rate)
+        end,
+        ?R:src_new(7),
+        Table4
+    ),
+    {B, _} = ?R:block(S, 300000),
+    ?assertMatch(#{jitter := 0}, B),
+    %% 10 ms late right on the 8000 -> 16000 transition gives D = 80 in
+    %% packet i's 8000 Hz clock -> jitter = 80 div 16 = 5
+    Late0 = ?R:src_rtp(?R:src_new(8), 1, 480, 160000, 8000),
+    Late1 = ?R:src_rtp(Late0, 2, 640, 190000, 16000),
+    {BLate, _} = ?R:block(Late1, 300000),
+    ?assertMatch(#{jitter := 5}, BLate).
+
 %% the RTP timestamp wraps at 32 bits: the transit difference stays small
 jitter_wrap_test() ->
     S0 = ?R:src_rtp(?R:src_new(7), 1, 16#FFFFFF60, 0),
@@ -320,7 +354,33 @@ avg_size_test() ->
     ?assertEqual(100.0, ?R:avg_size(100.0, 72)),
     %% A.7: avg = (size + 28) / 16 + avg * 15 / 16, 28 the UDP and IPv4
     %% headers
-    ?assertEqual(106.25, ?R:avg_size(100.0, 172)).
+    ?assertEqual(106.25, ?R:avg_size(100.0, 172)),
+    %% RFC 8108 5.3.1: compound packet from 2 reporting SSRCs divides
+    %% packet_size (including 28-octet UDP/IP header) by 2 before updating
+    ?assertEqual(100.0, ?R:avg_size(100.0, 172, 2)),
+    ?assertEqual(96.875, ?R:avg_size(100.0, 172, 4)).
+
+%% RFC 8108 5.3.1: reporting SSRC count counts distinct SR/RR source
+%% SSRCs, deduplicating stacked reports from the same SSRC, and treats
+%% packets without SR/RR as reporting on 1 SSRC.
+%% req: R8108-01
+reporting_ssrcs_test() ->
+    Sr1 = #{
+        type => sr,
+        ssrc => 1,
+        ntp => 0,
+        ts => 0,
+        packets => 0,
+        octets => 0,
+        blocks => []
+    },
+    Sr2 = Sr1#{ssrc => 2},
+    Rr1 = #{type => rr, ssrc => 1, blocks => []},
+    Sdes = #{type => sdes, chunks => [{1, [{cname, <<"a">>}]}]},
+    ?assertEqual(2, ?R:reporting_ssrcs([Sr1, Sr2, Sdes])),
+    ?assertEqual(1, ?R:reporting_ssrcs([Rr1, Rr1, Sdes])),
+    ?assertEqual(1, ?R:reporting_ssrcs([Sr1, Rr1])),
+    ?assertEqual(1, ?R:reporting_ssrcs([Sdes])).
 
 %% ---- CNAME and SSRC ----
 

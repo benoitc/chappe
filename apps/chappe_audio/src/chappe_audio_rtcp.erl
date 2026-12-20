@@ -25,8 +25,9 @@
 -module(chappe_audio_rtcp).
 
 -export([is_rtcp/1, parse/1, build/1]).
--export([interval/5, interval/6, td_ms/5, avg_size/2, ntp/1, cname/0]).
--export([src_new/1, src_rtp/4, src_sr/3, src_cname/2, src_heard/1]).
+-export([interval/5, interval/6, td_ms/5, avg_size/2, avg_size/3, ntp/1]).
+-export([reporting_ssrcs/1, cname/0]).
+-export([src_new/1, src_rtp/4, src_rtp/5, src_sr/3, src_cname/2, src_heard/1]).
 -export([src_info/1, block/2]).
 
 -export_type([ssrc/0, part/0, block/0, src/0]).
@@ -85,6 +86,8 @@
     received_prior = 0 :: non_neg_integer(),
     %% relative transit time of the last packet, timestamp units
     transit :: integer() | undefined,
+    %% clock rate in Hz of the last packet (RFC 7160 4.3)
+    last_rate :: pos_integer() | undefined,
     %% the jitter times 16 (A.8)
     jitter = 0 :: non_neg_integer(),
     %% the middle 32 bits of the last SR's NTP time, and when it came
@@ -329,7 +332,24 @@ td_secs(Members, Senders, WeSent, Avg, Initial) ->
 %% sent or received, its UDP and IP headers counted.
 -spec avg_size(float(), non_neg_integer()) -> float().
 avg_size(Avg, Size) ->
-    (Size + ?UDP_IP) / 16 + Avg * 15 / 16.
+    avg_size(Avg, Size, 1).
+
+%% RFC 3550 A.7 and RFC 8108 5.3.1: divide packet_size (including UDP
+%% and IP headers) by the count of distinct SSRCs reporting in the
+%% compound packet (SR/RR).
+-spec avg_size(float(), non_neg_integer(), pos_integer()) -> float().
+avg_size(Avg, Size, Reporting) when Reporting >= 1 ->
+    (Size + ?UDP_IP) / Reporting / 16 + Avg * 15 / 16.
+
+%% Count distinct SSRCs that are the source of SR or RR packets within a
+%% compound RTCP packet (RFC 8108 5.3.1); non-compound packets count as 1.
+-spec reporting_ssrcs([part()]) -> pos_integer().
+reporting_ssrcs(Parts) ->
+    Ssrcs = lists:usort([
+        Ssrc
+     || #{type := T, ssrc := Ssrc} <- Parts, T =:= sr orelse T =:= rr
+    ]),
+    max(1, length(Ssrcs)).
 
 %% A 64-bit NTP timestamp of a Unix time in microseconds (4).
 -spec ntp(integer()) -> non_neg_integer().
@@ -358,6 +378,21 @@ src_rtp(#src{max_seq = undefined} = S, Seq, Ts, Arrival) ->
 src_rtp(#src{} = S, Seq, Ts, Arrival) ->
     case update_seq(S, Seq) of
         {ok, S1} -> jitter(S1#src{heard = true}, Ts, Arrival);
+        {bad, S1} -> S1
+    end.
+
+%% Like src_rtp/4, taking raw monotonic arrival time in microseconds and
+%% the packet's RTP clock rate in Hz so D(i,j) uses the previous packet's
+%% clock rate across same-SSRC clock-rate switches (RFC 7160 4.3).
+-spec src_rtp(src(), 0..65535, 0..16#FFFFFFFF, integer(), pos_integer()) ->
+    src().
+src_rtp(#src{max_seq = undefined} = S, Seq, Ts, ArrivalUs, Rate) ->
+    jitter_rate(
+        (init_seq(S, Seq))#src{received = 1, heard = true}, Ts, ArrivalUs, Rate
+    );
+src_rtp(#src{} = S, Seq, Ts, ArrivalUs, Rate) ->
+    case update_seq(S, Seq) of
+        {ok, S1} -> jitter_rate(S1#src{heard = true}, Ts, ArrivalUs, Rate);
         {bad, S1} -> S1
     end.
 
@@ -391,7 +426,7 @@ update_seq(#src{bad_seq = Seq} = S, Seq, Udelta) when
     Udelta =< ?SEQ_MOD - ?MAX_MISORDER
 ->
     S1 = init_seq(S, Seq),
-    {ok, S1#src{received = 1, transit = undefined}};
+    {ok, S1#src{received = 1, transit = undefined, last_rate = undefined}};
 %% a very large jump: taken only if the next packet follows it
 update_seq(S, Seq, Udelta) when Udelta =< ?SEQ_MOD - ?MAX_MISORDER ->
     {bad, S#src{bad_seq = (Seq + 1) band 16#FFFF}};
@@ -406,6 +441,30 @@ jitter(#src{transit = Prev, jitter = J} = S, Ts, Arrival) ->
     Transit = Arrival - Ts,
     D = abs(wrap32(Transit - Prev)),
     S#src{transit = Transit, jitter = J + D - ((J + 8) bsr 4)}.
+
+%% RFC 3550 A.8 and RFC 7160 4.3: compute D(i,j) with packet i's clock
+%% rate, then store transit at packet j's clock rate for the next packet.
+jitter_rate(#src{transit = undefined} = S, Ts, ArrivalUs, Rate) ->
+    S#src{transit = (ArrivalUs * Rate div 1000000) - Ts, last_rate = Rate};
+jitter_rate(
+    #src{transit = Prev, last_rate = PrevRate0, jitter = J} = S,
+    Ts,
+    ArrivalUs,
+    Rate
+) ->
+    PrevRate =
+        case PrevRate0 of
+            undefined -> Rate;
+            R -> R
+        end,
+    TransitPrev = (ArrivalUs * PrevRate div 1000000) - Ts,
+    D = abs(wrap32(TransitPrev - Prev)),
+    NewTransit = (ArrivalUs * Rate div 1000000) - Ts,
+    S#src{
+        transit = NewTransit,
+        last_rate = Rate,
+        jitter = J + D - ((J + 8) bsr 4)
+    }.
 
 wrap32(D) ->
     case D band 16#FFFFFFFF of

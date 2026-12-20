@@ -6,6 +6,12 @@ says how apps are released.
 
 ## [Unreleased]
 
+### Fixed
+
+- `chappe_mix_session` now divides compound RTCP packet sizes by the number
+  of distinct reporting SSRCs when updating `avg_rtcp_size` (RFC 8108
+  Section 5.3.1).
+
 ## [0.2.0] - 2026-12-15
 
 ### New

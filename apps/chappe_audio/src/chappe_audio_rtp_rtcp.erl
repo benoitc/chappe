@@ -33,7 +33,7 @@
 %% the others read the clock.
 -module(chappe_audio_rtp_rtcp).
 
--export([new/3, mode/1, ssrc/1]).
+-export([new/3, mode/1, ssrc/1, avg_size/1]).
 -export([rtp/2, rtp/3, rtp/4, rtp_in/5, input/3, input/4]).
 -export([interval/1, timeout/2, report/2, report/3, take_bye/1, sent/2]).
 -export([has_sent/1, dest/3, stats/1]).
@@ -100,6 +100,9 @@ mode(#session{mode = M}) -> M.
 -spec ssrc(session()) -> chappe_audio_rtcp:ssrc().
 ssrc(#session{ssrc = Ssrc}) -> Ssrc.
 
+-spec avg_size(session()) -> float().
+avg_size(#session{avg_size = Avg}) -> Avg.
+
 %% An RTP packet of a source, in its statistics (A.1, A.8); arrival in
 %% units of the 8000 Hz G.711 clock. RTCP and what does not parse count
 %% for nothing.
@@ -143,12 +146,11 @@ rtp_stats(
         {loop, S1} ->
             {loop, S1};
         {ok, S1} ->
-            Arrival = Now * Rate div 1000000,
             S2 = resume(Ssrc, Seq, expire(Ssrc, Now, S1)),
             S3 = with_source(
                 Ssrc,
                 fun(Src) ->
-                    chappe_audio_rtcp:src_rtp(Src, Seq, Ts, Arrival)
+                    chappe_audio_rtcp:src_rtp(Src, Seq, Ts, Now, Rate)
                 end,
                 Now,
                 true,
@@ -170,13 +172,14 @@ input(S, Packet, From) ->
 input(S, Packet, From, Now) ->
     case chappe_audio_rtcp:parse(Packet) of
         {ok, Parts} ->
+            Reporting = chappe_audio_rtcp:reporting_ssrcs(Parts),
             lists:foldl(
                 fun(Part, A) -> part(Part, From, Now, A) end,
                 S#session{
                     from = From,
                     received = S#session.received + 1,
                     avg_size = chappe_audio_rtcp:avg_size(
-                        S#session.avg_size, byte_size(Packet)
+                        S#session.avg_size, byte_size(Packet), Reporting
                     )
                 },
                 Parts
