@@ -8,6 +8,12 @@ says how apps are released.
 
 ### Fixed
 
+- Digest authentication (`chappe_sip_digest`) now rejects `Authorization`
+  headers carrying both `username` and `username*` (RFC 7616 Section 3.4,
+  400 at the registrar, ESC, and Replaces checks), requires `nc` to be
+  exactly 8 ASCII hex digits (RFC 7616 Section 3.5), and scans all
+  `Authorization` headers when verifying requests with multiple schemes
+  (RFC 8898 Section 2.1.1).
 - B2BUA `Reason` header relay (`chappe_sip_b2b_hdr:reason_headers/1`) now
   drops values with empty or invalid protocol tokens instead of copying them
   onto the other leg (RFC 3326 Section 4).

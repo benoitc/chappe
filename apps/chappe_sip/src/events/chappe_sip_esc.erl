@@ -277,7 +277,7 @@ authenticate(#{realm := Realm, secret := PwFun}, Req) ->
         method => chappe_sip_req:method(Req),
         realm => Realm,
         secret => PwFun,
-        authorization => chappe_sip_req:get(<<"authorization">>, Req),
+        authorization => chappe_sip_req:get_all(<<"authorization">>, Req),
         request_uri => chappe_sip_req:uri(Req)
     },
     case chappe_sip_digest:verify(Args) of
@@ -286,6 +286,8 @@ authenticate(#{realm := Realm, secret := PwFun}, Req) ->
         stale ->
             {reject, 401, [challenge(Realm, true)]};
         {error, uri_mismatch} ->
+            {reject, 400, []};
+        {error, duplicate_username} ->
             {reject, 400, []};
         {error, _} ->
             {reject, 401, [challenge(Realm, false)]}
