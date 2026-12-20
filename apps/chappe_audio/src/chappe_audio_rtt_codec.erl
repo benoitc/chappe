@@ -6,7 +6,7 @@
 %%
 %% Supports the European Accessibility Act (EAA), NG112, and France 114 RTT
 %% profile: `t140/1000' UTF-8 text blocks with `red/1000' two-generation
-%% forward redundancy (`R=2`), 1000 Hz RTP timestamps, RFC 4103 5.2 trailing
+%% redundancy (`R=2`), 1000 Hz RTP timestamps, RFC 4103 5.2 trailing
 %% idle redundancy flushes, and RFC 4103 6.3 `U+FFFD' missing-text markers on
 %% unrecoverable loss.
 -module(chappe_audio_rtt_codec).

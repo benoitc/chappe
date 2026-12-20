@@ -35,6 +35,7 @@
     dtmf_follows_relations/1,
     cascaded_csrcs/1,
     rtcp_to_the_given_port/1,
+    inactive_leg_sends_rtcp/1,
     empty_rr_first/1,
     jitter_formula/1,
     l16_octets_through_the_mix/1,
@@ -64,6 +65,7 @@ all() ->
         dtmf_follows_relations,
         cascaded_csrcs,
         rtcp_to_the_given_port,
+        inactive_leg_sends_rtcp,
         {group, codec},
         {group, l16}
     ].
@@ -1369,6 +1371,30 @@ bye_session(Seqs) ->
         S0, [#{type => bye, ssrcs => [16#A]}], 8, Addr, At
     ),
     {S, T0, Addr, Pkt}.
+
+%% RFC 8866 6.7.4: an inactive media stream sends no RTP packets, but an
+%% RTP-based system MUST still send periodic RTCP (RR + SDES CNAME).
+%% req: R8866-01
+inactive_leg_sends_rtcp(_Config) ->
+    {ok, Conf} = chappe_mix:start(#{}),
+    {S, P} = open(),
+    {ok, L, _} = chappe_mix:add_leg(
+        Conf, #{remote => {?LO, P}, direction => inactive}
+    ),
+    wait(fun() -> maps:get(rtcp_sent, leg(Conf, L)) >= 1 end, 5000),
+    Stats = leg(Conf, L),
+    ?assertEqual(0, maps:get(tx, Stats)),
+    ?assert(maps:get(rtcp_sent, Stats) >= 1),
+    ok = chappe_mix:stop(Conf),
+    Dgrams = drain(S),
+    gen_udp:close(S),
+    ?assertEqual([], [B || {_, B} <- Dgrams, not is_rtcp(B)]),
+    Rtcp = [B || {_, B} <- Dgrams, is_rtcp(B)],
+    ?assert(length(Rtcp) >= 1),
+    ?assertMatch(
+        {ok, [#{type := rr, blocks := []}, #{type := sdes} | _]},
+        chappe_mix_rtcp:parse(hd(Rtcp))
+    ).
 
 %% The interarrival jitter of the report block against appendix A.8 run
 %% here on a scripted arrival pattern (irregular delays, a reordered

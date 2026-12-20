@@ -236,3 +236,92 @@ ssrc_collision_bye_and_loop_test() ->
     ?assertEqual(Me3, ?S:ssrc(S7)),
     ?assertMatch({undefined, _}, ?S:take_bye(S7)),
     ?assertMatch(#{collisions := 2, loops := 2}, ?S:stats(S7)).
+
+%% RFC 7160 4.3 + RFC 8108 5.3.1: a compound RTCP packet carrying two SRs
+%% from distinct SSRCs updates LSR/DLSR for both sources and divides
+%% packet_size by the count of distinct reporting SSRCs (2) when updating
+%% avg_rtcp_size; stacked RRs from a single SSRC still divide by 1.
+%% req: R7160-02 R8108-01
+multi_sr_compound_and_avg_size_test() ->
+    S0 = ?S:new(port, undefined, <<"c">>),
+    S1 = ?S:rtp(S0, rtp_ssrc(16#1234, 1), 0),
+    S2 = ?S:rtp(S1, rtp_ssrc(16#5678, 1), 0),
+    Ntp1 = 16#B44DB70520000000,
+    Ntp2 = 16#C55EC81640000000,
+    Compound = chappe_audio_rtcp:build([
+        #{
+            type => sr,
+            ssrc => 16#1234,
+            ntp => Ntp1,
+            ts => 160,
+            packets => 1,
+            octets => 160,
+            blocks => []
+        },
+        #{
+            type => sr,
+            ssrc => 16#5678,
+            ntp => Ntp2,
+            ts => 320,
+            packets => 1,
+            octets => 320,
+            blocks => []
+        },
+        #{
+            type => sdes,
+            chunks => [
+                {16#1234, [{cname, <<"one">>}]},
+                {16#5678, [{cname, <<"two">>}]}
+            ]
+        }
+    ]),
+    Avg0 = ?S:avg_size(S2),
+    S3 = ?S:input(S2, Compound, {?IP, 6000}, 1000000),
+    Expected2 = (byte_size(Compound) + 28) / 2 / 16 + Avg0 * 15 / 16,
+    ?assert(abs(?S:avg_size(S3) - Expected2) < 1.0e-6),
+    {Rep, _} = ?S:report(S3, false, 2000000),
+    {ok, [#{type := rr, blocks := Blocks} | _]} = chappe_audio_rtcp:parse(Rep),
+    BySsrc = maps:from_list([{Ssrc, B} || #{ssrc := Ssrc} = B <- Blocks]),
+    ?assertMatch(
+        #{lsr := 16#B7052000, dlsr := 65536}, maps:get(16#1234, BySsrc)
+    ),
+    ?assertMatch(
+        #{lsr := 16#C8164000, dlsr := 65536}, maps:get(16#5678, BySsrc)
+    ),
+    %% Stacked RRs from one SSRC count as 1 reporting SSRC, not 2
+    Stacked = chappe_audio_rtcp:build([
+        #{type => rr, ssrc => 16#1234, blocks => []},
+        #{type => rr, ssrc => 16#1234, blocks => []},
+        #{type => sdes, chunks => [{16#1234, [{cname, <<"one">>}]}]}
+    ]),
+    Avg3 = ?S:avg_size(S3),
+    S4 = ?S:input(S3, Stacked, {?IP, 6000}, 2000000),
+    Expected1 = (byte_size(Stacked) + 28) / 16 + Avg3 * 15 / 16,
+    ?assert(abs(?S:avg_size(S4) - Expected1) < 1.0e-6).
+
+%% RFC 7160 4.3: RTP packets switching clock rates (8000 -> 16000 -> 8000)
+%% on the same SSRC do not spike jitter when timestamps follow RFC 7160.
+%% req: R7160-01
+clock_rate_switch_jitter_test() ->
+    Table4 = [
+        {1, 8000, 0, 100000},
+        {2, 8000, 160, 120000},
+        {3, 8000, 320, 140000},
+        {4, 8000, 480, 160000},
+        {5, 16000, 640, 180000},
+        {6, 16000, 960, 200000},
+        {7, 16000, 1280, 220000},
+        {8, 8000, 1600, 240000},
+        {9, 8000, 1760, 260000}
+    ],
+    S = lists:foldl(
+        fun({Seq, Rate, Ts, Us}, Acc) ->
+            Pkt = <<16#80, 96, Seq:16, Ts:32, 16#1234:32, 0>>,
+            ?S:rtp(Acc, Pkt, Us, Rate)
+        end,
+        ?S:new(port, undefined, <<"c">>),
+        Table4
+    ),
+    ?assertMatch(
+        #{sources := [#{ssrc := 16#1234, jitter := 0}]}, ?S:stats(S)
+    ).
