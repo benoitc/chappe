@@ -22,6 +22,7 @@
     binary_frame_in/1,
     binary_frame_out/1,
     missing_header_400/1,
+    rfc5954_bad_request_uri_400/1,
     content_length_checked/1,
     record_route_mirrored/1,
     received_rport/1,
@@ -68,6 +69,7 @@ all() ->
         binary_frame_in,
         binary_frame_out,
         missing_header_400,
+        rfc5954_bad_request_uri_400,
         content_length_checked,
         record_route_mirrored,
         received_rport,
@@ -1146,6 +1148,41 @@ prack_req(Br, TT, RAck, CSeq) ->
         RAck/binary,
         "\r\nContent-Length: 0\r\n\r\n"
     >>.
+
+%% RFC 5954 4.1: malformed IPv6/IPv4 literals in a SIP Request-URI get 400
+%% before reaching the handler; a valid RFC 3986 IPv6 Request-URI gets 200.
+%% req: R5954-01
+rfc5954_bad_request_uri_400(_Config) ->
+    {_EP, WP} = start(),
+    ok = chappe_sip:options(fun(_Req, Res) ->
+        chappe_sip_res:send(Res, 200, #{})
+    end),
+    C = connect(WP),
+    Req = fun(Uri, Br) ->
+        <<
+            "OPTIONS ",
+            Uri/binary,
+            " SIP/2.0\r\n"
+            "Via: SIP/2.0/WS a.invalid;branch=",
+            Br/binary,
+            "\r\n"
+            "Max-Forwards: 70\r\n"
+            "From: <sip:p@127.0.0.1>;tag=v6\r\nTo: <sip:app@127.0.0.1>\r\n"
+            "Call-ID: ",
+            Br/binary,
+            "@ct\r\nCSeq: 1 OPTIONS\r\nContent-Length: 0\r\n\r\n"
+        >>
+    end,
+    ws:send(
+        C,
+        {text, Req(<<"sip:bob@[2001:db8:::192.0.2.1]">>, <<"z9hG4bKv6a">>)}
+    ),
+    _ = recv_ws(400),
+    ws:send(C, {text, Req(<<"sip:bob@444.555.666.777">>, <<"z9hG4bKv6b">>)}),
+    _ = recv_ws(400),
+    ws:send(C, {text, Req(<<"sip:bob@[2001:db8::9:01]">>, <<"z9hG4bKv6c">>)}),
+    _ = recv_ws(200),
+    ws:close(C, 1000).
 
 %% an INVITE the test originates to the WS UA bob (the transport adds Via)
 out_invite(CallId) ->

@@ -17,6 +17,7 @@
 -module(chappe_sip_uri).
 
 -export([parse/1, format/1, same_authority/2, equal/2, equal_strict/2, aor/1]).
+-export([parse_hostport/1, normalize_host/1]).
 -export([take_param/2, is_sips/1, is_sips_unreliable/1, is_secure/1]).
 
 -type uri() :: map().
@@ -101,38 +102,17 @@ parse_sip(Scheme, Rest) ->
             {ok, maybe_put(headers, Headers, U2)}
     end.
 
-parse_hostport(<<"[", Rest/binary>>) ->
-    %% bracketed IPv6
-    case binary:split(Rest, <<"]">>) of
-        [V6, <<>>] ->
-            {<<"[", V6/binary, "]">>, undefined};
-        [V6, <<":", P/binary>>] ->
-            case to_port(P) of
-                {ok, Port} -> {<<"[", V6/binary, "]">>, Port};
-                error -> {error, bad_port}
-            end;
-        _ ->
-            {error, bad_host}
-    end;
+%% Parse host[:port] using RFC 5954 4.1 (RFC 3986 IPv6address and IPv4address
+%% rules, and RFC 3261 25.1 hostname).
+-spec parse_hostport(binary()) ->
+    {binary(), 1..65535 | undefined} | {error, bad_host | bad_port}.
 parse_hostport(HostPort) ->
-    case binary:split(HostPort, <<":">>) of
-        [Host] ->
-            {Host, undefined};
-        [Host, P] ->
-            case to_port(P) of
-                {ok, Port} -> {Host, Port};
-                error -> {error, bad_port}
-            end
-    end.
+    chappe_sip_host:parse_hostport(HostPort).
 
-to_port(P) ->
-    try
-        N = binary_to_integer(P),
-        true = N >= 1 andalso N =< 65535,
-        {ok, N}
-    catch
-        _:_ -> error
-    end.
+%% Canonical host for URI comparison (RFC 5954 4.2, RFC 5952 4 and 5).
+-spec normalize_host(binary()) -> binary().
+normalize_host(Host) ->
+    chappe_sip_host:normalize(Host).
 
 %% split ";p=v;flag" params off a URI body, keeping order
 split_params(Bin) ->
@@ -245,11 +225,12 @@ same_authority(A, B) ->
 authority(U) ->
     {
         maps:get(scheme, U),
-        chappe_sip_lib:lower(maps:get(host, U, <<>>)),
+        normalize_host(maps:get(host, U, <<>>)),
         maps:get(port, U, undefined)
     }.
 
-%% SIP/SIPS URI equality (RFC 3261 19.1.4): scheme, host, parameter names
+%% SIP/SIPS URI equality (RFC 3261 19.1.4, RFC 5954 4.2): scheme, host
+%% (with binary IP equivalence for IPv6/IPv4 literals), parameter names
 %% and values, and header names compare case-insensitively, the userinfo
 %% case-sensitively, escapes of unreserved characters equal the character,
 %% the port and the user, ttl, method and maddr parameters must match when
@@ -269,8 +250,8 @@ equal(A, B) when is_binary(B) ->
     end;
 equal(#{scheme := S} = A, #{scheme := S} = B) when S =:= sip; S =:= sips ->
     userinfo(A) =:= userinfo(B) andalso
-        chappe_sip_lib:lower(maps:get(host, A)) =:=
-            chappe_sip_lib:lower(maps:get(host, B)) andalso
+        normalize_host(maps:get(host, A)) =:=
+            normalize_host(maps:get(host, B)) andalso
         maps:get(port, A, undefined) =:= maps:get(port, B, undefined) andalso
         params_equal(norm_params(A), norm_params(B)) andalso
         norm_headers(A) =:= norm_headers(B);
@@ -402,7 +383,7 @@ aor(Uri) ->
                     atom_to_binary(Scheme),
                     ":",
                     UserPart,
-                    chappe_sip_lib:lower(Host),
+                    normalize_host(Host),
                     PortPart
                 ])};
         _ ->

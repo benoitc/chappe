@@ -97,7 +97,7 @@ via(Bin0) ->
                     {HostPart, Params, _} = split_semi_params(
                         chappe_sip_lib:trim(HostPart0)
                     ),
-                    case parse_hostport(HostPart) of
+                    case sent_by_hostport(HostPart) of
                         {error, _} = E ->
                             E;
                         {Host, Port} ->
@@ -861,36 +861,37 @@ split_quoted(<<C, R/binary>>, Acc) ->
 split_quoted(<<>>, _Acc) ->
     error.
 
-parse_hostport(<<"[", Rest/binary>>) ->
+%% RFC 3261 25.1 sent-by = host [ COLON port ] (COLON allows SWS around ':'),
+%% validated with RFC 5954 4.1 rules via chappe_sip_uri:parse_hostport/1.
+sent_by_hostport(<<"[", Rest/binary>>) ->
     case binary:split(Rest, <<"]">>) of
-        [V6, <<>>] ->
-            {<<"[", V6/binary, "]">>, undefined};
-        [V6, <<":", P/binary>>] ->
-            case port(P) of
-                {ok, Port} -> {<<"[", V6/binary, "]">>, Port};
-                error -> {error, bad_port}
+        [V6, After] ->
+            case chappe_sip_lib:trim(After) of
+                <<>> ->
+                    chappe_sip_uri:parse_hostport(<<"[", V6/binary, "]">>);
+                <<":", P/binary>> ->
+                    chappe_sip_uri:parse_hostport(
+                        <<"[", V6/binary, "]:",
+                            (chappe_sip_lib:trim(P))/binary>>
+                    );
+                _ ->
+                    {error, bad_host}
             end;
         _ ->
             {error, bad_host}
     end;
-parse_hostport(HostPort) ->
+sent_by_hostport(HostPort) ->
     case binary:split(HostPort, <<":">>) of
         [Host] ->
-            {Host, undefined};
+            chappe_sip_uri:parse_hostport(chappe_sip_lib:trim(Host));
         [Host, P] ->
-            case port(chappe_sip_lib:trim(P)) of
-                {ok, Port} -> {Host, Port};
-                error -> {error, bad_port}
-            end
-    end.
-
-%% a valid transport port (RFC 3261 uses 1..65535)
-port(Bin) ->
-    try binary_to_integer(Bin) of
-        N when N >= 1, N =< 65535 -> {ok, N};
-        _ -> error
-    catch
-        _:_ -> error
+            chappe_sip_uri:parse_hostport(
+                <<
+                    (chappe_sip_lib:trim(Host))/binary,
+                    ":",
+                    (chappe_sip_lib:trim(P))/binary
+                >>
+            )
     end.
 
 %% split on commas not inside quotes or <>
