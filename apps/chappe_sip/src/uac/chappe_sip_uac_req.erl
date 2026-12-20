@@ -12,7 +12,9 @@
 
 -export([send_request/1, maybe_ack/3, send_ack/3, send_bye/2, send_bye/3]).
 -export([dialog_request/6, ack_route/2, route_set/1, target_uri/1]).
--export([default_contact/1, contact_value/2, build_from/2, extract_tag/1]).
+-export([
+    default_contact/1, contact_value/2, build_from/2, build_to/2, extract_tag/1
+]).
 -export([gen_call_id/0, preloaded_route/1]).
 
 %% ---- the request ----
@@ -350,9 +352,35 @@ build_from(Opts, ContactUri) ->
             <<"<", ContactUri/binary, ">;tag=", Tag/binary>>;
         From ->
             case binary:match(From, <<";tag=">>) of
-                nomatch -> <<From/binary, ";tag=", Tag/binary>>;
-                _ -> From
+                nomatch ->
+                    <<(bracket_addr_spec(From))/binary, ";tag=", Tag/binary>>;
+                _ ->
+                    From
             end
+    end.
+
+%% RFC 8217 3: enclose bare To addr-spec in angle brackets if it carries
+%% comma, semicolon, or question mark (unless it already carries ;tag=).
+build_to(Opts, Uri) ->
+    case maps:get(to, Opts, undefined) of
+        undefined ->
+            <<"<", Uri/binary, ">">>;
+        To ->
+            case binary:match(To, <<";tag=">>) of
+                nomatch -> bracket_addr_spec(To);
+                _ -> To
+            end
+    end.
+
+bracket_addr_spec(Val) ->
+    case binary:match(Val, <<"<">>) of
+        nomatch ->
+            case binary:match(Val, [<<",">>, <<"?">>, <<";">>]) of
+                nomatch -> Val;
+                _ -> <<"<", Val/binary, ">">>
+            end;
+        _ ->
+            Val
     end.
 
 extract_tag(From) ->

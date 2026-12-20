@@ -15,6 +15,7 @@
     cseq/1,
     name_addr/1,
     valid_name_addr/1,
+    filter_identity/1,
     name_addr_list/1,
     split_list/1,
     name_addr_uri/1,
@@ -180,14 +181,17 @@ with_angle(_, _) ->
     {error, bad_name_addr}.
 
 %% Whether V can go out as a From: a name-addr or addr-spec around a URI
-%% that reads, only parameters after it, and no control character (a CRLF
-%% would start another header). name_addr/1 stays lenient for what comes in.
+%% that reads, only parameters after it, no control character (a CRLF
+%% would start another header), and no unbracketed comma or question mark
+%% in a bare addr-spec (RFC 8217 3). name_addr/1 stays lenient for what
+%% comes in.
 -spec valid_name_addr(term()) -> boolean().
 valid_name_addr(V) when is_binary(V) ->
     no_control(V) andalso
         case name_addr(V) of
             {ok, #{uri := Uri} = Addr} ->
                 display_reads(V, Addr) andalso
+                    valid_addr_spec_delims(V, Uri) andalso
                     binary:match(Uri, <<" ">>) =:= nomatch andalso
                     uri_names_someone(chappe_sip_uri:parse(Uri)) andalso
                     only_params_after(Uri, V);
@@ -196,6 +200,81 @@ valid_name_addr(V) when is_binary(V) ->
         end;
 valid_name_addr(_) ->
     false.
+
+%% RFC 8217 3: bare addr-spec MUST NOT contain a comma or question mark
+%% (a semicolon in a bare addr-spec starts header parameters).
+valid_addr_spec_delims(V, Uri) ->
+    case binary:match(V, <<"<">>) of
+        nomatch ->
+            binary:match(Uri, [<<",">>, <<"?">>]) =:= nomatch;
+        _ ->
+            true
+    end.
+
+%% RFC 5876 4.5 and RFC 8217 4: filter P-Asserted-Identity /
+%% P-Preferred-Identity header field values, ignoring any URI whose scheme
+%% is not sip, sips, or tel, any second sip/sips URI (sip and sips are
+%% mutually exclusive), and any second tel URI. Bare addr-spec values
+%% containing comma, semicolon, or question mark are bracketed.
+-spec filter_identity([binary()]) -> [binary()].
+filter_identity(Values) ->
+    Items = [
+        chappe_sip_lib:trim(Item)
+     || V <- Values, Item <- split_identity_list(V, false, false, <<>>, [])
+    ],
+    filter_identities(Items, false, false, []).
+
+filter_identities([], _HasSip, _HasTel, Acc) ->
+    lists:reverse(Acc);
+filter_identities([<<>> | Rest], HasSip, HasTel, Acc) ->
+    filter_identities(Rest, HasSip, HasTel, Acc);
+filter_identities([Item | Rest], HasSip, HasTel, Acc) ->
+    case parse_identity(Item) of
+        {sip, Formatted} when not HasSip ->
+            filter_identities(Rest, true, HasTel, [Formatted | Acc]);
+        {tel, Formatted} when not HasTel ->
+            filter_identities(Rest, HasSip, true, [Formatted | Acc]);
+        _ ->
+            filter_identities(Rest, HasSip, HasTel, Acc)
+    end.
+
+parse_identity(Item) ->
+    case no_control(Item) andalso name_addr(Item) of
+        {ok, #{uri := Uri}} ->
+            case chappe_sip_uri:parse(Uri) of
+                {ok, #{scheme := S, host := H}} when
+                    (S =:= sip orelse S =:= sips) andalso H =/= <<>>
+                ->
+                    {sip, format_identity(Item, Uri)};
+                {ok, #{scheme := tel, user := U}} when U =/= <<>> ->
+                    {tel, format_identity(Item, Uri)};
+                _ ->
+                    ignore
+            end;
+        _ ->
+            ignore
+    end.
+
+format_identity(Item, Uri) ->
+    case binary:match(Item, <<"<">>) of
+        nomatch -> <<"<", Uri/binary, ">">>;
+        _ -> Item
+    end.
+
+split_identity_list(<<>>, _InQ, _InA, Cur, Acc) ->
+    lists:reverse([Cur | Acc]);
+split_identity_list(<<$\\, C, R/binary>>, true, InA, Cur, Acc) ->
+    split_identity_list(R, true, InA, <<Cur/binary, $\\, C>>, Acc);
+split_identity_list(<<$", R/binary>>, InQ, false, Cur, Acc) ->
+    split_identity_list(R, not InQ, false, <<Cur/binary, $">>, Acc);
+split_identity_list(<<$<, R/binary>>, false, false, Cur, Acc) ->
+    split_identity_list(R, false, true, <<Cur/binary, $<>>, Acc);
+split_identity_list(<<$>, R/binary>>, false, true, Cur, Acc) ->
+    split_identity_list(R, false, false, <<Cur/binary, $>>>, Acc);
+split_identity_list(<<$,, R/binary>>, false, false, Cur, Acc) ->
+    split_identity_list(R, false, false, <<>>, [Cur | Acc]);
+split_identity_list(<<C, R/binary>>, InQ, InA, Cur, Acc) ->
+    split_identity_list(R, InQ, InA, <<Cur/binary, C>>, Acc).
 
 %% a display name out of quotes is tokens (RFC 3261 25.1)
 display_reads(<<"\"", _/binary>>, _Addr) ->

@@ -34,9 +34,11 @@
 %% RFC 3325 9.3: what id privacy removes
 -define(ID_HEADERS, [<<"p-asserted-identity">>, <<"p-preferred-identity">>]).
 
-%% RFC 3326: the Reason headers of a BYE or CANCEL, to repeat on the other
-%% leg (nothing for a teardown that had no request). Section 2: one value
-%% per protocol, so a second one of the same protocol is dropped.
+%% RFC 3326 2 (updated by RFC 9366 3) and RFC 8606 4: the Reason headers
+%% of a BYE or CANCEL, to repeat on the other leg (nothing for a teardown
+%% that had no request). Extension parameters such as Q.850 location= are
+%% preserved. For protocols that do not define multiple values (SIP, Q.850),
+%% only one value per protocol is kept.
 reason_headers(Req) ->
     try chappe_sip_req:get_all(<<"reason">>, Req) of
         Values ->
@@ -142,18 +144,53 @@ excluded() ->
         <<"min-se">>
     ].
 
-%% on top of those, a 2xx's extensions and capabilities are B's, not ours
+%% on top of those, a 2xx's extensions and capabilities are B's, not ours,
+%% and RFC 5876 1 and 5 do not specify P-Asserted-Identity or
+%% P-Preferred-Identity in responses
 excluded_response() ->
-    [<<"require">>, <<"supported">>, <<"allow">>, <<"rseq">>].
+    [
+        <<"require">>,
+        <<"supported">>,
+        <<"allow">>,
+        <<"rseq">>,
+        <<"p-asserted-identity">>,
+        <<"p-preferred-identity">>
+    ].
 
 proxy_request_headers(Req, Opts) ->
     Msg = chappe_sip_req:msg(Req),
     Hdrs = copy(Msg, maps:get(proxy_request_headers, Opts, []), []),
     Private = private_headers(privacy(Req, Opts)),
-    [
+    Kept = [
         {N, V}
      || {N, V} <- Hdrs, not lists:member(string:lowercase(N), Private)
-    ] ++ privacy_none(Msg, Hdrs).
+    ],
+    sanitize_identities(Kept) ++ privacy_none(Msg, Hdrs).
+
+%% RFC 5876 4.1 and 4.5: filter P-Asserted-Identity and P-Preferred-Identity
+%% to at most one sip|sips URI and one tel URI (ignoring other schemes and
+%% duplicates), and MUST NOT emit both headers on the same request.
+sanitize_identities(Hdrs) ->
+    PaiRaw = [
+        V
+     || {N, V} <- Hdrs, string:lowercase(N) =:= <<"p-asserted-identity">>
+    ],
+    PpiRaw = [
+        V
+     || {N, V} <- Hdrs, string:lowercase(N) =:= <<"p-preferred-identity">>
+    ],
+    Other = [
+        H
+     || {N, _} = H <- Hdrs,
+        not lists:member(string:lowercase(N), ?ID_HEADERS)
+    ],
+    case chappe_sip_hdr:filter_identity(PaiRaw) of
+        [_ | _] = Pai ->
+            Other ++ [{<<"P-Asserted-Identity">>, V} || V <- Pai];
+        [] ->
+            Ppi = chappe_sip_hdr:filter_identity(PpiRaw),
+            Other ++ [{<<"P-Preferred-Identity">>, V} || V <- Ppi]
+    end.
 
 %% ---- the privacy service (RFC 3323 5) ----
 
@@ -270,15 +307,21 @@ privacy_none(Msg, Copied) ->
         false -> []
     end.
 
-%% headers copied from B's 2xx to A's
+%% headers copied from B's 2xx to A's; RFC 5876 1 and 5 exclude asserted
+%% and preferred identity headers from responses
 proxy_response_headers(undefined, _Opts) ->
     [];
 proxy_response_headers(BMsg, Opts) ->
-    copy(
+    Hdrs = copy(
         BMsg,
         maps:get(proxy_response_headers, Opts, []),
         excluded_response()
-    ).
+    ),
+    [
+        H
+     || {N, _} = H <- Hdrs,
+        not lists:member(string:lowercase(N), ?ID_HEADERS)
+    ].
 
 copy(_Msg, [], _Extra) ->
     [];
