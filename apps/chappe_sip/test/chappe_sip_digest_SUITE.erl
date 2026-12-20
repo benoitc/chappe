@@ -32,7 +32,8 @@
     uri_mismatch/1,
     qop_required/1,
     aor_domain_checked/1,
-    sha256_and_md5_challenges/1
+    sha256_and_md5_challenges/1,
+    duplicate_username_and_multi_auth/1
 ]).
 
 -define(REALM, <<"chappe.test">>).
@@ -43,7 +44,8 @@ all() ->
         uri_mismatch,
         qop_required,
         aor_domain_checked,
-        sha256_and_md5_challenges
+        sha256_and_md5_challenges,
+        duplicate_username_and_multi_auth
     ].
 
 init_per_suite(Config) ->
@@ -196,6 +198,35 @@ sha256_and_md5_challenges(Config) ->
     send(Sock, EP, Opt(Answer(Md5C, 2), 3)),
     {R2, _} = recv(Sock, final, 3000),
     ?assertEqual(200, status(R2)).
+
+%% RFC 7616 3.4: username + username* gets 400; multiple Authorization
+%% headers (e.g. Bearer before Digest) still match the Digest credential.
+%% req: R7616-10 R8898-01
+duplicate_username_and_multi_auth(Config) ->
+    {EP, Sock} = registrar(Config, #{}),
+    Chal = challenge(Sock, EP, <<"alice">>),
+    Valid = creds(Chal, #{nc => 1}),
+    Both = <<Valid/binary, ", username*=UTF-8''alice">>,
+    ?assertEqual(400, register(Sock, EP, <<"alice">>, Both, 2)),
+    P = integer_to_binary(port(Sock)),
+    Aor = <<"<sip:alice@127.0.0.1>">>,
+    Req = request(<<"REGISTER">>, <<"sip:127.0.0.1">>, #{
+        port => port(Sock),
+        from => Aor,
+        to => Aor,
+        from_tag => <<"rt">>,
+        call_id => <<"dig-multi-", P/binary, "@ct">>,
+        cseq => 3,
+        contact => <<"<sip:alice@127.0.0.1:", P/binary, ">">>,
+        headers => [
+            {<<"Expires">>, <<"60">>},
+            {<<"Authorization">>, <<"Bearer opaque-token">>},
+            {<<"Authorization">>, Valid}
+        ]
+    }),
+    send(Sock, EP, Req),
+    {R, _} = recv(Sock, final, 3000),
+    ?assertEqual(200, status(R)).
 
 %% ---- helpers ----
 

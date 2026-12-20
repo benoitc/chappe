@@ -466,3 +466,96 @@ sha256_default_qop_test() ->
     ),
     ?assertMatch({_, _}, binary:match(V, <<"qop=auth">>)),
     ?assertMatch({_, _}, binary:match(V, <<"nc=00000001">>)).
+
+%% RFC 7616 3.4: sending both username and username* MUST be treated as
+%% an error; username* alone is rejected as unsupported.
+%% req: R7616-10
+server_duplicate_username_rejected_test() ->
+    Auth = client_auth(<<"testrealm">>, <<"alice">>, <<"secret">>),
+    Both = <<Auth/binary, ", username*=UTF-8''alice">>,
+    ?assertEqual(
+        {error, duplicate_username},
+        chappe_sip_digest:verify(verify_args(Both))
+    ),
+    StarOnly = binary:replace(
+        Auth, <<"username=\"alice\"">>, <<"username*=UTF-8''alice">>
+    ),
+    ?assertEqual(
+        {error, unsupported_username_ext},
+        chappe_sip_digest:verify(verify_args(StarOnly))
+    ),
+    ?assertEqual(
+        {ok, <<"alice">>}, chappe_sip_digest:verify(verify_args(Auth))
+    ).
+
+%% RFC 7616 3.5: nc MUST be exactly 8 hexadecimal digits (no short/long
+%% counts, no sign prefixes).
+%% req: R7616-11
+server_nc_must_be_8_hex_digits_test() ->
+    {ok, Chal} = chappe_sip_hdr:auth(
+        chappe_sip_digest:challenge(<<"testrealm">>)
+    ),
+    Nonce = maps:get(<<"nonce">>, maps:get(params, Chal)),
+    Bad = fun(NcBin) ->
+        HA1 = hex_md5([<<"alice:testrealm:secret">>]),
+        HA2 = hex_md5([<<"REGISTER:sip:r">>]),
+        Resp = hex_md5([HA1, $:, Nonce, $:, NcBin, <<":cn1:auth:">>, HA2]),
+        <<
+            "Digest username=\"alice\", realm=\"testrealm\", nonce=\"",
+            Nonce/binary,
+            "\", uri=\"sip:r\", qop=auth, nc=",
+            NcBin/binary,
+            ", cnonce=\"cn1\", response=\"",
+            Resp/binary,
+            "\", algorithm=MD5"
+        >>
+    end,
+    ?assertEqual(
+        {error, bad_nc}, chappe_sip_digest:verify(verify_args(Bad(<<"1">>)))
+    ),
+    ?assertEqual(
+        {error, bad_nc},
+        chappe_sip_digest:verify(verify_args(Bad(<<"000000001">>)))
+    ),
+    ?assertEqual(
+        {error, bad_nc},
+        chappe_sip_digest:verify(verify_args(Bad(<<"+0000001">>)))
+    ),
+    ?assertEqual(
+        {error, bad_nc},
+        chappe_sip_digest:verify(verify_args(Bad(<<"00000000">>)))
+    ),
+    ?assertEqual(
+        {ok, <<"alice">>},
+        chappe_sip_digest:verify(verify_args(Bad(<<"00000001">>)))
+    ).
+
+%% RFC 8898 2.1.1: when a 401/407 offers multiple schemes (e.g. Bearer and
+%% Digest) for the same realm in either order, select/1 picks Digest and
+%% verify/1 scans all Authorization headers for a matching Digest credential.
+%% req: R8898-01
+multi_scheme_bearer_and_digest_test() ->
+    P = fun(H) ->
+        {ok, C} = chappe_sip_hdr:auth(H),
+        C
+    end,
+    Bearer = P(
+        <<"Bearer realm=\"example.org\", authz_server=\"https://as.example\"">>
+    ),
+    Digest = P(<<"Digest realm=\"example.org\", nonce=\"n1\", algorithm=MD5">>),
+    ?assertEqual([Digest], chappe_sip_digest:select([Bearer, Digest])),
+    ?assertEqual([Digest], chappe_sip_digest:select([Digest, Bearer])),
+    Auth = client_auth(<<"testrealm">>, <<"alice">>, <<"secret">>),
+    ?assertEqual(
+        {ok, <<"alice">>},
+        chappe_sip_digest:verify(
+            verify_args([<<"Bearer tok123">>, Auth])
+        )
+    ),
+    ?assertEqual(
+        {error, not_digest},
+        chappe_sip_digest:verify(verify_args([<<"Bearer tok123">>]))
+    ).
+
+hex_md5(Data) ->
+    binary:encode_hex(crypto:hash(md5, Data), lowercase).

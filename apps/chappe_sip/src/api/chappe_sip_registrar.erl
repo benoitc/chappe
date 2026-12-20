@@ -169,7 +169,7 @@ registrar_auth(#{realm := Realm, secret := PwFun} = Auth, Req) ->
         method => chappe_sip_req:method(Req),
         realm => Realm,
         secret => PwFun,
-        authorization => chappe_sip_req:get(<<"authorization">>, Req),
+        authorization => chappe_sip_req:get_all(<<"authorization">>, Req),
         request_uri => chappe_sip_req:uri(Req)
     },
     case chappe_sip_digest:verify(Args) of
@@ -187,6 +187,9 @@ registrar_auth(#{realm := Realm, secret := PwFun} = Auth, Req) ->
             {reject, 401, [www_authenticate(Realm, true)]};
         {error, uri_mismatch} ->
             %% RFC 7616 3.4.6: the digest names another resource
+            {reject, 400};
+        {error, duplicate_username} ->
+            %% RFC 7616 3.4: username and username* together is an error
             {reject, 400};
         {error, _} ->
             {reject, 401, [www_authenticate(Realm, false)]}
