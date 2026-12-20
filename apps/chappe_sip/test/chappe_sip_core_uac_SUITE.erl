@@ -1334,7 +1334,7 @@ unhold_each_stream(Config) ->
 
 %% A 401 with a WWW-Authenticate: the INVITE goes again with an
 %% Authorization answering it, the next CSeq, and the call is set up.
-%% req: R3261-061 R3261-22.2-1 R3261-22.2-2 R2617-01
+%% req: R3261-061 R3261-22.2-1 R3261-22.2-2 R7616-03
 uac_digest_401(Config) ->
     {EP, Sock} = {?config(ep, Config), ?config(sock, Config)},
     {ok, Ref} = chappe_sip_uac:start(callee(Sock), auth_opts(#{})),

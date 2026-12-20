@@ -4,8 +4,8 @@
 -module(chappe_sip_digest_tests).
 -include_lib("eunit/include/eunit.hrl").
 
-%% RFC 2617 3.5 example vector (the algorithm is method-agnostic; the
-%% reference uses GET).
+%% Historical RFC 2617 3.5 MD5 example vector (omitted algorithm defaults
+%% to MD5 per RFC 7616 3.3; the algorithm is method-agnostic).
 rfc2617_vector_test() ->
     {ok, Challenge} = chappe_sip_hdr:auth(
         <<
@@ -306,7 +306,7 @@ select_strongest_test() ->
     ),
     ?assertEqual([], chappe_sip_digest:select([Odd])).
 
-%% ---- server checks (RFC 2617 3.2.2, RFC 7616 3.4) ----
+%% ---- server checks (RFC 7616 3.4) ----
 
 verify_args(Auth) ->
     #{
@@ -343,7 +343,7 @@ server_nonce_count_replay_test() ->
     ),
     ?assertEqual(stale, chappe_sip_digest:verify(verify_args(Auth(2)))).
 
-%% RFC 2617 3.2.2.5: the digest uri must name the Request-URI
+%% RFC 7616 3.4.6: the digest uri must name the Request-URI
 server_uri_mismatch_test() ->
     Auth = client_auth(<<"testrealm">>, <<"alice">>, <<"secret">>),
     Args = verify_args(Auth),
