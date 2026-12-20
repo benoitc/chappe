@@ -187,3 +187,58 @@ pick_law(Sdp, Rate) ->
         {ok, #{law := L, pt := P}} -> {ok, #{law => L, pt => P}};
         Err -> Err
     end.
+
+%% RFC 6157 4.1: mixer plan/answer enforce IPv4/IPv6 family match between
+%% offer and local advertised address.
+%% req: R6157-02
+rfc6157_family_match_test() ->
+    OfferV6 = <<
+        "v=0\r\no=- 1 1 IN IP6 2001:db8::2\r\ns=-\r\n"
+        "c=IN IP6 2001:db8::2\r\nt=0 0\r\n"
+        "m=audio 4000 RTP/AVP 0\r\n"
+    >>,
+    %% IPv6 local matches IPv6 offer
+    ?assertMatch(
+        {ok, #{law := ulaw}},
+        ?M:plan(
+            #{sdp => OfferV6, local_addr => {8193, 3512, 0, 0, 0, 0, 0, 1}},
+            8000,
+            ulaw
+        )
+    ),
+    AnsOk = ?M:answer(
+        OfferV6,
+        local(ulaw, #{addr => {8193, 3512, 0, 0, 0, 0, 0, 1}})
+    ),
+    ?assertNotEqual(
+        nomatch, binary:match(AnsOk, <<"c=IN IP6 2001:db8::1\r\n">>)
+    ),
+    ?assertNotEqual(
+        nomatch, binary:match(AnsOk, <<"m=audio 30000 RTP/AVP 0">>)
+    ),
+    %% IPv4 local mismatches IPv6 offer: plan refuses, answer rejects port 0
+    ?assertEqual(
+        {error, {address_family_mismatch, ip6, ip4}},
+        ?M:plan(#{sdp => OfferV6, local_addr => {10, 0, 0, 5}}, 8000, ulaw)
+    ),
+    AnsBad = ?M:answer(OfferV6, local(ulaw, #{addr => {10, 0, 0, 5}})),
+    ?assertNotEqual(
+        nomatch, binary:match(AnsBad, <<"m=audio 0 RTP/AVP 0\r\n">>)
+    ).
+
+%% RFC 9143 1.2: a non-BUNDLE answerer ignores a=group:BUNDLE, answers the
+%% live audio m-line without BUNDLE, and rejects the port-0 a=bundle-only
+%% media section with port 0.
+rfc9143_non_bundle_fallback_test() ->
+    Offer = <<
+        "v=0\r\no=- 1 1 IN IP4 10.0.0.9\r\ns=-\r\nc=IN IP4 10.0.0.9\r\n"
+        "t=0 0\r\na=group:BUNDLE audio video\r\n"
+        "m=audio 4000 RTP/AVP 0\r\na=mid:audio\r\n"
+        "m=video 0 RTP/AVP 96\r\na=mid:video\r\na=bundle-only\r\n"
+    >>,
+    Ans = ?M:answer(Offer, local(ulaw, #{mux => false})),
+    ?assertEqual(nomatch, binary:match(Ans, <<"a=group:BUNDLE">>)),
+    ?assertNotEqual(
+        nomatch, binary:match(Ans, <<"m=audio 30000 RTP/AVP 0\r\n">>)
+    ),
+    ?assertNotEqual(nomatch, binary:match(Ans, <<"m=video 0 RTP/AVP 96\r\n">>)).

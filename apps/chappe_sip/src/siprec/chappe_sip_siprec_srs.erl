@@ -349,15 +349,21 @@ refuse(Res, Adv, Media) ->
     }),
     {error, Why}.
 
-%% the SDP of the streams taken, at version Ver of its o= line
+%% the SDP of the streams taken, at version Ver of its o= line (RFC 6157 4.1:
+%% IN IP6 for IPv6 addresses, IN IP4 for IPv4)
 answer_sdp(Adv, Ver, Taken) ->
     V = integer_to_binary(Ver),
+    Fam =
+        case chappe_sip_sdp:ip_family(Adv) of
+            ip6 -> <<"IP6">>;
+            _ -> <<"IP4">>
+        end,
     chappe_sip_sdp:join(
         [
             <<"v=0">>,
-            <<"o=chappe 1 ", V/binary, " IN IP4 ", Adv/binary>>,
+            <<"o=chappe 1 ", V/binary, " IN ", Fam/binary, " ", Adv/binary>>,
             <<"s=-">>,
-            <<"c=IN IP4 ", Adv/binary>>,
+            <<"c=IN ", Fam/binary, " ", Adv/binary>>,
             <<"t=0 0">>
         ],
         [Lines || {Lines, _} <- Taken]

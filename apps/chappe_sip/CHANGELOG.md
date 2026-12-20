@@ -8,6 +8,14 @@ says how apps are released.
 
 ### Fixed
 
+- SDP IPv4/IPv6 offer/answer handling (`chappe_sip_sdp`,
+  `chappe_sip_dialog_offer`, `chappe_sip_media_mix`,
+  `chappe_sip_media_mix_sdp`, `chappe_sip_siprec_srs`,
+  `chappe_sip_siprec_srs_stream`) now follows RFC 6157 Section 4.1:
+  validates `c=IN IP4`/`IP6` address families, recognizes `.invalid`
+  domains on `IN IP6` as hold/unspecified addresses, emits `IN IP6` in
+  SIPREC SRS answers for IPv6 addresses instead of hardcoding `IN IP4`, and
+  refuses cross-family IPv4/IPv6 offers and answers.
 - Asserted-identity and `name-addr` handling (`chappe_sip_hdr`,
   `chappe_sip_b2b_hdr`, `chappe_sip_uac_req`) now follows RFC 5876 Sections
   1, 4.1, 4.5, and 5 and RFC 8217 Sections 3 and 4: `P-Asserted-Identity`

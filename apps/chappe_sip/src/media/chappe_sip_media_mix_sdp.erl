@@ -38,6 +38,7 @@
 -type remote() :: #{
     endpoint := {inet:ip_address(), inet:port_number()},
     rtcp := {inet:ip_address(), inet:port_number()} | undefined,
+    addrtype := ip4 | ip6,
     law := law(),
     pt := 0..127,
     mux := boolean(),
@@ -143,14 +144,19 @@ read_answer(Sdp, Law, Rate) ->
     end.
 
 %% Answer Offer for Local: the chosen m-line carries the leg, every other
-%% m-line is rejected with port 0, as RFC 3264 6 asks.
+%% m-line is rejected with port 0, as RFC 3264 6 asks. If Local's IP family
+%% differs from the offer's c= network type (RFC 6157 4.1), the chosen
+%% m-line is also rejected with port 0.
 -spec answer(iodata(), local()) -> binary().
 answer(Offer, #{addr := Addr} = Local) ->
     {_, Media} = chappe_sip_sdp:parse(Offer),
-    {ok, #{index := Chosen}} = accept_offer(Offer, local_rate(Local)),
+    {ok, #{index := Chosen, addrtype := OfferFam}} = accept_offer(
+        Offer, local_rate(Local)
+    ),
+    SameFam = OfferFam =:= chappe_sip_sdp:ip_family(Addr),
     Lines = lists:map(
         fun
-            ({I, _M}) when I =:= Chosen ->
+            ({I, _M}) when I =:= Chosen, SameFam ->
                 audio(Local);
             ({_I, #{media := Kind, proto := Proto, fmts := Fmts}}) ->
                 [<<"m=">>, Kind, <<" 0 ">>, Proto, <<" ">>, first(Fmts), crlf()]
@@ -160,22 +166,31 @@ answer(Offer, #{addr := Addr} = Local) ->
     iolist_to_binary([session(Addr), Lines]).
 
 %% The plan of a join's leg in a room of Rate (Opts: the join's sdp, law,
-%% mute, direction): answering an offer fixes the format and its payload
-%% type, RTCP mux, far end and direction (what the offer allows and the
-%% join asks, both); offering uses L16 at 16 kHz, else the join's law or
-%% Law, and muxes.
+%% mute, direction, local_addr): answering an offer fixes the format and
+%% its payload type, RTCP mux, far end and direction (what the offer allows
+%% and the join asks, both); offering uses L16 at 16 kHz, else the join's
+%% law or Law, and muxes.
 -spec plan(map(), rate(), ulaw | alaw) -> {ok, plan()} | {error, term()}.
 plan(#{sdp := Offer} = Opts, Rate, _Law) ->
     case accept_offer(Offer, Rate) of
-        {ok, #{direction := Dir} = R} ->
-            {ok, (maps:with([law, pt, mux, ptime, dtmf], R))#{
-                rate => Rate,
-                rtcp_remote => maps:get(rtcp, R),
-                remote => maps:get(endpoint, R),
-                answer_to => Offer,
-                mute => maps:get(mute, Opts, false),
-                dir => combine(maps:get(direction, Opts, sendrecv), Dir)
-            }};
+        {ok, #{direction := Dir, addrtype := OfferFam} = R} ->
+            case
+                check_offer_family(
+                    OfferFam, maps:get(local_addr, Opts, undefined)
+                )
+            of
+                ok ->
+                    {ok, (maps:with([law, pt, mux, ptime, dtmf], R))#{
+                        rate => Rate,
+                        rtcp_remote => maps:get(rtcp, R),
+                        remote => maps:get(endpoint, R),
+                        answer_to => Offer,
+                        mute => maps:get(mute, Opts, false),
+                        dir => combine(maps:get(direction, Opts, sendrecv), Dir)
+                    }};
+                {error, _} = Err ->
+                    Err
+            end;
         {error, _} = Err ->
             Err
     end;
@@ -194,6 +209,14 @@ plan(Opts, Rate, Law) ->
 %% 8 kHz
 offer_codec(8000, Law) -> #{law => Law};
 offer_codec(_Rate, _Law) -> #{law => l16, pt => ?L16_PT}.
+
+check_offer_family(_OfferFam, undefined) ->
+    ok;
+check_offer_family(OfferFam, LocalAddr) ->
+    case chappe_sip_sdp:ip_family(LocalAddr) of
+        OfferFam -> ok;
+        LocalFam -> {error, {address_family_mismatch, OfferFam, LocalFam}}
+    end.
 
 %% The SDP of a planned leg advertised at Addr and Port: the answer to
 %% the offer it answers, or its offer.
@@ -337,6 +360,7 @@ pick_stream_ok(I, Port, M, SessAddr, Rate) ->
                     {ok, #{
                         endpoint => {Ip, Port},
                         rtcp => chappe_sip_sdp:rtcp_address(M, Ip),
+                        addrtype => chappe_sip_sdp:ip_family(Ip),
                         law => Law,
                         pt => Pt,
                         mux => maps:get(mux, M, false),

@@ -14,7 +14,8 @@
     normalize/1,
     parse_ipv4/1,
     parse_ipv6/1,
-    format_ipv6/1
+    format_ipv6/1,
+    is_hostname/1
 ]).
 
 -type ipv4() :: {0..255, 0..255, 0..255, 0..255}.
@@ -136,6 +137,11 @@ format_ipv6(Words) ->
         _ ->
             iolist_to_binary(format_v6_words(Words))
     end.
+
+%% RFC 3261 25.1 hostname grammar (also used for SDP c= domain names).
+-spec is_hostname(binary()) -> boolean().
+is_hostname(<<>>) -> false;
+is_hostname(Host) when is_binary(Host) -> valid_hostname(Host).
 
 %% ---- internals ----
 
