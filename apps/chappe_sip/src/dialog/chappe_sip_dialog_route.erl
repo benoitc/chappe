@@ -16,6 +16,7 @@
 -export([in_order/2, require_check/3]).
 -endif.
 
+-include("chappe_sip.hrl").
 -include("chappe_sip_dialog_fsm.hrl").
 
 -spec handle_indialog(non_neg_integer(), map(), binary(), #data{}) ->
@@ -70,7 +71,7 @@ require_check(TxnH, Req, D) ->
         ]
     of
         [] ->
-            route_indialog(TxnH, Req, D);
+            body_check(TxnH, Req, D);
         Bad ->
             Hdrs = [
                 {<<"Unsupported">>, iolist_to_binary(lists:join(<<", ">>, Bad))}
@@ -79,6 +80,38 @@ require_check(TxnH, Req, D) ->
                 TxnH, 420, <<"Bad Extension">>, Hdrs
             ),
             {keep_state, D}
+    end.
+
+%% RFC 5621 4.2, 8.4, 9.4: validate in-dialog INVITE / UPDATE bodies.
+body_check(TxnH, Req, D) ->
+    Method = chappe_sip_req:method(Req),
+    case Method =:= <<"INVITE">> orelse Method =:= <<"UPDATE">> of
+        false ->
+            route_indialog(TxnH, Req, D);
+        true ->
+            Msg = chappe_sip_req:msg(Req),
+            case
+                chappe_sip_multipart:check_session_body(Msg, #{
+                    option_tags => D#data.option_tags
+                })
+            of
+                ok ->
+                    route_indialog(TxnH, Req, D);
+                {error, bad_body} ->
+                    _ = chappe_sip_dialog_out:respond(
+                        TxnH, 400, <<"Bad Request">>
+                    ),
+                    {keep_state, D};
+                {error, unsupported} ->
+                    Hdrs = [
+                        {<<"Accept">>, ?ACCEPT},
+                        {<<"Accept-Encoding">>, <<"identity">>}
+                    ],
+                    _ = chappe_sip_dialog_out:respond(
+                        TxnH, 415, <<"Unsupported Media Type">>, Hdrs
+                    ),
+                    {keep_state, D}
+            end
     end.
 
 %% In an INVITE dialog, the SUBSCRIBEs and NOTIFYs of a REFER's implicit
