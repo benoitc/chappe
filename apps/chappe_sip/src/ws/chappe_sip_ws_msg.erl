@@ -408,6 +408,7 @@ reason(400) -> <<"Bad Request">>;
 reason(404) -> <<"Not Found">>;
 reason(405) -> <<"Method Not Allowed">>;
 reason(408) -> <<"Request Timeout">>;
+reason(440) -> <<"Max-Breadth Exceeded">>;
 reason(481) -> <<"Call/Transaction Does Not Exist">>;
 reason(486) -> <<"Busy Here">>;
 reason(487) -> <<"Request Terminated">>;

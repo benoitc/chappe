@@ -8,6 +8,14 @@ says how apps are released.
 
 ### Fixed
 
+- Stateful proxy loop detection (`chappe_sip_proxy_rules`) now includes
+  `Route` headers in the loop-detection branch hash and uses port 5061 as
+  the default `Via` port for TLS/WSS (RFC 5393 Section 4.2), and proxied
+  requests now enforce `Max-Breadth` (default and ceiling `proxy_max_breadth`
+  = 60, split across parallel branches, reclaimed at most once on final
+  response, never decremented per hop, returning `440 Max-Breadth Exceeded`
+  when insufficient for parallel forking and `400` on invalid values;
+  RFC 5393 Sections 5.3 and 6.2).
 - SIP URI and `Via` host parsing (`chappe_sip_uri`, `chappe_sip_hdr`) now
   enforce RFC 3986 `<IPv6address>` and `<IPv4address>` grammar (RFC 5954
   Section 4.1), rejecting malformed literals such as extra colons,

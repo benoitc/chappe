@@ -188,6 +188,9 @@ default_ext(b2b_prack_timeout_ms) -> t64();
 %% RFC 6026 7.2: after the first 2xx a proxy keeps forwarding new 2xx
 %% (other forks) for Timer M, 64*T1 of the stack's T1 unless set.
 default_ext(proxy_accepted_ms) -> t64();
+%% RFC 5393 5.3.3: default and maximum allowable Incoming Max-Breadth on
+%% proxied requests (RECOMMENDED 60).
+default_ext(proxy_max_breadth) -> 60;
 %% Media control-plane backends (chappe_sip_media), read when
 %% chappe_sip:start/1 gets no `media' option. Empty disables media entirely;
 %% nothing in chappe_rtpengine/chappe_mix is started. Shape:

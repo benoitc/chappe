@@ -122,6 +122,7 @@ reason(400) -> <<"Bad Request">>;
 reason(403) -> <<"Forbidden">>;
 reason(404) -> <<"Not Found">>;
 reason(408) -> <<"Request Timeout">>;
+reason(440) -> <<"Max-Breadth Exceeded">>;
 reason(480) -> <<"Temporarily Unavailable">>;
 reason(481) -> <<"Call/Transaction Does Not Exist">>;
 reason(486) -> <<"Busy Here">>;

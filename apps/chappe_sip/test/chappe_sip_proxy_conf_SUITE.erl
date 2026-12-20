@@ -27,6 +27,9 @@
     cancel_crosses_2xx/1,
     loop_482/1,
     spiral_forwarded/1,
+    spiral_different_route_forwarded/1,
+    max_breadth_default_and_clamped/1,
+    max_breadth_parallel_split_and_440/1,
     best_challenges_merged/1,
     best_503_is_500/1,
     best_3xx_contacts_merged/1,
@@ -53,6 +56,9 @@ all() ->
         cancel_crosses_2xx,
         loop_482,
         spiral_forwarded,
+        spiral_different_route_forwarded,
+        max_breadth_default_and_clamped,
+        max_breadth_parallel_split_and_440,
         best_challenges_merged,
         best_503_is_500,
         best_3xx_contacts_merged,
@@ -552,6 +558,276 @@ spiral_forwarded(_Config) ->
     ok = expect({reached, Final}),
     ok = expect({final, 200}).
 
+%% RFC 5393 4.2.1: loop hash depends on Route headers in addition to the
+%% Request-URI, so a spiral back to the same Request-URI with a different
+%% Route header is forwarded rather than falsely rejected with 482.
+%% req: R5393-01
+spiral_different_route_forwarded(_Config) ->
+    {EP, [D1]} = setup(1),
+    Target = <<"sip:callee@127.0.0.1:", (integer_to_binary(D1))/binary>>,
+    ExtraRoute = <<"<sip:127.0.0.1:", (integer_to_binary(D1))/binary, ";lr>">>,
+    SelfRoute = <<"<sip:127.0.0.1:", (integer_to_binary(EP))/binary, ";lr>">>,
+    proxy_app(fun(Req) ->
+        case chappe_sip_route:routes(chappe_sip_req:msg(Req)) of
+            [_, _] ->
+                %% First pass: top Route is self (popped), next Route is also
+                %% self with ExtraRoute behind it -> spirals back with the
+                %% same Request-URI but a different Route set.
+                {[Target], #{}};
+            _ ->
+                {[Target], #{}}
+        end
+    end),
+    Test = self(),
+    peer(D1, fun(Sock) ->
+        {Inv, Src} = recv(Sock, <<"INVITE">>),
+        Test ! {reached, request_uri(Inv)},
+        send(
+            Sock,
+            Src,
+            resp(
+                Inv,
+                200,
+                <<"OK">>,
+                tag(),
+                [{<<"Contact">>, ctc(D1)}],
+                sdp()
+            )
+        )
+    end),
+    caller(fun(Sock) ->
+        send(
+            Sock,
+            EP,
+            req(
+                <<"INVITE">>,
+                Target,
+                Sock,
+                #{
+                    route => <<
+                        SelfRoute/binary,
+                        ", ",
+                        SelfRoute/binary,
+                        ", ",
+                        ExtraRoute/binary
+                    >>
+                }
+            )
+        ),
+        Test ! {final, status(recv_final(Sock))}
+    end),
+    ok = expect({reached, Target}),
+    ok = expect({final, 200}).
+
+%% RFC 5393 5.3.3: missing Max-Breadth inserts 60, >60 is clamped to 60,
+%% single-hop and sequential forking do not decrement it, and malformed
+%% values (0 / non-digits) are rejected with 400.
+%% req: R5393-02 R5393-03 R5393-06
+max_breadth_default_and_clamped(_Config) ->
+    {EP, [D1, D2]} = setup(2),
+    proxy_app(fun(Req) ->
+        case request_uri_user(Req) of
+            <<"seq">> -> {[dest(D1), dest(D2)], #{forking => sequential}};
+            _ -> {[dest(D1)], #{}}
+        end
+    end),
+    Test = self(),
+    peer(D1, fun(Sock) ->
+        lists:foreach(
+            fun(Code) ->
+                {Inv, Src} = recv(Sock, <<"INVITE">>),
+                Test ! {d1_mb, hdr(<<"max-breadth">>, Inv)},
+                send(
+                    Sock,
+                    Src,
+                    resp(Inv, Code, <<"Busy Here">>, tag(), [], <<>>)
+                )
+            end,
+            [486, 486, 486]
+        )
+    end),
+    peer(D2, fun(Sock) ->
+        {Inv, Src} = recv(Sock, <<"INVITE">>),
+        Test ! {d2_mb, hdr(<<"max-breadth">>, Inv)},
+        send(
+            Sock,
+            Src,
+            resp(Inv, 200, <<"OK">>, tag(), [{<<"Contact">>, ctc(D2)}], sdp())
+        )
+    end),
+    caller(fun(Sock) ->
+        send(Sock, EP, req(<<"INVITE">>, <<"sip:a@127.0.0.1">>, Sock, #{})),
+        ?assertEqual(486, status(recv_final(Sock))),
+        send(
+            Sock,
+            EP,
+            req(
+                <<"INVITE">>,
+                <<"sip:b@127.0.0.1">>,
+                Sock,
+                #{max_breadth => <<"250">>}
+            )
+        ),
+        ?assertEqual(486, status(recv_final(Sock))),
+        send(
+            Sock,
+            EP,
+            req(
+                <<"INVITE">>,
+                <<"sip:seq@127.0.0.1">>,
+                Sock,
+                #{max_breadth => <<"12">>}
+            )
+        ),
+        ?assertEqual(200, status(recv_final(Sock))),
+        send(
+            Sock,
+            EP,
+            req(
+                <<"INVITE">>,
+                <<"sip:bad@127.0.0.1">>,
+                Sock,
+                #{max_breadth => <<"0">>}
+            )
+        ),
+        ?assertEqual(400, status(recv_final(Sock))),
+        Test ! caller_done
+    end),
+    ok = expect({d1_mb, <<"60">>}),
+    ok = expect({d1_mb, <<"60">>}),
+    ok = expect({d1_mb, <<"12">>}),
+    ok = expect({d2_mb, <<"12">>}),
+    ok = expect(caller_done).
+
+%% RFC 5393 5.3.3 and 5.3.3.1: parallel fork divides Max-Breadth without
+%% exceeding Incoming Max-Breadth, returns 440 Max-Breadth Exceeded when
+%% insufficient, and reuses reclaimed breadth for queued redirect targets.
+%% req: R5393-04 R5393-05
+max_breadth_parallel_split_and_440(_Config) ->
+    {EP, [D1, D2, D3, D4]} = setup(4),
+    proxy_app(fun(Req) ->
+        case request_uri_user(Req) of
+            <<"redir">> ->
+                {[dest(D1), dest(D2)], #{
+                    forking => parallel,
+                    follow_redirects => #{allow => fun(_) -> true end}
+                }};
+            _ ->
+                {[dest(D1), dest(D2)], #{forking => parallel}}
+        end
+    end),
+    Test = self(),
+    peer(D1, fun(Sock) ->
+        {Inv1, Src1} = recv(Sock, <<"INVITE">>),
+        Test ! {split_mb, binary_to_integer(hdr(<<"max-breadth">>, Inv1))},
+        send(Sock, Src1, resp(Inv1, 486, <<"Busy Here">>, tag(), [], <<>>)),
+        {Inv2, Src2} = recv(Sock, <<"INVITE">>),
+        Test ! {redir_d1_mb, hdr(<<"max-breadth">>, Inv2)},
+        Contacts = <<
+            "<sip:d3@127.0.0.1:",
+            (integer_to_binary(D3))/binary,
+            ">, <sip:d4@127.0.0.1:",
+            (integer_to_binary(D4))/binary,
+            ">"
+        >>,
+        send(
+            Sock,
+            Src2,
+            resp(
+                Inv2,
+                302,
+                <<"Moved Temporarily">>,
+                tag(),
+                [{<<"Contact">>, Contacts}],
+                <<>>
+            )
+        )
+    end),
+    D2Pid = peer(D2, fun(Sock) ->
+        {Inv1, Src1} = recv(Sock, <<"INVITE">>),
+        Test ! {split_mb, binary_to_integer(hdr(<<"max-breadth">>, Inv1))},
+        send(Sock, Src1, resp(Inv1, 486, <<"Busy Here">>, tag(), [], <<>>)),
+        {Inv2, Src2} = recv(Sock, <<"INVITE">>),
+        Test ! {redir_d2_mb, hdr(<<"max-breadth">>, Inv2)},
+        receive
+            release_d2 -> ok
+        after 5000 -> ok
+        end,
+        send(Sock, Src2, resp(Inv2, 486, <<"Busy Here">>, tag(), [], <<>>))
+    end),
+    peer(D3, fun(Sock) ->
+        {Inv, Src} = recv(Sock, <<"INVITE">>),
+        Test ! {d3_mb, hdr(<<"max-breadth">>, Inv)},
+        D2Pid ! release_d2,
+        send(Sock, Src, resp(Inv, 486, <<"Busy Here">>, tag(), [], <<>>))
+    end),
+    peer(D4, fun(Sock) ->
+        {Inv, Src} = recv(Sock, <<"INVITE">>),
+        Test ! {d4_mb, hdr(<<"max-breadth">>, Inv)},
+        send(
+            Sock,
+            Src,
+            resp(Inv, 200, <<"OK">>, tag(), [{<<"Contact">>, ctc(D4)}], sdp())
+        )
+    end),
+    caller(fun(Sock) ->
+        %% 1. Max-Breadth: 1 with 2 parallel targets -> 440 Max-Breadth Exceeded
+        send(
+            Sock,
+            EP,
+            req(
+                <<"INVITE">>,
+                <<"sip:low@127.0.0.1">>,
+                Sock,
+                #{max_breadth => <<"1">>}
+            )
+        ),
+        R440 = recv_final(Sock),
+        Test ! {low_final, status(R440), reason(R440)},
+        %% 2. Max-Breadth: 5 split across 2 parallel branches -> 3 + 2 = 5
+        send(
+            Sock,
+            EP,
+            req(
+                <<"INVITE">>,
+                <<"sip:five@127.0.0.1">>,
+                Sock,
+                #{max_breadth => <<"5">>}
+            )
+        ),
+        ?assertEqual(486, status(recv_final(Sock))),
+        %% 3. Max-Breadth: 2 with 302 adding 2 redirect targets while D2 holds 1
+        send(
+            Sock,
+            EP,
+            req(
+                <<"INVITE">>,
+                <<"sip:redir@127.0.0.1">>,
+                Sock,
+                #{max_breadth => <<"2">>}
+            )
+        ),
+        ?assertEqual(200, status(recv_final(Sock))),
+        Test ! caller_done
+    end),
+    ok = expect({low_final, 440, <<"Max-Breadth Exceeded">>}),
+    M1 =
+        receive
+            {split_mb, A} -> A
+        after 6000 -> ct:fail(no_split_1)
+        end,
+    M2 =
+        receive
+            {split_mb, B} -> B
+        after 6000 -> ct:fail(no_split_2)
+        end,
+    ?assertEqual([2, 3], lists:sort([M1, M2])),
+    ok = expect({redir_d1_mb, <<"1">>}),
+    ok = expect({redir_d2_mb, <<"1">>}),
+    ok = expect({d3_mb, <<"1">>}),
+    ok = expect({d4_mb, <<"1">>}),
+    ok = expect(caller_done).
+
 %% ---- best response ----
 
 %% 16.7 step 7: the challenges of every 401 and 407 branch reach the
@@ -1030,6 +1306,11 @@ req(Method, RUri, Sock, Opts) ->
             R -> <<"Route: ", R/binary, "\r\n">>
         end,
     MF = integer_to_binary(maps:get(max_forwards, Opts, 70)),
+    MB =
+        case maps:get(max_breadth, Opts, undefined) of
+            undefined -> <<>>;
+            V -> <<"Max-Breadth: ", V/binary, "\r\n">>
+        end,
     Body =
         case Method of
             <<"INVITE">> -> sdp();
@@ -1044,7 +1325,7 @@ req(Method, RUri, Sock, Opts) ->
         " SIP/2.0\r\n"
         "Via: SIP/2.0/UDP 127.0.0.1:", P/binary, ";rport;branch=", Br/binary,
         "\r\n"
-        "Max-Forwards: ", MF/binary, "\r\n", Route/binary,
+        "Max-Forwards: ", MF/binary, "\r\n", MB/binary, Route/binary,
         "From: Caller <sip:caller@127.0.0.1:", P/binary, ">;tag=", FT/binary,
         "\r\n"
         "To: ", To/binary,
