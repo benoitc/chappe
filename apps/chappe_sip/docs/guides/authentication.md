@@ -1,6 +1,6 @@
 # Authentication
 
-chappe_sip does SIP digest authentication (RFC 2617, RFC 7616 and RFC 8760:
+chappe_sip does SIP digest authentication (RFC 7616 and RFC 8760:
 MD5, MD5-sess, SHA-256 and SHA-256-sess with `qop=auth`) in Erlang, both as
 the client (a UAC retries automatically on a challenge) and as the server (you
 challenge a request and verify the response). Read this to authenticate

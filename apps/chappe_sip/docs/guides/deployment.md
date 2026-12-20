@@ -226,7 +226,7 @@ To see the node's calls in Homer, point it at your heplify-server in
   to loopback. TLS floors at 1.2, verifies outbound peers by default, and
   rejects an invalid verify value; `verify => none` needs `allow_insecure`. The WS
   upgrade honours an optional Origin allowlist.
-- Digest (RFC 2617, RFC 7616, RFC 8760: MD5, MD5-sess, SHA-256,
+- Digest (RFC 7616, RFC 8760: MD5, MD5-sess, SHA-256,
   SHA-256-sess) does not replay credentials across a redirect to another
   scheme, host or port, and refuses an unsupported qop instead of
   downgrading. The server side refuses a replayed nonce count (stale), an

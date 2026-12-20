@@ -186,7 +186,7 @@ registrar_auth(#{realm := Realm, secret := PwFun} = Auth, Req) ->
         stale ->
             {reject, 401, [www_authenticate(Realm, true)]};
         {error, uri_mismatch} ->
-            %% RFC 7616 3.4: the digest names another resource
+            %% RFC 7616 3.4.6: the digest names another resource
             {reject, 400};
         {error, _} ->
             {reject, 401, [www_authenticate(Realm, false)]}

@@ -1,7 +1,7 @@
 %% Copyright 2026 Benoit Chesneau
 %% SPDX-License-Identifier: Apache-2.0
 
-%% @doc Digest authentication (RFC 2617, RFC 7616, RFC 8760): MD5,
+%% @doc Digest authentication (RFC 7616, RFC 8760): MD5,
 %% MD5-sess, SHA-256 and SHA-256-sess with qop=auth.
 %%
 %% drachtio does digest in the client, not the SIP engine, and so do we:
@@ -320,7 +320,7 @@ check_qop(Args, P) ->
         {_, _} -> {error, unsupported_qop}
     end.
 
-%% RFC 2617 3.2.2.5, RFC 8760: the digest-uri names the Request-URI. It is
+%% RFC 7616 3.4.6, RFC 8760 2.6: the digest-uri names the Request-URI. It is
 %% compared strictly (chappe_sip_uri:equal_strict/2): a parameter or header
 %% added to the Request-URI after it was signed is a different request.
 check_uri(#{request_uri := RUri}, P) ->

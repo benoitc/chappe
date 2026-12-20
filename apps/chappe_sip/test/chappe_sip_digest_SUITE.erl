@@ -1,9 +1,9 @@
 %% Copyright 2026 Benoit Chesneau
 %% SPDX-License-Identifier: Apache-2.0
 
-%% Digest authentication as a server, on the wire (RFC 2617, RFC 7616,
-%% RFC 8760): the registrar's checks of the Authorization a raw UDP peer
-%% sends, and an app handler that challenges with SHA-256 and MD5.
+%% Digest authentication as a server, on the wire (RFC 7616, RFC 8760):
+%% the registrar's checks of the Authorization a raw UDP peer sends, and
+%% an app handler that challenges with SHA-256 and MD5.
 -module(chappe_sip_digest_SUITE).
 
 -include_lib("common_test/include/ct.hrl").
@@ -75,7 +75,7 @@ end_per_testcase(_Case, Config) ->
 
 %% The same Authorization twice: the second is a replay of nonce count 1
 %% and gets 401 with stale=true; nonce count 2 on the same nonce passes.
-%% req: R7616-08 R2617-01
+%% req: R7616-08
 nonce_count_replay(Config) ->
     {EP, Sock} = registrar(Config, #{}),
     Chal = challenge(Sock, EP, <<"alice">>),
@@ -94,7 +94,7 @@ nonce_count_replay(Config) ->
     ).
 
 %% A digest uri naming another resource than the Request-URI: 400.
-%% req: R7616-04 R2617-02 R8760-05
+%% req: R7616-04 R8760-05
 uri_mismatch(Config) ->
     {EP, Sock} = registrar(Config, #{}),
     Chal = challenge(Sock, EP, <<"alice">>),
