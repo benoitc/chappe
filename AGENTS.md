@@ -184,14 +184,14 @@ that speaks a protocol claims what it implements in
 `apps/<app>/docs/compliance/requirements.tsv` (chappe_cluster speaks none
 and has no matrix), and `make compliance GATE=demo` checks the claims
 against the tests.
-Last checked: 2026-12-15.
+Last checked: 2026-12-20.
 
 ### SIP core
 
 | Spec | Scope in chappe | Code |
 |---|---|---|
-| RFC 3261 SIP | messages, transactions (sofia-sip nta in the NIF), dialogs, UAC, UAS, B2BUA, stateful proxy, registrar | `chappe_sip_engine`, `chappe_sip_msg`, `chappe_sip_hdr`, `chappe_sip_uri`, `chappe_sip_dialog_fsm`, `chappe_sip_uac_fsm`, `chappe_sip_b2b`, `chappe_sip_proxy`, `chappe_sip_registrar` |
-| RFC 3263 locating SIP servers | where the requests chappe sends go | `chappe_sip_engine` (sofia-sip nta), `chappe_sip_b2b_fork` |
+| RFC 3261 SIP (updated by RFC 4320, 4916 proxy, 5393, 5621, 5954, 6141, 7462, 8217, 8898 multi-auth scanning) | messages, transactions (sofia-sip nta in the NIF), dialogs, target refresh, multipart MIME, IPv6/IPv4 ABNF, UAC, UAS, B2BUA, stateful proxy loop/breadth checks, registrar | `chappe_sip_engine`, `chappe_sip_msg`, `chappe_sip_hdr`, `chappe_sip_uri`, `chappe_sip_host`, `chappe_sip_dialog_fsm`, `chappe_sip_uac_fsm`, `chappe_sip_b2b`, `chappe_sip_proxy`, `chappe_sip_registrar` |
+| RFC 3263 locating SIP servers (updated by RFC 7984) | where the requests chappe sends go | `chappe_sip_engine` (sofia-sip nta), `chappe_sip_b2b_fork` |
 | RFC 6026 2xx responses to INVITE | the proxy's Accepted state, 2xx retransmission | `chappe_sip_proxy_accepted`, `chappe_sip_engine` |
 | RFC 3581 rport | responses to the source address and port | `chappe_sip_flow`, `chappe_sip_ws_msg` |
 | RFC 5626 outbound, RFC 3327 Path | flows, keepalives, Path on registration | `chappe_sip_engine_conns`, `chappe_sip_flow`, `chappe_sip_registrar`, `chappe_sip_registry`, `chappe_sip_qualify` |
@@ -208,9 +208,9 @@ Last checked: 2026-12-15.
 | RFC 3311 UPDATE | offer/answer inside a dialog | `chappe_sip_dialog_offer`, `chappe_sip_b2b_relay` |
 | RFC 6086 INFO | INFO relayed across the B2BUA | `chappe_sip_b2b_requests` |
 | RFC 4028 session timers | refresh and expiry | `chappe_sip_session_timer`, `chappe_sip_b2b_hdr` |
-| RFC 3326 Reason | Reason on BYE and CANCEL | `chappe_sip_b2b_hdr`, `chappe_sip_dialog` |
-| RFC 3323 privacy, RFC 3325 asserted identity | Privacy and P-Asserted-Identity at trust boundaries | `chappe_sip_b2b_hdr` |
-| RFC 8760 and RFC 7616 digest (RFC 7616 obsoletes RFC 2617) | SHA-256 and MD5 digest, nonce counts | `chappe_sip_digest`, `chappe_sip_digest_nc`, `chappe_sip_uac_auth`, `chappe_sip_registrar` |
+| RFC 3326 Reason (updated by RFC 8606, RFC 9366) | Reason on BYE and CANCEL, multiple protocol values | `chappe_sip_b2b_hdr`, `chappe_sip_dialog` |
+| RFC 3323 privacy, RFC 3325 asserted identity (updated by RFC 5876, RFC 8217) | Privacy and P-Asserted-Identity filtering at trust boundaries | `chappe_sip_b2b_hdr`, `chappe_sip_hdr` |
+| RFC 8760 and RFC 7616 digest (obsoletes RFC 2617; multi-Authorization per RFC 8898) | SHA-256 and MD5 digest, username/nc checks, nonce counts | `chappe_sip_digest`, `chappe_sip_digest_nc`, `chappe_sip_uac_auth`, `chappe_sip_registrar` |
 
 ### Events
 
@@ -235,7 +235,7 @@ Last checked: 2026-12-15.
 | RFC 4538 Target-Dialog | an out-of-dialog REFER bound to a dialog | `chappe_sip_hdr`, `chappe_sip_refer` |
 | RFC 5589 call transfer | blind and attended transfer in the B2BUA | `chappe_sip_b2b_transfer` |
 | RFC 4579 conferencing for user agents | the focus, `isfocus`, REFER to a conference | `chappe_sip_focus`, `chappe_mrf_conf_refer` |
-| RFC 5368 multiple REFER targets | a Refer-To naming a URI list, at the focus | `chappe_sip_focus` |
+| RFC 5368 multiple REFER targets (sections 4 and 10) | rejects `Require: multiple-refer` with 420 and unknown REFER target methods with 403 | `chappe_sip_b2b_transfer`, `chappe_sip_focus_refer` |
 
 ### Recording
 
@@ -247,9 +247,9 @@ Last checked: 2026-12-15.
 
 | Spec | Scope in chappe | Code |
 |---|---|---|
-| RFC 8866 SDP, RFC 3264 offer/answer | parsing, offer/answer in dialogs, the mixer's answers | `chappe_sip_sdp`, `chappe_sip_dialog_offer`, `chappe_sip_media_mix_sdp` |
-| RFC 3550 RTP and RTCP, RFC 3551 audio profile | mixer legs, the recording receiver | `chappe_mix_leg`, `chappe_mix_rtcp`, `chappe_audio_rtp`, `chappe_audio_rtcp` |
-| RFC 3605 `a=rtcp`, RFC 5761 rtcp-mux, RFC 7022 CNAME | RTCP ports and identity | `chappe_mix_rtp`, `chappe_sip_media_mix_sdp`, `chappe_audio_rtp_rtcp` |
+| RFC 8866 SDP (obsoletes RFC 4566), RFC 3264 offer/answer (updated by RFC 6157) | parsing, IPv4/IPv6 offer/answer matching and `.invalid` hold, inactive-stream RTCP, mixer answers | `chappe_sip_sdp`, `chappe_sip_sdp_codecs`, `chappe_sip_dialog_offer`, `chappe_sip_media_mix_sdp` |
+| RFC 3550 RTP and RTCP (updated by RFC 6222/7022, RFC 7160, RFC 8108), RFC 3551 audio profile (updated by RFC 5761, RFC 7007) | mixer legs, the recording receiver, multi-SR compound RTCP, clock-rate-switch jitter, per-reporting-SSRC `avg_rtcp_size` | `chappe_mix_leg`, `chappe_mix_rtcp`, `chappe_mix_session`, `chappe_audio_rtp`, `chappe_audio_rtcp`, `chappe_audio_rtp_rtcp` |
+| RFC 3605 `a=rtcp`, RFC 5761 rtcp-mux (updated by RFC 8035, RFC 8858), RFC 7022 CNAME | RTCP ports, PT 64..95 exclusion, `a=rtcp-mux-only`, short-term persistent CNAME | `chappe_mix_rtp`, `chappe_mix_leg`, `chappe_sip_media_mix_sdp`, `chappe_sip_rtt_sdp`, `chappe_audio_rtp_rtcp` |
 | RFC 3711 SRTP, RFC 4568 SDES | SRTP on the recording server's legs (rtpengine terminates SRTP everywhere else) | `chappe_audio_srtp`, `chappe_sip_sdes` |
 | RFC 4733 DTMF events (updated by RFC 4734, RFC 5244) | telephone-event forwarding in the mixer and native endpoints | `chappe_mix_room`, `chappe_mix_leg`, `chappe_audio_dtmf`, `chappe_audio_ep` |
 | RFC 4103 Real-Time Text (obsoletes RFC 2793), RFC 2198 RED | pure-Erlang T.140 over RED UDP RTP worker and `m=text` SDP negotiation | `chappe_audio_rtt`, `chappe_audio_rtt_codec`, `chappe_sip_rtt_sdp` |
@@ -269,10 +269,25 @@ Checked against their source, named with the version or commit you read:
 
 ### Not implemented
 
-RFC 5627 GRUU (the deviation rows R6665-17 and R7647-01), RFC 4235 dialog
-event package, RFC 7614 explicit REFER subscriptions and RFC 4508 feature
-tags in Refer-To are not implemented. A change that adds one adds its row
-above and its requirement rows.
+- SIP extensions and updates: RFC 3853 (S/MIME AES), RFC 4235 (dialog event
+  package), RFC 4508 (feature tags in Refer-To), RFC 4916 UA `from-change`
+  option tag (proxy preserves mid-dialog From/To updates), RFC 5368 URI-list
+  multiple-REFER and RFC 8262 Content-ID (only sections 4 and 10 rejections),
+  RFC 5627 GRUU (the deviation rows R6665-17 and R7647-01), RFC 6878 (IANA
+  Priority registry process only), RFC 7463 (shared appearances), RFC 7614
+  (explicit REFER subscriptions), RFC 8553 (DNS underscore labels guidance),
+  RFC 8591 (TLS/outbound-proxy SIP), and RFC 8898 Bearer authentication scheme.
+- Media, RTP, SRTP and WebSocket updates: RFC 5506 (reduced-size RTCP/SRTCP,
+  `a=rtcp-rsize`), RFC 6051 (rapid RTP synchronisation), RFC 6354
+  (forward-shifted RED payloads), RFC 6904 (SRTP header-extension encryption),
+  RFC 7164 (NTP leap seconds), RFC 7936 (WebSocket IANA registry process only),
+  RFC 8083 (RTP circuit breakers), RFC 8307 (`ws`/`wss` Alt-Svc well-known
+  URI), RFC 8441 (WebSocket over HTTP/2), RFC 8860 (multi-stream RTCP bandwidth
+  allocation), RFC 9071 (multiparty RTT mixer; chappe implements point-to-point
+  RTT), RFC 9143 BUNDLE (handled by rtpengine; chappe answers non-BUNDLE
+  fallback per section 1.2), and RFC 9335 (SRTP header encryption).
+
+A change that adds any of these adds its row above and its requirement rows.
 
 ### Keeping the specifications current
 
@@ -314,29 +329,12 @@ citations and the table, with no CHANGELOG entry.
 
 ### Pending updates
 
-Found on 2026-11-24 in the `updated_by` lists of the RFCs above. None has
-been diffed yet (step 2). The last two rows are citations to move to the
-current RFC, section by section.
+None as of 2026-12-20. All 15 entries audited from the 2026-11-24 `updated_by`
+lists and citation migrations have been resolved: enforced updates are listed
+in the tables above and intentionally unimplemented extensions are recorded
+under [Not implemented](#not-implemented).
 
-| Spec followed | Newer document | Known to differ |
-|---|---|---|
-| RFC 3261 SIP | RFC 3853, 4320, 4916, 5393, 5621, 5954, 6141, 6878, 7462, 7463, 8591, 8898 | RFC 4320 is cited by the engine; the others are not cited in the code. RFC 5393 adds loop and fork-bomb limits for proxies. |
-| RFC 3263 locating SIP servers | RFC 7984, RFC 8553 | Not diffed. |
-| RFC 3264 offer/answer | RFC 6157, RFC 8843 (obsoleted by RFC 9143) | BUNDLE is handled by rtpengine; not diffed. |
-| RFC 3325 asserted identity | RFC 5876, RFC 8217 | RFC 5876 allows P-Asserted-Identity in more requests. |
-| RFC 3326 Reason | RFC 8606, RFC 9366 | RFC 9366 allows several Reason values, one per protocol. |
-| RFC 3550 RTP | RFC 5506, 6051, 6222, 7160, 7164, 8083, 8108, 8860 | RFC 5506 allows reduced-size RTCP; RFC 8083 adds circuit breakers. |
-| RFC 3551 audio profile | RFC 5761, RFC 7007, RFC 8860 | RFC 7007 updates the RTCP rules when RTCP is not sent. |
-| RFC 3711 SRTP | RFC 5506, RFC 6904, RFC 9335 | Reduced-size SRTCP; encryption of header extensions and of the whole header. |
-| RFC 5761 rtcp-mux | RFC 8035, RFC 8858 | `a=rtcp-mux-only`. |
-| RFC 5368 multiple REFER targets | RFC 8262 | Content-ID header field. |
-| RFC 6455 WebSocket | RFC 7936, RFC 8307, RFC 8441 | RFC 8441 bootstraps WebSocket over HTTP/2. |
-| RFC 8866 SDP | (citations) | The code still cites RFC 4566, which RFC 8866 obsoletes, with RFC 4566 section numbers. |
-| RFC 7616 digest | (citations) | `chappe_sip_digest` and two requirement rows still cite RFC 2617, which RFC 7616 obsoletes. |
-| RFC 4103 Real-Time Text | RFC 9071 | Multiparty RTT mixer formatting (point-to-point RTT implemented first). |
-| RFC 2198 RED | RFC 6354 | Forward-shifted RTP redundancy payloads. |
-
-A newer version found later goes in this table, with what is known to
+A newer version found later goes in a table here, with what is known to
 differ, and needs the diff in step 2 before any code changes.
 
 ## Build & Development Commands
