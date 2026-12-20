@@ -547,3 +547,56 @@ static_l16_test() ->
         [<<"m=audio 4000 RTP/AVP 11">>],
         mlines(chappe_sip_sdp:answered(Sdp, Answer))
     ).
+
+%% RFC 6157 4.1: validate c= IP4/IP6 addrtype consistency, recognize .invalid
+%% domain names for IPv6 hold/unspecified addresses, and enforce offer/answer
+%% IP4/IP6 family matching.
+%% req: R6157-01 R6157-02
+rfc6157_addrtype_and_invalid_test() ->
+    %% Valid IP4 and IP6 c= lines preserve addrtype
+    {<<"192.0.2.1">>, [#{addrtype := ip4}]} = chappe_sip_sdp:parse(
+        sdp(<<"192.0.2.1">>)
+    ),
+    {<<"2001:db8::1">>, [#{addrtype := ip6}]} = chappe_sip_sdp:parse(
+        sdp(<<"2001:db8::1">>)
+    ),
+    %% Mismatched c= family (IP4 with IPv6 literal, IP6 with IPv4 literal) ignored
+    Bad1 = <<
+        "v=0\r\no=- 1 1 IN IP4 192.0.2.1\r\ns=-\r\n"
+        "c=IN IP4 2001:db8::1\r\nt=0 0\r\nm=audio 4000 RTP/AVP 0\r\n"
+    >>,
+    ?assertMatch({undefined, [_]}, chappe_sip_sdp:parse(Bad1)),
+    Bad2 = <<
+        "v=0\r\no=- 1 1 IN IP6 ::1\r\ns=-\r\n"
+        "c=IN IP6 192.0.2.1\r\nt=0 0\r\nm=audio 4000 RTP/AVP 0\r\n"
+    >>,
+    ?assertMatch({undefined, [_]}, chappe_sip_sdp:parse(Bad2)),
+    %% RFC 6157 4.1 item 1: IN IP6 <name>.invalid parses and is_invalid_domain
+    Inv6 = <<
+        "v=0\r\no=- 1 1 IN IP6 hold.invalid\r\ns=-\r\n"
+        "c=IN IP6 hold.invalid\r\nt=0 0\r\nm=audio 4000 RTP/AVP 0\r\n"
+    >>,
+    {<<"hold.invalid">>, [#{addrtype := ip6}]} = chappe_sip_sdp:parse(Inv6),
+    ?assert(chappe_sip_sdp:is_invalid_domain(<<"hold.invalid">>)),
+    ?assert(chappe_sip_sdp:is_invalid_domain(<<"a.b.INVALID.">>)),
+    ?assertNot(chappe_sip_sdp:is_invalid_domain(<<"example.com">>)),
+    ?assertNot(chappe_sip_sdp:is_invalid_domain(<<"notinvalid">>)),
+    %% SIPREC SRS stream recognizes IN IP6 hold.invalid as hold
+    {Sess, [Sec]} = chappe_sip_sdp:sections(Inv6),
+    ?assertMatch(
+        {hold, <<"recvonly">>, _, ip6},
+        chappe_sip_siprec_srs_stream:offer(Sess, Sec, #{})
+    ),
+    %% RFC 6157 4.1 item 2: offer/answer family matching
+    V4 = sdp(<<"192.0.2.1">>),
+    V6 = sdp(<<"2001:db8::1">>),
+    ?assert(chappe_sip_sdp:families_match(V4, V4)),
+    ?assert(chappe_sip_sdp:families_match(V6, V6)),
+    ?assertNot(chappe_sip_sdp:families_match(V6, V4)),
+    ?assertNot(chappe_sip_sdp:families_match(V4, V6)),
+    %% Refused m-line (port 0) does not trigger a family mismatch
+    V4Refused = <<
+        "v=0\r\no=- 1 1 IN IP4 192.0.2.1\r\ns=-\r\n"
+        "c=IN IP4 192.0.2.1\r\nt=0 0\r\nm=audio 0 RTP/AVP 0\r\n"
+    >>,
+    ?assert(chappe_sip_sdp:families_match(V6, V4Refused)).

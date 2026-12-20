@@ -27,25 +27,35 @@
 %% the stream at index I of an offer: a receiver, or port 0 past
 %% max_streams or when it cannot be taken; an offer on hold (c=0.0.0.0)
 %% learns its source
-take(I, Sec, {hold, Dir, Rtcp}, Ctx) ->
-    take(I, Sec, {undefined, Dir, Rtcp}, Ctx);
-take(I, Sec, {Remote, Dir, Rtcp}, #{opts := Opts} = Ctx) ->
-    #{senders := Senders, call_ref := CallRef, sink := Sink, ip := Ip} = Ctx,
-    stream(
-        I =< maps:get(max_streams, Opts, 4),
-        Sec,
-        Senders,
-        CallRef,
-        Sink,
-        Ip,
-        Opts#{
-            remote => Remote,
-            index => I,
-            dir => Dir,
-            rtcp => Rtcp,
-            cname => maps:get(cname, Ctx)
-        }
-    ).
+take(I, Sec, {hold, Dir, Rtcp, Fam}, Ctx) ->
+    take(I, Sec, {undefined, Dir, Rtcp, Fam}, Ctx);
+take(
+    I, [M | _] = Sec, {Remote, Dir, Rtcp, Fam}, #{opts := Opts, ip := Ip} = Ctx
+) ->
+    case family_ok(Fam, Ip) of
+        false ->
+            {rejected(M), undefined};
+        true ->
+            #{senders := Senders, call_ref := CallRef, sink := Sink} = Ctx,
+            stream(
+                I =< maps:get(max_streams, Opts, 4),
+                Sec,
+                Senders,
+                CallRef,
+                Sink,
+                Ip,
+                Opts#{
+                    remote => Remote,
+                    index => I,
+                    dir => Dir,
+                    rtcp => Rtcp,
+                    cname => maps:get(cname, Ctx)
+                }
+            )
+    end.
+
+family_ok(undefined, _Ip) -> true;
+family_ok(Fam, Ip) -> Fam =:= chappe_sip_sdp:ip_family(Ip).
 
 %% what a media section of an offer asks of its answer: where its stream
 %% comes from (its c= address, else the session's, and its port;
@@ -60,9 +70,10 @@ offer(Sess, Sec, Opts) ->
     case chappe_sip_sdp:parse(chappe_sip_sdp:join(Sess, [Sec])) of
         {Addr, [#{port := P, dir := Dir} = M]} ->
             Remote = remote_of(maps:get(addr, M, Addr), P, Opts),
-            {Remote, answer_dir(Dir), rtcp_of(M, Remote)};
+            {Remote, answer_dir(Dir), rtcp_of(M, Remote),
+                maps:get(addrtype, M, undefined)};
         {_, _} ->
-            {undefined, <<"recvonly">>, {port, undefined}}
+            {undefined, <<"recvonly">>, {port, undefined}, undefined}
     end.
 
 %% RTCP on the RTP port when the offer muxes it (RFC 5761 5.1.1: the
@@ -126,15 +137,17 @@ kept(
     {_, #{pid := Pid, profile := Proto, rtcp := Rtcp, remote := Had} = S} = T,
     I,
     [M | _] = Sec,
-    {Remote, _Dir, Wanted} = Offer,
+    {Remote, _Dir, Wanted, Fam} = Offer,
     Media,
-    #{opts := Opts} = Ctx
+    #{opts := Opts, ip := Ip} = Ctx
 ) ->
     #{codec := #{rate := Rate}} = S,
-    case m_line(M) of
-        {_, 0, _, _} ->
+    case {family_ok(Fam, Ip), m_line(M)} of
+        {false, _} ->
             stopped(Pid, M);
-        {<<"audio">>, _, Proto, _Fmts} ->
+        {true, {_, 0, _, _}} ->
+            stopped(Pid, M);
+        {true, {<<"audio">>, _, Proto, _Fmts}} ->
             case
                 {
                     select(Sec, Opts),
@@ -175,7 +188,7 @@ stopped(Pid, M) ->
     _ = chappe_audio_rtp:stop(Pid),
     {rejected(M), undefined}.
 
-followed({_, #{pid := Pid}} = T, M, Codec, {Remote, Dir, Rtcp}, Media) ->
+followed({_, #{pid := Pid}} = T, M, Codec, {Remote, Dir, Rtcp, _Fam}, Media) ->
     case rekey_one(T, Media) of
         {ok, {Lines, S}} ->
             {
@@ -385,12 +398,19 @@ srtp_ctx(C) ->
         {error, _} -> error
     end.
 
+%% RFC 6157 4.1: recognize .invalid domain names as IPv6 unspecified/hold
+%% addresses alongside 0.0.0.0 and ::.
 remote(Addr, Port) ->
-    case chappe_sip_sdp:address(Addr) of
-        {ok, {0, 0, 0, 0}} -> hold;
-        {ok, {0, 0, 0, 0, 0, 0, 0, 0}} -> hold;
-        {ok, Ip} -> {Ip, Port};
-        error -> undefined
+    case chappe_sip_sdp:is_invalid_domain(Addr) of
+        true ->
+            hold;
+        false ->
+            case chappe_sip_sdp:address(Addr) of
+                {ok, {0, 0, 0, 0}} -> hold;
+                {ok, {0, 0, 0, 0, 0, 0, 0, 0}} -> hold;
+                {ok, Ip} -> {Ip, Port};
+                error -> undefined
+            end
     end.
 
 %% an m-line of a secure profile (RTP/SAVP, RTP/SAVPF, UDP/TLS/RTP/SAVP...)

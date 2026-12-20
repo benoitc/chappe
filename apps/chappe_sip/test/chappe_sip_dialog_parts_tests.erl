@@ -264,6 +264,23 @@ auto_answer_modify_test() ->
     ?assertMatch(
         {488, <<"Not Acceptable Here">>, [{<<"Warning">>, _}], <<>>, _},
         ?OFFER:auto_answer(modify, Offer, data(#{}))
+    ),
+    %% RFC 6157 4.1: cross-family IPv6 offer against IPv4 local_sdp -> 488
+    V6Offer = <<
+        "v=0\r\no=- 2 2 IN IP6 2001:db8::2\r\ns=-\r\n"
+        "c=IN IP6 2001:db8::2\r\nt=0 0\r\nm=audio 4000 RTP/AVP 0\r\n"
+    >>,
+    V4Local = <<
+        "v=0\r\no=- 1 1 IN IP4 10.0.0.1\r\ns=-\r\n"
+        "c=IN IP4 10.0.0.1\r\nt=0 0\r\nm=audio 4000 RTP/AVP 0\r\n"
+    >>,
+    ?assertMatch(
+        {488, <<"Not Acceptable Here">>, _, <<>>, _},
+        ?OFFER:auto_answer(
+            modify,
+            req(<<"INVITE">>, [], V6Offer),
+            data(#{local_sdp => V4Local})
+        )
     ).
 
 auto_answer_update_test() ->

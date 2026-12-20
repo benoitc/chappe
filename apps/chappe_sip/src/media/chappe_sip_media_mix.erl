@@ -275,8 +275,13 @@ room_rate(Room, Opts, #state{rooms = Rooms} = S) ->
     end.
 
 %% What the leg looks like before it exists (chappe_sip_media_mix_sdp:plan/3).
-leg_plan(Opts, Rate, S) ->
-    chappe_sip_media_mix_sdp:plan(Opts, Rate, S#state.law).
+leg_plan(Opts, Rate, #state{advertise = Adv, law = Law}) ->
+    PlanOpts =
+        case Adv of
+            undefined -> Opts;
+            _ -> Opts#{local_addr => Adv}
+        end,
+    chappe_sip_media_mix_sdp:plan(PlanOpts, Rate, Law).
 
 ensure_room(Room, Owner, Persist, Create, Rate, #state{rooms = Rooms} = S) ->
     case maps:find(Room, Rooms) of
@@ -529,13 +534,31 @@ remote_endpoint({Ip, Port} = Ep, _L, _Rate) when
     is_tuple(Ip), is_integer(Port)
 ->
     {ok, Ep, sendrecv};
-remote_endpoint(Sdp, #leg{law = Law, pt = Mine}, Rate) ->
+remote_endpoint(Sdp, #leg{law = Law, pt = Mine, local = {LocalIp, _}}, Rate) ->
     case chappe_sip_media_mix_sdp:read_answer(Sdp, Law, Rate) of
         {ok, #{pt := Pt}} when Law =:= l16, Pt =/= Mine ->
             {error, {pt_mismatch, Pt}};
-        {ok, #{endpoint := Ep, rtcp := Rtcp, dtmf := Dtmf, direction := Dir}} ->
-            {ok, dtmf_opts(Dtmf, put_opt(rtcp_remote, Rtcp, #{remote => Ep})),
-                Dir};
+        {ok, #{
+            endpoint := {EpIp, _} = Ep,
+            rtcp := Rtcp,
+            dtmf := Dtmf,
+            direction := Dir
+        }} ->
+            case
+                {
+                    chappe_sip_sdp:ip_family(EpIp),
+                    chappe_sip_sdp:ip_family(LocalIp)
+                }
+            of
+                {Fam, Fam} ->
+                    {ok,
+                        dtmf_opts(
+                            Dtmf, put_opt(rtcp_remote, Rtcp, #{remote => Ep})
+                        ),
+                        Dir};
+                {RFam, LFam} ->
+                    {error, {address_family_mismatch, RFam, LFam}}
+            end;
         {error, _} = Err ->
             Err
     end.

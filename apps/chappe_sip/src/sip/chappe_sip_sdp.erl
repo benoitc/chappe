@@ -16,6 +16,7 @@
 -module(chappe_sip_sdp).
 
 -export([parse/1, address/1, words/1, rtcp_address/2]).
+-export([is_invalid_domain/1, ip_family/1, families_match/2]).
 -export([origin/1, same_version/2, on_hold/1, webrtc/1, connection/1]).
 -export([sections/1, join/2, refused/1]).
 -export([hold/2, next_version/1]).
@@ -141,6 +142,58 @@ connection(Sdp) ->
 address(Bin) ->
     chappe_sip_net:address(Bin).
 
+%% RFC 6157 4.1: IPv6 implementations use a domain name within .invalid
+%% instead of :: to signal an unspecified / hold connection address.
+-spec is_invalid_domain(binary() | undefined) -> boolean().
+is_invalid_domain(Bin) when is_binary(Bin) ->
+    Lower = chappe_sip_lib:lower(chappe_sip_lib:trim(Bin)),
+    Trimmed = string:trim(Lower, trailing, "."),
+    Trimmed =:= <<"invalid">> orelse
+        (byte_size(Trimmed) > 8 andalso
+            binary:part(Trimmed, byte_size(Trimmed) - 8, 8) =:= <<".invalid">>);
+is_invalid_domain(_) ->
+    false.
+
+%% Address family (ip4 | ip6) of an inet IP tuple or SDP address literal.
+-spec ip_family(inet:ip_address() | binary() | undefined) ->
+    ip4 | ip6 | undefined.
+ip_family(Ip) when tuple_size(Ip) =:= 4 -> ip4;
+ip_family(Ip) when tuple_size(Ip) =:= 8 -> ip6;
+ip_family(Bin) when is_binary(Bin) ->
+    case address(Bin) of
+        {ok, Ip} -> ip_family(Ip);
+        error -> undefined
+    end;
+ip_family(_) ->
+    undefined.
+
+%% RFC 6157 4.1: each live media description in an SDP answer MUST use the
+%% same c= network type (IP4 or IP6) as the corresponding media description
+%% in the offer.
+-spec families_match(iodata(), iodata()) -> boolean().
+families_match(Offer, Answer) ->
+    {_, OMedia} = parse(Offer),
+    {_, AMedia} = parse(Answer),
+    check_families(OMedia, AMedia).
+
+check_families([O | Os], [#{port := P} = A | As]) ->
+    Ok =
+        case
+            {
+                P > 0,
+                maps:get(addrtype, O, undefined),
+                maps:get(addrtype, A, undefined)
+            }
+        of
+            {true, OFam, AFam} when OFam =/= undefined, AFam =/= undefined ->
+                OFam =:= AFam;
+            _ ->
+                true
+        end,
+    Ok andalso check_families(Os, As);
+check_families(_, _) ->
+    true.
+
 %% Where a media line of parse/1 wants its RTCP when its a=rtcp names it
 %% (RFC 3605): that port, at the attribute's address or else Ip, the
 %% media's. undefined when RTCP is muxed (RFC 5761), without an a=rtcp or
@@ -167,15 +220,22 @@ rtcp_port(_P, error) ->
     undefined.
 
 %% {SessionAddress, [Media]} where each media is #{media, port, proto,
-%% fmts, dir, addr (when it has its own c=), mux, rtcp, rtpmap, fmtp,
-%% ptime, maxptime}.
+%% fmts, dir, addr (when it has its own c=), addrtype (ip4 | ip6), mux,
+%% rtcp, rtpmap, fmtp, ptime, maxptime}.
 -spec parse(iodata()) -> {binary() | undefined, [media()]}.
 parse(Sdp) ->
     Lines = lines(Sdp),
-    {Sess, Rev} = lists:foldl(fun line/2, {undefined, []}, Lines),
-    %% a session-level direction holds for the m-lines without their own
+    {Sess, SessFam, Rev} = lists:foldl(
+        fun line/2, {undefined, undefined, []}, Lines
+    ),
+    %% a session-level direction and c= addrtype hold for m-lines without their own
     SessDir = session_dir(Lines),
-    {Sess, [maps:merge(#{dir => SessDir}, M) || M <- lists:reverse(Rev)]}.
+    Base =
+        case SessFam of
+            undefined -> #{dir => SessDir};
+            _ -> #{dir => SessDir, addrtype => SessFam}
+        end,
+    {Sess, [maps:merge(Base, M) || M <- lists:reverse(Rev)]}.
 
 %% the last direction before the first m= line, as hold/2 reads it
 session_dir(Lines) ->
@@ -191,7 +251,7 @@ dir_attr(<<"a=recvonly">>) -> recvonly;
 dir_attr(<<"a=inactive">>) -> inactive;
 dir_attr(_) -> undefined.
 
-line(<<"m=", Rest/binary>>, {Sess, Media}) ->
+line(<<"m=", Rest/binary>>, {Sess, SessFam, Media}) ->
     case words(Rest) of
         [Kind, Port, Proto | Fmts] ->
             M = #{
@@ -200,36 +260,39 @@ line(<<"m=", Rest/binary>>, {Sess, Media}) ->
                 proto => Proto,
                 fmts => Fmts
             },
-            {Sess, [M | Media]};
+            {Sess, SessFam, [M | Media]};
         _ ->
-            {Sess, Media}
+            {Sess, SessFam, Media}
     end;
-line(<<"c=", Rest/binary>>, {Sess, Media}) ->
-    case {conn_addr(Rest), Media} of
-        {undefined, _} -> {Sess, Media};
-        {Addr, []} -> {Addr, Media};
-        {Addr, [M | Ms]} -> {Sess, [M#{addr => Addr} | Ms]}
+line(<<"c=", Rest/binary>>, {Sess, SessFam, Media}) ->
+    case {conn_info(Rest), Media} of
+        {undefined, _} ->
+            {Sess, SessFam, Media};
+        {{Fam, Addr}, []} ->
+            {Addr, Fam, Media};
+        {{Fam, Addr}, [M | Ms]} ->
+            {Sess, SessFam, [M#{addr => Addr, addrtype => Fam} | Ms]}
     end;
-line(<<"a=rtcp-mux", _/binary>>, {Sess, [M | Ms]}) ->
-    {Sess, [M#{mux => true} | Ms]};
-line(<<"a=", _/binary>> = L, {Sess, [M | Ms]}) when
+line(<<"a=rtcp-mux", _/binary>>, {Sess, SessFam, [M | Ms]}) ->
+    {Sess, SessFam, [M#{mux => true} | Ms]};
+line(<<"a=", _/binary>> = L, {Sess, SessFam, [M | Ms]}) when
     L =:= <<"a=sendrecv">>;
     L =:= <<"a=sendonly">>;
     L =:= <<"a=recvonly">>;
     L =:= <<"a=inactive">>
 ->
-    {Sess, [M#{dir => dir_attr(L)} | Ms]};
-line(<<"a=rtcp:", V/binary>>, {Sess, [M | Ms]}) ->
+    {Sess, SessFam, [M#{dir => dir_attr(L)} | Ms]};
+line(<<"a=rtcp:", V/binary>>, {Sess, SessFam, [M | Ms]}) ->
     %% media level only: RFC 3605 2.1 forbids it at session level
-    {Sess, [M#{rtcp => V} | Ms]};
-line(<<"a=rtpmap:", V/binary>>, {Sess, [M | Ms]}) ->
-    {Sess, [put_fmt(rtpmap, V, M) | Ms]};
-line(<<"a=fmtp:", V/binary>>, {Sess, [M | Ms]}) ->
-    {Sess, [put_fmt(fmtp, V, M) | Ms]};
-line(<<"a=ptime:", V/binary>>, {Sess, [M | Ms]}) ->
-    {Sess, [put_ms(ptime, V, M) | Ms]};
-line(<<"a=maxptime:", V/binary>>, {Sess, [M | Ms]}) ->
-    {Sess, [put_ms(maxptime, V, M) | Ms]};
+    {Sess, SessFam, [M#{rtcp => V} | Ms]};
+line(<<"a=rtpmap:", V/binary>>, {Sess, SessFam, [M | Ms]}) ->
+    {Sess, SessFam, [put_fmt(rtpmap, V, M) | Ms]};
+line(<<"a=fmtp:", V/binary>>, {Sess, SessFam, [M | Ms]}) ->
+    {Sess, SessFam, [put_fmt(fmtp, V, M) | Ms]};
+line(<<"a=ptime:", V/binary>>, {Sess, SessFam, [M | Ms]}) ->
+    {Sess, SessFam, [put_ms(ptime, V, M) | Ms]};
+line(<<"a=maxptime:", V/binary>>, {Sess, SessFam, [M | Ms]}) ->
+    {Sess, SessFam, [put_ms(maxptime, V, M) | Ms]};
 line(_Other, Acc) ->
     Acc.
 
@@ -254,13 +317,39 @@ put_ms(Key, V, M) ->
             end
     end.
 
-conn_addr(Rest) ->
+conn_info(Rest) ->
     case words(Rest) of
-        [<<"IN">>, _Family, Addr | _] ->
+        [<<"IN">>, <<"IP4">>, Addr0 | _] ->
             %% a multicast c= may carry /ttl; unicast is what a leg uses
-            hd(binary:split(Addr, <<"/">>));
+            Addr = hd(binary:split(Addr0, <<"/">>)),
+            case valid_c_addr(ip4, Addr) of
+                true -> {ip4, Addr};
+                false -> undefined
+            end;
+        [<<"IN">>, <<"IP6">>, Addr0 | _] ->
+            Addr = hd(binary:split(Addr0, <<"/">>)),
+            case valid_c_addr(ip6, Addr) of
+                true -> {ip6, Addr};
+                false -> undefined
+            end;
         _ ->
             undefined
+    end.
+
+valid_c_addr(ip4, Addr) ->
+    case chappe_sip_host:parse_ipv4(Addr) of
+        {ok, _} -> true;
+        error -> chappe_sip_host:is_hostname(Addr)
+    end;
+valid_c_addr(ip6, Addr) ->
+    case chappe_sip_host:parse_ipv6(Addr) of
+        {ok, _} ->
+            true;
+        error ->
+            %% RFC 6157 4.1 allows a domain name (e.g. .invalid) with IN IP6,
+            %% never an IPv4 literal
+            chappe_sip_host:parse_ipv4(Addr) =:= error andalso
+                chappe_sip_host:is_hostname(Addr)
     end.
 
 %% The words of an SDP value.
@@ -426,220 +515,24 @@ eol(Sdp) ->
 %% when Answer has no media.
 -spec answered(binary(), binary()) -> binary().
 answered(Offer, Answer) ->
-    {_, Answered} = sections(Answer),
-    with_media(fun(Offered) -> cut_media(Offered, Answered) end, Offer).
+    chappe_sip_sdp_codecs:answered(Offer, Answer).
 
-%% Sdp with its media sections (sections/1) as F returns them: Sdp as it
-%% is when F changes none, else rebuilt with Sdp's own line ends.
-with_media(F, Sdp) ->
-    {Session, Media} = sections(Sdp),
-    case F(Media) of
-        Media ->
-            Sdp;
-        New ->
-            Eol = eol(Sdp),
-            iolist_to_binary([[L, Eol] || L <- Session ++ lists:append(New)])
-    end.
-
-%% an m= line of Kind (m=audio), Port, Proto and Fmts
-mline(Kind, Port, Proto, Fmts) ->
-    iolist_to_binary(lists:join(<<" ">>, [Kind, Port, Proto | Fmts])).
-
-cut_media([O | Os], [A | As]) -> [cut_section(O, A) | cut_media(Os, As)];
-cut_media(Os, []) -> Os;
-cut_media([], _As) -> [].
-
-cut_section([MO | Lines] = O, [MA | ALines]) ->
-    case {words(MO), words(MA)} of
-        {[Kind, Port, Proto | Fmts], [_, APort, _ | AFmts]} when
-            APort =/= <<"0">>
-        ->
-            Codecs = [codec(F, rtpmaps(ALines)) || F <- AFmts],
-            Maps = rtpmaps(Lines),
-            Keep = [F || F <- Fmts, lists:member(codec(F, Maps), Codecs)],
-            Media = lists:any(fun(F) -> media(codec(F, Maps)) end, Keep),
-            case rtp(Proto) andalso Media andalso Keep =/= Fmts of
-                true ->
-                    Gone = Fmts -- Keep,
-                    [
-                        mline(Kind, Port, Proto, Keep)
-                        | [L || L <- Lines, not lists:member(fmt_of(L), Gone)]
-                    ];
-                false ->
-                    O
-            end;
-        _ ->
-            O
-    end.
-
-rtp(Proto) ->
-    binary:match(Proto, <<"RTP">>) =/= nomatch.
-
-%% whether a codec (codec/2) carries media: not events or comfort noise
-media(<<"telephone-event/", _/binary>>) -> false;
-media(<<"cn/", _/binary>>) -> false;
-media(_Codec) -> true.
-
-%% the format an a=rtpmap, a=fmtp or a=rtcp-fb line is about
-fmt_of(<<"a=rtpmap:", V/binary>>) -> first_word(V);
-fmt_of(<<"a=fmtp:", V/binary>>) -> first_word(V);
-fmt_of(<<"a=rtcp-fb:", V/binary>>) -> first_word(V);
-fmt_of(_Line) -> undefined.
-
-first_word(V) ->
-    hd(binary:split(V, <<" ">>)).
-
-%% #{Fmt => Encoding} of a section's a=rtpmap lines, as written
-written(Lines) ->
-    maps:from_list([
-        {Fmt, string:trim(Enc)}
-     || <<"a=rtpmap:", V/binary>> <- Lines,
-        [Fmt, Enc] <- [binary:split(V, <<" ">>)]
-    ]).
-
-%% #{Fmt => codec} of a section's a=rtpmap lines
-rtpmaps(Lines) ->
-    maps:map(fun(_Fmt, Enc) -> encoding(Enc) end, written(Lines)).
-
-encoding(Enc) ->
-    case binary:split(string:lowercase(string:trim(Enc)), <<"/">>, [global]) of
-        [Name, Rate, <<"1">>] -> <<Name/binary, "/", Rate/binary>>;
-        Parts -> iolist_to_binary(lists:join(<<"/">>, Parts))
-    end.
-
-%% a format's codec, to compare by: its a=rtpmap, else its static payload
-%% type's
-codec(Fmt, Maps) ->
-    case {Maps, static(Fmt)} of
-        {#{Fmt := Codec}, _} -> Codec;
-        {#{}, undefined} -> {pt, Fmt};
-        {#{}, Name} -> encoding(rated(split_codec(Name)))
-    end.
-
-rated({Name, Rate, Channels}) ->
-    iolist_to_binary([
-        Name, $/, integer_to_binary(Rate), $/, integer_to_binary(Channels)
-    ]).
-
-%% RFC 3551 6: the codecs of the static audio payload types, by the names
-%% rtpengine gives them: a name alone is at 8000 with one channel
-%% (split_codec/1); L16 is at 44100, stereo (10) or mono (11)
-static(<<"0">>) -> <<"PCMU">>;
-static(<<"3">>) -> <<"GSM">>;
-static(<<"4">>) -> <<"G723">>;
-static(<<"8">>) -> <<"PCMA">>;
-static(<<"9">>) -> <<"G722">>;
-static(<<"10">>) -> <<"L16/44100/2">>;
-static(<<"11">>) -> <<"L16/44100">>;
-static(<<"13">>) -> <<"CN">>;
-static(<<"18">>) -> <<"G729">>;
-static(_Fmt) -> undefined.
-
-%% The codecs the live (port not 0) RTP media lines of Kind (<<"audio">>)
-%% of Sdp offer, in rtpengine's form: a format's a=rtpmap as written
-%% (opus/48000/2, telephone-event/8000), or the name of a static payload
-%% type without one (PCMU, G722). Each codec comes once, as first written
-%% (case and a channel count of 1 aside, as answered/2 compares them); a
-%% dynamic type without a=rtpmap names none.
 -spec codecs(iodata(), binary()) -> [binary()].
 codecs(Sdp, Kind) ->
-    {_, Sections} = sections(Sdp),
-    MLine = <<"m=", Kind/binary>>,
-    Named = lists:append([
-        section_codecs(Fmts, Lines)
-     || [M | Lines] <- Sections,
-        [K, Port, Proto | Fmts] <- [words(M)],
-        K =:= MLine,
-        Port =/= <<"0">>,
-        rtp(Proto)
-    ]),
-    [Name || {_Codec, Name} <- lists:uniq(fun({C, _}) -> C end, Named)].
+    chappe_sip_sdp_codecs:codecs(Sdp, Kind).
 
-%% The formats of a media section (its lines, m= line first, as
-%% sections/1 gives them), in its order, each with its codec
-%% (split_codec/1): from its a=rtpmap, else from its static payload type
-%% (RFC 3551 6). A dynamic type without a=rtpmap is left out.
 -spec formats([binary()]) ->
     [{binary(), {binary(), non_neg_integer(), pos_integer()}}].
-formats([M | Lines]) ->
-    case words(M) of
-        [_Kind, _Port, _Proto | Fmts] ->
-            Written = written(Lines),
-            [
-                {F, split_codec(Name)}
-             || F <- Fmts,
-                Name <- [maps:get(F, Written, static(F))],
-                Name =/= undefined
-            ];
-        _ ->
-            []
-    end;
-formats([]) ->
-    [].
+formats(Lines) ->
+    chappe_sip_sdp_codecs:formats(Lines).
 
-%% A codec as an a=rtpmap or rtpengine writes it (PCMU, G722/8000,
-%% opus/48000/2): {Name, ClockRate, Channels}, the name in lower case. A
-%% name alone is a static payload type's, at 8000 with one channel (RFC
-%% 3551 6); a rate that is no number reads 0.
 -spec split_codec(binary()) -> {binary(), non_neg_integer(), pos_integer()}.
 split_codec(Codec) ->
-    Parts = binary:split(
-        chappe_sip_lib:lower(chappe_sip_lib:trim(Codec)), <<"/">>, [global]
-    ),
-    case Parts of
-        [Name] ->
-            {Name, 8000, 1};
-        [Name, Rate] ->
-            {Name, chappe_sip_lib:to_int(Rate, 0), 1};
-        [Name, Rate, Channels | _] ->
-            {Name, chappe_sip_lib:to_int(Rate, 0),
-                max(1, chappe_sip_lib:to_int(Channels, 1))}
-    end.
+    chappe_sip_sdp_codecs:split_codec(Codec).
 
-%% Sdp with the wideband formats of each live (port not 0) RTP audio
-%% section first: Opus, G.722 and L16 at 16 kHz or more (formats/1), in
-%% the order Sdp lists them, then the others as listed, telephone-event
-%% and comfort noise among them. rtpengine answers an offer with the
-%% first codec it can use or convert to, so a phone that lists PCMU
-%% before G.722 is answered PCMU; this offer has it answered G.722.
-%% Sdp comes back as it is when no section changes (no wideband codec,
-%% or wideband codecs first already).
 -spec prefer_wideband(binary()) -> binary().
 prefer_wideband(Sdp) ->
-    with_media(fun(Media) -> [wideband_first(S) || S <- Media] end, Sdp).
-
-wideband_first([M | Lines] = Section) ->
-    case words(M) of
-        [<<"m=audio">> = Kind, Port, Proto | Fmts] when Port =/= <<"0">> ->
-            Wide = [F || {F, Codec} <- formats(Section), wideband(Codec)],
-            case rtp(Proto) andalso Wide ++ (Fmts -- Wide) of
-                false ->
-                    Section;
-                Fmts ->
-                    Section;
-                Order ->
-                    [mline(Kind, Port, Proto, Order) | Lines]
-            end;
-        _ ->
-            Section
-    end.
-
-%% a codec (split_codec/1) that carries more than the telephone band
-wideband({<<"opus">>, _Rate, _Channels}) -> true;
-wideband({<<"g722">>, _Rate, _Channels}) -> true;
-wideband({<<"l16">>, Rate, _Channels}) -> Rate >= 16000;
-wideband(_Codec) -> false.
-
-%% {codec, name} of each format of a section that names one
-section_codecs(Fmts, Lines) ->
-    Written = written(Lines),
-    Maps = rtpmaps(Lines),
-    [
-        {codec(F, Maps), Name}
-     || F <- Fmts,
-        Name <- [maps:get(F, Written, static(F))],
-        Name =/= undefined
-    ].
+    chappe_sip_sdp_codecs:prefer_wideband(Sdp).
 
 %% Whether Sdp carries a live (port not 0) ITU-T T.38 image media line.
 -spec is_t38(iodata()) -> boolean().

@@ -275,13 +275,13 @@ auto_answer(modify, Req, D) ->
         {<<>>, Sdp} ->
             sdp_ok(Sdp, D#data{ack_answer = true});
         {Offer, Sdp} ->
-            sdp_ok(Sdp, D#data{remote_sdp = Offer})
+            auto_sdp_answer(Offer, Sdp, D)
     end;
 auto_answer(update, Req, D) ->
     case {chappe_sip_req:body(Req), D#data.local_sdp} of
         {<<>>, _} -> {200, <<"OK">>, contact_hdr(D), <<>>, D};
         {_, <<>>} -> not_acceptable(D);
-        {Offer, Sdp} -> sdp_ok(Sdp, D#data{remote_sdp = Offer})
+        {Offer, Sdp} -> auto_sdp_answer(Offer, Sdp, D)
     end;
 auto_answer(refer, _Req, D) ->
     %% nobody here will act on the transfer
@@ -315,6 +315,14 @@ auto_answer(_Event, _Req, D) ->
 sdp_ok(Sdp, D) ->
     Hdrs = [{<<"Content-Type">>, <<"application/sdp">>} | contact_hdr(D)],
     {200, <<"OK">>, Hdrs, Sdp, D}.
+
+%% RFC 6157 4.1: reject an offer whose c= network type (IP4 vs IP6) differs
+%% from our stored local SDP with 488 instead of answering across families.
+auto_sdp_answer(Offer, Sdp, D) ->
+    case chappe_sip_sdp:families_match(Offer, Sdp) of
+        true -> sdp_ok(Sdp, D#data{remote_sdp = Offer});
+        false -> not_acceptable(D)
+    end.
 
 not_acceptable(D) ->
     Warn = {<<"Warning">>, <<"399 chappe \"no local session description\"">>},
