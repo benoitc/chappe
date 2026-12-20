@@ -8,6 +8,15 @@ says how apps are released.
 
 ### Fixed
 
+- Asserted-identity and `name-addr` handling (`chappe_sip_hdr`,
+  `chappe_sip_b2b_hdr`, `chappe_sip_uac_req`) now follows RFC 5876 Sections
+  1, 4.1, 4.5, and 5 and RFC 8217 Sections 3 and 4: `P-Asserted-Identity`
+  and `P-Preferred-Identity` relayed by the B2BUA drop unsupported URI
+  schemes and duplicate `sip`/`sips` or `tel` entries, never emit both
+  headers on the same outgoing request, and exclude both headers from
+  proxied responses; `valid_name_addr/1` rejects unbracketed `addr-spec`
+  values containing commas or question marks, and UAC `From`/`To` builders
+  enclose bare URIs containing `,`, `;`, or `?` in angle brackets.
 - Dialog re-INVITE and target-refresh handling (`chappe_sip_dialog_fsm`,
   `chappe_sip_dialog_offer`, `chappe_sip_dialog_route`,
   `chappe_sip_dialog_out`, `chappe_sip_dialog_st`, `chappe_sip_dialog_sub`,
