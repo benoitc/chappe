@@ -111,7 +111,7 @@
     status => sendrecv | sendonly | recvonly | inactive
 }.
 
-%% the "media" tokens SDP registers (RFC 4566 8.2.1, RFC 4145, RFC 4975)
+%% the "media" tokens SDP registers (RFC 8866 8.2.2, RFC 6466)
 -type media_type() :: audio | video | text | application | message | image.
 
 -define(NS, "urn:ietf:params:xml:ns:conference-info").
