@@ -262,9 +262,9 @@ index_merge({Key, Branch}, TxnH, #state{merge = Idx, handles = HM} = S) ->
 
 spawn_worker(TxnH, Meta, Raw, Handler, MW, RouteOpts, S) ->
     #state{mod = Mod, engine = Engine, workers = W, handles = HM} = S,
-    FinalRef = atomics:new(1, []),
+    FinalRef = atomics:new(2, []),
     Res = chappe_sip_res:new(
-        TxnH, chappe_sip_engine_backend:sender(Mod, Engine), FinalRef
+        TxnH, chappe_sip_engine_backend:sender(Mod, Engine), FinalRef, Meta
     ),
     Args = RouteOpts#{
         raw => Raw,
@@ -280,9 +280,10 @@ spawn_worker(TxnH, Meta, Raw, Handler, MW, RouteOpts, S) ->
             DTRef = erlang:send_after(
                 handler_deadline(Meta), self(), {worker_deadline, Pid}
             ),
+            T100Ref = arm_non_invite_100(TxnH, Engine, Meta, FinalRef),
             %% route a later CANCEL for this server txn to the worker
             S#state{
-                workers = W#{Pid => {MRef, TxnH, FinalRef, DTRef}},
+                workers = W#{Pid => {MRef, TxnH, FinalRef, DTRef, T100Ref}},
                 handles = HM#{TxnH => Pid}
             };
         {error, Reason} ->
@@ -290,6 +291,28 @@ spawn_worker(TxnH, Meta, Raw, Handler, MW, RouteOpts, S) ->
             reply(TxnH, 500, <<"Server Internal Error">>, <<>>, S),
             S
     end.
+
+%% RFC 4320 4.1: a native non-INVITE server transaction sends 100 Trying
+%% once Timer E resets to T2 if no response has gone out yet. WS handles
+%% its own timer inside chappe_sip_ws_transport.
+arm_non_invite_100(TxnH, Engine, #{method := Method}, FinalRef) when
+    Engine =/= undefined,
+    Method =/= <<"INVITE">>,
+    Method =/= <<"ACK">>,
+    Method =/= <<"CANCEL">>
+->
+    case chappe_sip_ws:is_ws(TxnH) of
+        true ->
+            undefined;
+        false ->
+            erlang:send_after(
+                chappe_sip_config:non_invite_100_ms(),
+                self(),
+                {non_invite_100, Engine, TxnH, FinalRef}
+            )
+    end;
+arm_non_invite_100(_TxnH, _Engine, _Meta, _FinalRef) ->
+    undefined.
 
 %% A non-INVITE request is answered before its client gives up (Timer F,
 %% 64*T1): a handler waiting on a user must not hold a SUBSCRIBE or a

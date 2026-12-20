@@ -10,6 +10,8 @@
 -export([best_response/1, loop_hash/1, looped/1, new_branch/1, own_hops/1]).
 -export([incoming_max_breadth/1, set_max_breadth/2, split_breadth/2]).
 -export([retarget/2, is_own_address/1, drop_self_route/1, reason/1]).
+-export([timer_c/1, after_ms/2, down_flow/1, up_flow/1, branch_opts/3]).
+-export([prepare/2, relay_answered/4, relay/3, respond/3, min_deadline/1]).
 -export([record_routes/1, rr_contact/2, next_hop/3, add_record_route/2]).
 -export([hop_uri/1]).
 
@@ -491,3 +493,89 @@ reason(408) -> <<"Request Timeout">>;
 reason(440) -> <<"Max-Breadth Exceeded">>;
 reason(500) -> <<"Server Internal Error">>;
 reason(_) -> <<>>.
+
+-spec timer_c(map()) -> pos_integer().
+timer_c(Opts) ->
+    case maps:get(timer_c, Opts, undefined) of
+        T when is_integer(T), T > 0 -> T;
+        _ -> chappe_sip_config:get(timer_c_ms)
+    end.
+
+-spec after_ms(integer(), pos_integer() | undefined) -> integer() | undefined.
+after_ms(_Now, undefined) -> undefined;
+after_ms(Now, Ms) -> Now + Ms.
+
+%% the WS flow a target is reached over, if any
+-spec down_flow(term()) -> integer() | undefined.
+down_flow({ws, F}) -> F;
+down_flow({flow, _Uri, F}) when is_integer(F) -> F;
+down_flow(_Dest) -> undefined.
+
+%% the WS flow the request came in on, if any
+-spec up_flow(chappe_sip_req:req()) -> integer() | undefined.
+up_flow(Req) ->
+    case maps:get(flow, chappe_sip_req:meta(Req), undefined) of
+        Flow when is_integer(Flow) -> Flow;
+        _ -> undefined
+    end.
+
+%% send_request options for one proxy branch
+-spec branch_opts(term(), binary(), binary() | undefined) -> map().
+branch_opts(Dest, Hash, Local) ->
+    Opts0 =
+        case down_flow(Dest) of
+            undefined -> #{branch => new_branch(Hash)};
+            _ -> #{}
+        end,
+    case Local of
+        undefined -> Opts0;
+        _ -> Opts0#{local => Local}
+    end.
+
+%% 16.6 steps 3 and 4: Max-Forwards, Max-Breadth (RFC 5393 5.3.3), our own
+%% Route off the top (16.4), then the media anchor.
+-spec prepare(chappe_sip_msg:msg(), map()) ->
+    {ok, chappe_sip_msg:msg(), pos_integer()} | {error, term()}.
+prepare(Msg, Opts) ->
+    case chappe_sip_msg:decr_max_forwards(Msg) of
+        {ok, M1} ->
+            case incoming_max_breadth(M1) of
+                {ok, MB} ->
+                    M1a = drop_self_route(M1),
+                    case chappe_sip_proxy_dialog:anchor_request(Opts, M1a) of
+                        {ok, M2} -> {ok, M2, MB};
+                        Err -> Err
+                    end;
+                {error, bad_max_breadth} ->
+                    {error, bad_max_breadth}
+            end;
+        {error, loop_detected} ->
+            {error, loop_detected}
+    end.
+
+-spec relay_answered(non_neg_integer(), map(), 100..699, binary()) -> term().
+relay_answered(ServerTxn, Opts, Status, Raw) ->
+    relay(
+        ServerTxn,
+        Status,
+        chappe_sip_route:strip_via(
+            chappe_sip_proxy_dialog:answer_sdp(Opts, Status, Raw)
+        )
+    ).
+
+-spec relay(non_neg_integer(), 100..699, binary()) -> term().
+relay(ServerTxn, Status, Raw) ->
+    chappe_sip_engine:relay_response(ServerTxn, Status, Raw).
+
+-spec respond(non_neg_integer(), 100..699, binary()) -> term().
+respond(ServerTxn, Status, Reason) ->
+    chappe_sip_engine:dialog_respond(
+        ServerTxn, Status, Reason, <<>>, <<>>, <<>>
+    ).
+
+-spec min_deadline([integer() | undefined]) -> integer() | undefined.
+min_deadline(List) ->
+    case [T || T <- List, is_integer(T)] of
+        [] -> undefined;
+        Ts -> lists:min(Ts)
+    end.

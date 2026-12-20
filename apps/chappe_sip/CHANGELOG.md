@@ -8,6 +8,15 @@ says how apps are released.
 
 ### Fixed
 
+- Non-INVITE server transactions and proxy forwarding now enforce RFC 4320
+  Sections 4.1 and 4.2: 101..199 provisionals and 408 timeouts are refused
+  or absorbed on non-INVITE requests across UAS, WebSocket, and proxy paths,
+  100 Trying is never relayed by the in-dialog proxy, early 100 Trying over
+  UDP non-INVITE is refused before Timer E reaches T2, unanswered non-INVITE
+  server transactions automatically send 100 Trying once Timer E reaches T2
+  (unless discarded or already answered), and forked non-INVITE proxies no
+  longer enter the INVITE-only RFC 6026 Accepted state to forward late 2xx
+  responses.
 - Stateful proxy loop detection (`chappe_sip_proxy_rules`) now includes
   `Route` headers in the loop-detection branch hash and uses port 5061 as
   the default `Via` port for TLS/WSS (RFC 5393 Section 4.2), and proxied

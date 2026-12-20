@@ -40,7 +40,9 @@
     expired_marker_refused/1,
     reinvite_cancel_relayed/1,
     no_final_408/1,
-    stray_response_dropped/1
+    stray_response_dropped/1,
+    non_invite_rfc4320_proxy/1,
+    non_invite_rfc4320_udp/1
 ]).
 
 all() ->
@@ -69,7 +71,9 @@ all() ->
         expired_marker_refused,
         reinvite_cancel_relayed,
         no_final_408,
-        stray_response_dropped
+        stray_response_dropped,
+        non_invite_rfc4320_proxy,
+        non_invite_rfc4320_udp
     ].
 
 init_per_suite(Config) ->
@@ -90,6 +94,8 @@ end_per_suite(_Config) ->
 end_per_testcase(_Case, _Config) ->
     _ = chappe_sip:stop(),
     _ = chappe_sip_engine:reset_routes(),
+    ok = chappe_sip_config:set_t1(500),
+    ok = chappe_sip_config:set_t2(4000),
     application:unset_env(chappe_sip, record_route_ttl_s),
     ok.
 
@@ -827,6 +833,110 @@ max_breadth_parallel_split_and_440(_Config) ->
     ok = expect({d3_mb, <<"1">>}),
     ok = expect({d4_mb, <<"1">>}),
     ok = expect(caller_done).
+
+%% RFC 4320 4.1 & 4.2: a proxy absorbs 101..199 on non-INVITE, drops late
+%% forked 2xx responses once the server transaction completes (no RFC 6026
+%% Accepted forwarding), and never sends 408 on non-INVITE timeout.
+%% req: R4320-01 R4320-04 R4320-05
+non_invite_rfc4320_proxy(_Config) ->
+    {EP, [D1, D2, D3]} = setup(3),
+    ok = chappe_sip:options(fun(Req, _Res) ->
+        case request_uri_user(Req) of
+            <<"fork">> ->
+                chappe_sip:proxy_request(
+                    Req, [dest(D1), dest(D2)], #{forking => parallel}
+                );
+            <<"silent">> ->
+                chappe_sip:proxy_request(
+                    Req, [dest(D3)], #{final_timeout => 250}
+                )
+        end
+    end),
+    Test = self(),
+    peer(D1, fun(Sock) ->
+        {Opt, Src} = recv(Sock, <<"OPTIONS">>),
+        send(Sock, Src, resp(Opt, 180, <<"Ringing">>, <<"o1">>, [], <<>>)),
+        timer:sleep(80),
+        send(Sock, Src, resp(Opt, 200, <<"OK">>, <<"o1">>, [], <<>>))
+    end),
+    peer(D2, fun(Sock) ->
+        {Opt, Src} = recv(Sock, <<"OPTIONS">>),
+        timer:sleep(250),
+        send(Sock, Src, resp(Opt, 200, <<"OK">>, <<"o2">>, [], <<>>)),
+        Test ! d2_sent_late
+    end),
+    peer(D3, fun(Sock) ->
+        {_Opt, _Src} = recv(Sock, <<"OPTIONS">>),
+        Test ! d3_received,
+        receive
+            never -> ok
+        after 2000 -> ok
+        end
+    end),
+    caller(fun(Sock) ->
+        send(
+            Sock, EP, req(<<"OPTIONS">>, <<"sip:fork@127.0.0.1">>, Sock, #{})
+        ),
+        SeenFork = collect_until_final(Sock, 4000, 450),
+        Test ! {fork_seen, SeenFork},
+        send(
+            Sock, EP, req(<<"OPTIONS">>, <<"sip:silent@127.0.0.1">>, Sock, #{})
+        ),
+        SeenSilent = collect_statuses(Sock, 700),
+        Test ! {silent_seen, SeenSilent}
+    end),
+    ok = expect(d2_sent_late),
+    receive
+        {fork_seen, ForkSeen} ->
+            ?assertEqual([200], [S || S <- ForkSeen, S =/= 100])
+    after 6000 -> ct:fail(no_fork_seen)
+    end,
+    ok = expect(d3_received),
+    receive
+        {silent_seen, SilentSeen} ->
+            ?assertNot(lists:member(408, SilentSeen))
+    after 6000 -> ct:fail(no_silent_seen)
+    end.
+
+%% RFC 4320 4.1 & 4.2 on UDP non-INVITE UAS: rejects 180, 408, and early
+%% 100 before Timer E resets to T2, then sends automatic 100 Trying once
+%% Timer E reaches T2.
+%% req: R4320-01 R4320-02 R4320-03 R4320-04
+non_invite_rfc4320_udp(_Config) ->
+    EP = pick(),
+    ok = chappe_sip:start(#{
+        contact => <<"sip:127.0.0.1:", (integer_to_binary(EP))/binary>>,
+        sip_t1 => 50,
+        sip_t2 => 400
+    }),
+    Test = self(),
+    ok = chappe_sip:options(fun(_Req, Res) ->
+        R180 = chappe_sip_res:send(Res, 180, #{}),
+        R408 = chappe_sip_res:send(Res, 408, #{}),
+        R100Early = chappe_sip_res:send(Res, 100, #{}),
+        Test ! {handler_checks, R180, R408, R100Early},
+        timer:sleep(550),
+        ok = chappe_sip_res:send(Res, 200, #{})
+    end),
+    caller(fun(Sock) ->
+        T0 = erlang:monotonic_time(millisecond),
+        send(
+            Sock, EP, req(<<"OPTIONS">>, <<"sip:uas@127.0.0.1">>, Sock, #{})
+        ),
+        _ = recv_status(Sock, 100),
+        Dt100 = erlang:monotonic_time(millisecond) - T0,
+        _ = recv_status(Sock, 200),
+        Test ! {udp_100_ms, Dt100}
+    end),
+    ok = expect(
+        {handler_checks, {error, non_invite_provisional},
+            {error, non_invite_408}, {error, early_non_invite_100}}
+    ),
+    receive
+        {udp_100_ms, Dt} ->
+            ?assert(Dt >= 280)
+    after 6000 -> ct:fail(no_udp_100)
+    end.
 
 %% ---- best response ----
 

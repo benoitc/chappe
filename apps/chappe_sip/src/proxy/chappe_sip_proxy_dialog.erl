@@ -42,39 +42,52 @@ forward_indialog(Req, Res) ->
     Msg1b = indialog_offer(Anchor, Msg1),
     case chappe_sip_msg:decr_max_forwards(Msg1b) of
         {ok, Msg2} ->
-            case chappe_sip_proxy_rules:incoming_max_breadth(Msg2) of
-                {ok, MB} ->
-                    Msg3 = chappe_sip_proxy_rules:set_max_breadth(MB, Msg2),
-                    Raw = iolist_to_binary(chappe_sip_msg:encode(Msg3)),
-                    case chappe_sip_engine:send_request(Route, Raw, self()) of
-                        {ok, OutTxn} ->
-                            TimerC = chappe_sip_config:get(timer_c_ms),
-                            relay_indialog(#{
-                                server => ServerTxn,
-                                out => OutTxn,
-                                timer_c => TimerC,
-                                deadline =>
-                                    erlang:monotonic_time(millisecond) + TimerC,
-                                anchor => Anchor,
-                                cancelled => false,
-                                edge => Edge
-                            }),
-                            indialog_release(Anchor, Msg1);
-                        {error, Reason} ->
-                            logger:warning(
-                                "chappe_sip_proxy: in-dialog forward failed: ~p",
-                                [Reason]
-                            ),
-                            _ = forward_failed(ServerTxn, Edge, Reason)
-                    end;
-                {error, bad_max_breadth} ->
-                    _ = respond(ServerTxn, 400, <<"Bad Request">>)
-            end;
+            forward_with_breadth(
+                ServerTxn, Route, IsInvite, Anchor, Edge, Msg1, Msg2
+            );
         {error, loop_detected} ->
             _ = respond(ServerTxn, 483, <<"Too Many Hops">>)
     end,
     chappe_sip_res:mark_final(Res),
     ok.
+
+forward_with_breadth(ServerTxn, Route, IsInvite, Anchor, Edge, Msg1, Msg2) ->
+    case chappe_sip_proxy_rules:incoming_max_breadth(Msg2) of
+        {ok, MB} ->
+            Msg3 = chappe_sip_proxy_rules:set_max_breadth(MB, Msg2),
+            send_indialog(ServerTxn, Route, IsInvite, Anchor, Edge, Msg1, Msg3);
+        {error, bad_max_breadth} ->
+            _ = respond(ServerTxn, 400, <<"Bad Request">>)
+    end.
+
+send_indialog(ServerTxn, Route, IsInvite, Anchor, Edge, Msg1, Msg3) ->
+    Raw = iolist_to_binary(chappe_sip_msg:encode(Msg3)),
+    case chappe_sip_engine:send_request(Route, Raw, self()) of
+        {ok, OutTxn} ->
+            TimerC = chappe_sip_config:get(timer_c_ms),
+            Deadline = indialog_deadline(IsInvite, TimerC),
+            relay_indialog(#{
+                server => ServerTxn,
+                out => OutTxn,
+                is_invite => IsInvite,
+                timer_c => TimerC,
+                deadline => Deadline,
+                anchor => Anchor,
+                cancelled => false,
+                edge => Edge
+            }),
+            indialog_release(Anchor, Msg1);
+        {error, Reason} ->
+            logger:warning(
+                "chappe_sip_proxy: in-dialog forward failed: ~p", [Reason]
+            ),
+            _ = forward_failed(ServerTxn, Edge, Reason)
+    end.
+
+indialog_deadline(true, TimerC) ->
+    erlang:monotonic_time(millisecond) + TimerC;
+indialog_deadline(false, _TimerC) ->
+    infinity.
 
 relay_indialog(#{server := ServerTxn, out := OutTxn} = R) ->
     receive
@@ -110,6 +123,18 @@ relay_indialog(#{server := ServerTxn, out := OutTxn} = R) ->
         chappe_sip_engine:finish_txn(OutTxn)
     end.
 
+relay_response(R, 100, _Raw) ->
+    %% RFC 3261 16.7 step 5: never relay 100 Trying upstream.
+    relay_indialog(R);
+relay_response(#{is_invite := false} = R, Status, _Raw) when Status < 200 ->
+    %% RFC 4320 4.1: MUST NOT send 101..199 to a non-INVITE request.
+    relay_indialog(R);
+relay_response(
+    #{is_invite := false, server := ServerTxn, out := OutTxn}, 408, _Raw
+) ->
+    %% RFC 4320 4.2: MUST NOT send 408 to a non-INVITE request.
+    ok = chappe_sip_engine:discard(ServerTxn),
+    chappe_sip_engine:finish_txn(OutTxn);
 relay_response(
     #{server := ServerTxn, out := OutTxn, anchor := Anchor} = R, Status, Raw
 ) ->
@@ -118,8 +143,6 @@ relay_response(
     case Status of
         _ when Status >= 200 ->
             chappe_sip_engine:finish_txn(OutTxn);
-        100 ->
-            relay_indialog(R);
         _ ->
             %% Timer C restarts on each provisional (16.7 step 2)
             relay_indialog(R#{
@@ -162,6 +185,7 @@ flow_gone(<<"unknown flow">>) -> true;
 flow_gone(no_flow) -> true;
 flow_gone(_) -> false.
 
+remaining(infinity) -> infinity;
 remaining(Deadline) -> max(0, Deadline - erlang:monotonic_time(millisecond)).
 
 %% ---- in-dialog media anchor (engine-driven path, gated on the pin) ----

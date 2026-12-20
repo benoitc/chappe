@@ -13,14 +13,15 @@
 -include("chappe_sip_ws_transport.hrl").
 
 -export([alloc/1, start_timer/2, cancel_timer/1, fired/4]).
--export([proceeding/2, add_stxn/5, put_stxn/3, drop_stxn/2]).
+-export([proceeding/2, check_status/2, add_stxn/5, put_stxn/3, drop_stxn/2]).
 -export([local_tag/3, reliable/4, arm_progress/2]).
 -export([find_cancelled/3, find_rel/5]).
 -export([add_ctxn/6, put_ctxn/3, drop_ctxn/2]).
 -export([add_leg/5, drop_leg/2, match_leg/2]).
 -export([arm_ack_wait/3, end_ack_wait/2, ack_wait_fired/3]).
 -export([drop_flow/2]).
--export([conn/2, send/3, capture/4, peer_of/2, proto_of/2, engine_event/1]).
+-export([conn/2, send/3, reply/5, reply/6, drop_incoming/1]).
+-export([capture/4, peer_of/2, proto_of/2, engine_event/1]).
 
 %% A new handle in the WS range (chappe_sip_ws:base()).
 -spec alloc(#state{}) -> {integer(), #state{}}.
@@ -63,12 +64,37 @@ proceeding(TxnH, S) ->
         _ -> {error, unknown_transaction}
     end.
 
+%% RFC 4320 4.1 & 4.2: never send 101..199 or 408 to a non-INVITE request.
+-spec check_status(binary(), 100..699) ->
+    ok | {error, non_invite_provisional | non_invite_408}.
+check_status(<<"INVITE">>, _Status) ->
+    ok;
+check_status(_Method, Status) when Status > 100, Status < 200 ->
+    {error, non_invite_provisional};
+check_status(_Method, 408) ->
+    {error, non_invite_408};
+check_status(_Method, _Status) ->
+    ok.
+
 -spec add_stxn(integer(), chappe_sip_msg:msg(), binary(), binary(), #state{}) ->
     {integer(), #state{}}.
 add_stxn(Flow, Msg, Branch, Method, S) ->
     {TxnH, S1} = alloc(S),
     %% reap a server transaction the app never gives a final to
     TRef = start_timer(ws_server_txn_timeout_ms, {stxn, TxnH}),
+    T100 =
+        case Method of
+            <<"INVITE">> ->
+                undefined;
+            _ ->
+                %% RFC 4320 4.1: send 100 Trying once Timer E reaches T2 if
+                %% no response has gone out yet.
+                erlang:start_timer(
+                    chappe_sip_config:non_invite_100_ms(),
+                    self(),
+                    {stxn_100, TxnH}
+                )
+        end,
     Txn = #{
         flow => Flow,
         branch => Branch,
@@ -76,6 +102,7 @@ add_stxn(Flow, Msg, Branch, Method, S) ->
         msg => Msg,
         state => proceeding,
         timer => TRef,
+        t100 => T100,
         last => undefined
     },
     %% a request without a branch (pre-RFC 3261) cannot be matched to a
@@ -113,7 +140,8 @@ drop_ix(Key, TxnH, Ix) ->
 
 cancel_timers(T) ->
     cancel_timer(maps:get(timer, T, undefined)),
-    cancel_timer(maps:get(progress, T, undefined)).
+    cancel_timer(maps:get(progress, T, undefined)),
+    cancel_timer(maps:get(t100, T, undefined)).
 
 %% RFC 3261 8.2.6.2: every response of a transaction but the 100 carries the
 %% same To-tag; one is minted on the first that needs it unless the caller
@@ -407,6 +435,32 @@ send(Flow, Raw, S) ->
         undefined ->
             {error, no_flow}
     end.
+
+%% Shed an inbound frame that is oversize, or has arrived while the transport
+%% mailbox is already saturated (a flood of frames must not grow it without
+%% bound).
+-spec drop_incoming(binary()) -> boolean().
+drop_incoming(Raw) ->
+    byte_size(Raw) > chappe_sip_config:get(max_message_size) orelse
+        element(2, process_info(self(), message_queue_len)) >=
+            chappe_sip_config:get(ws_transport_max_mailbox).
+
+%% a stateless answer to a request that gets no transaction (400, 481, the
+%% 200 to a CANCEL or a PRACK)
+-spec reply(integer(), chappe_sip_msg:msg(), 100..699, binary(), #state{}) ->
+    ok.
+reply(Flow, Msg, Status, Reason, S) ->
+    reply(Flow, Msg, Status, Reason, <<>>, S).
+
+-spec reply(
+    integer(), chappe_sip_msg:msg(), 100..699, binary(), binary(), #state{}
+) -> ok.
+reply(Flow, Msg, Status, Reason, Tag, S) ->
+    Raw = chappe_sip_ws_msg:build_response(
+        Msg, Status, Reason, <<>>, <<>>, Tag, peer_of(Flow, S)
+    ),
+    _ = send(Flow, Raw, S),
+    ok.
 
 %% HEP capture of a message received on Flow (a no-op while capture is off)
 -spec capture(in | out, integer(), binary(), #state{}) -> ok.
