@@ -42,7 +42,9 @@
     no_final_408/1,
     stray_response_dropped/1,
     non_invite_rfc4320_proxy/1,
-    non_invite_rfc4320_udp/1
+    non_invite_rfc4320_udp/1,
+    rfc4916_mid_dialog_changed_from_to/1,
+    rfc7462_alert_info_non180_provisional/1
 ]).
 
 all() ->
@@ -73,7 +75,9 @@ all() ->
         no_final_408,
         stray_response_dropped,
         non_invite_rfc4320_proxy,
-        non_invite_rfc4320_udp
+        non_invite_rfc4320_udp,
+        rfc4916_mid_dialog_changed_from_to,
+        rfc7462_alert_info_non180_provisional
     ].
 
 init_per_suite(Config) ->
@@ -1447,6 +1451,90 @@ req(Method, RUri, Sock, Opts) ->
         "CSeq: ", CSeqN/binary, " ", CSeqM/binary, "\r\n", CT/binary,
         "Content-Length: ", (integer_to_binary(byte_size(Body)))/binary,
         "\r\n\r\n", Body/binary>>.
+
+%% RFC 4916 4.7: a proxy forwarding a mid-dialog request MUST accept a
+%% From and/or To URI that differs from the dialog-forming INVITE/200.
+%% req: R4916-01
+rfc4916_mid_dialog_changed_from_to(_Config) ->
+    {EP, [CP]} = setup(1),
+    Test = self(),
+    Call = callid(),
+    RR = chappe_sip_route:record_route(
+        chappe_sip_engine:contact(), undefined, Call
+    ),
+    peer(CP, fun(Sock) ->
+        {Upd, Src} = recv(Sock, <<"UPDATE">>),
+        Test ! {got_from_to, hdr(<<"from">>, Upd), hdr(<<"to">>, Upd)},
+        send(Sock, Src, resp(Upd, 200, <<"OK">>, keep, [], <<>>))
+    end),
+    caller(fun(Sock) ->
+        {ok, LP} = inet:port(Sock),
+        P = integer_to_binary(LP),
+        Upd = <<
+            "UPDATE ",
+            (ctc(CP))/binary,
+            " SIP/2.0\r\n"
+            "Via: SIP/2.0/UDP 127.0.0.1:",
+            P/binary,
+            ";rport;branch=",
+            (branch())/binary,
+            "\r\n"
+            "Route: ",
+            RR/binary,
+            "\r\n"
+            "Max-Forwards: 70\r\n"
+            "From: NewIdentity <sip:transferred@example.com>;tag=ft1\r\n"
+            "To: Connected <sip:newtarget@example.com>;tag=tt1\r\n"
+            "Call-ID: ",
+            Call/binary,
+            "\r\n"
+            "CSeq: 2 UPDATE\r\n"
+            "Contact: <sip:caller@127.0.0.1:",
+            P/binary,
+            ">\r\n"
+            "Content-Length: 0\r\n\r\n"
+        >>,
+        send(Sock, EP, Upd),
+        Test ! {final, status(recv_final(Sock))}
+    end),
+    ok = expect(
+        {got_from_to, <<"NewIdentity <sip:transferred@example.com>;tag=ft1">>,
+            <<"Connected <sip:newtarget@example.com>;tag=tt1">>}
+    ),
+    ok = expect({final, 200}).
+
+%% RFC 7462 4.1: Alert-Info on non-180 provisional responses (181, 182, 183)
+%% is relayed intact by the proxy.
+%% req: R7462-01
+rfc7462_alert_info_non180_provisional(_Config) ->
+    {EP, [CP]} = setup(1),
+    proxy_app(fun(_Req) -> {[dest(CP)], #{}} end),
+    Test = self(),
+    Alert = <<"<urn:alert:service:call-waiting>">>,
+    peer(CP, fun(Sock) ->
+        {Inv, Src} = recv(Sock, <<"INVITE">>),
+        send(
+            Sock,
+            Src,
+            resp(
+                Inv,
+                182,
+                <<"Queued">>,
+                <<"qt">>,
+                [{<<"Alert-Info">>, Alert}],
+                <<>>
+            )
+        ),
+        timer:sleep(80),
+        send(Sock, Src, resp(Inv, 486, <<"Busy Here">>, <<"qt">>, [], <<>>))
+    end),
+    caller(fun(Sock) ->
+        send(Sock, EP, req(<<"INVITE">>, <<"sip:bob@127.0.0.1">>, Sock, #{})),
+        P182 = recv_status(Sock, 182),
+        Test ! {alert_info, hdr(<<"alert-info">>, P182)},
+        _ = recv_status(Sock, 486)
+    end),
+    ok = expect({alert_info, Alert}).
 
 %% A response echoing the request; adds ToTag unless the request has one
 %% (`keep' leaves To as it is).

@@ -39,8 +39,7 @@ handle_event({request, TxnH, undefined, Meta, Raw}, S) ->
 handle_event({request, TxnH, LegH, Meta, Raw}, S) ->
     %% in-dialog request: route to the owning dialog fsm
     ok = chappe_sip_metrics:request(in, maps:get(method, Meta, undefined)),
-    _ = indialog(TxnH, LegH, Meta, Raw, S),
-    S;
+    indialog(TxnH, LegH, Meta, Raw, S);
 handle_event({ack, LegH, Raw}, S) ->
     _ =
         to_owner(LegH, {chappe_sip_ack, LegH, Raw}, S) orelse
@@ -57,7 +56,7 @@ handle_event({cancel, TxnH, Raw}, S) ->
     Req = cancel_req(Raw),
     _ = to_owner(TxnH, {chappe_sip_cancel, TxnH, Req}, S),
     cancelled(TxnH, Req, S),
-    S;
+    drop_cancelled_dialog_txn(TxnH, S);
 handle_event({flow_lost, Legs}, S) ->
     %% a WS connection closed: the dialogs bound to it are gone
     _ = [to_owner(L, {chappe_sip_flow_lost, L}, S) || L <- Legs],
@@ -97,9 +96,34 @@ to_owner(H, Msg, #state{handles = HM}) ->
             false
     end.
 
-indialog(TxnH, LegH, Meta, Raw, S) ->
-    to_owner(LegH, {chappe_sip_indialog, LegH, TxnH, Meta, Raw}, S) orelse
-        no_leg(TxnH, Meta, S).
+indialog(TxnH, LegH, Meta, Raw, #state{handles = HM} = S) ->
+    case HM of
+        #{LegH := Pid} ->
+            Pid ! {chappe_sip_indialog, LegH, TxnH, Meta, Raw},
+            track_indialog_invite(TxnH, Pid, Meta, S);
+        _ ->
+            _ = no_leg(TxnH, Meta, S),
+            S
+    end.
+
+%% Route CANCEL and PRACK for an in-dialog re-INVITE to its dialog fsm
+%% (RFC 6141 3.8). Removed when the re-INVITE finishes or is cancelled.
+track_indialog_invite(TxnH, Pid, #{method := <<"INVITE">>}, S) ->
+    S#state{handles = (S#state.handles)#{TxnH => Pid}};
+track_indialog_invite(_TxnH, _Pid, _Meta, S) ->
+    S.
+
+drop_cancelled_dialog_txn(
+    TxnH, #state{handles = HM, dialogs = Dlgs, early_uas = Early} = S
+) ->
+    case HM of
+        #{TxnH := Pid} when
+            is_map_key(Pid, Dlgs), not is_map_key(TxnH, Early)
+        ->
+            S#state{handles = maps:remove(TxnH, HM)};
+        _ ->
+            S
+    end.
 
 %% in-dialog request for a dialog we no longer have: RFC 3261 12.2.2
 %% answers 481 rather than letting it time out (an ACK has no response, so

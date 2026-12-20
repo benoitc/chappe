@@ -8,6 +8,20 @@ says how apps are released.
 
 ### Fixed
 
+- Dialog re-INVITE and target-refresh handling (`chappe_sip_dialog_fsm`,
+  `chappe_sip_dialog_offer`, `chappe_sip_dialog_route`,
+  `chappe_sip_dialog_out`, `chappe_sip_dialog_st`, `chappe_sip_dialog_sub`,
+  `chappe_sip_uac_early`, `chappe_sip_engine_events`) now follows RFC 6141
+  Sections 3.8, 4.6, 4.7, 4.9, and 5.4: refreshes `remote_target` across all
+  five target-refresh methods (`INVITE`, `UPDATE`, `SUBSCRIBE`, `NOTIFY`,
+  `REFER`) including session-timer refreshes and subscription refreshes,
+  commits incoming and outgoing target refreshes on reliable 1xx responses
+  without reverting on a later error response, leaves `remote_target`
+  unchanged on unreliable 1xx responses (including existing early dialogs),
+  routes `CANCEL` of claimed in-dialog re-INVITEs to the dialog FSM so
+  pending server re-INVITE state is cleared, and suppresses Timer H teardown
+  when a higher-CSeq re-INVITE supersedes a target-changing re-INVITE whose
+  2xx was never ACKed.
 - SIP message body and multipart MIME handling (`chappe_sip_multipart`,
   `chappe_sip_request_worker`, `chappe_sip_dialog_route`,
   `chappe_sip_uac_sdp`, `chappe_sip_b2b`) now follows RFC 5621 Sections

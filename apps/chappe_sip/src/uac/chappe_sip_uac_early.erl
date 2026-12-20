@@ -29,12 +29,14 @@ early_dialog(Status, Msg, #data{method = <<"INVITE">>} = D) when Status > 100 ->
                 {maps:find(Tag, D#data.early), lists:member(Tag, D#data.byed)}
             of
                 {{ok, Dialog}, _} ->
+                    DPid = chappe_sip_dialog:pid(Dialog),
                     Body = chappe_sip_msg:body(Msg),
                     _ =
                         Body =/= <<>> andalso
-                            gen_statem:cast(
-                                chappe_sip_dialog:pid(Dialog), {early_sdp, Body}
-                            ),
+                            gen_statem:cast(DPid, {early_sdp, Body}),
+                    %% RFC 6141 4.7 and 4.9: only a reliable provisional
+                    %% refreshes an existing early dialog's remote target
+                    _ = maybe_early_target(Status, Msg, DPid),
                     D;
                 {error, true} ->
                     D;
@@ -44,6 +46,24 @@ early_dialog(Status, Msg, #data{method = <<"INVITE">>} = D) when Status > 100 ->
     end;
 early_dialog(_Status, _Msg, D) ->
     D.
+
+maybe_early_target(Status, Msg, DPid) ->
+    case reliable_rseq(Status, Msg) of
+        undefined ->
+            ok;
+        _RSeq ->
+            case chappe_sip_msg:get(<<"contact">>, Msg) of
+                undefined ->
+                    ok;
+                Contact ->
+                    case chappe_sip_hdr:name_addr(Contact) of
+                        {ok, #{uri := Uri}} ->
+                            gen_statem:cast(DPid, {early_target, Uri});
+                        _ ->
+                            ok
+                    end
+            end
+    end.
 
 start_early(Tag, Msg, D) ->
     Args = (dialog_args(Msg, undefined, D))#{

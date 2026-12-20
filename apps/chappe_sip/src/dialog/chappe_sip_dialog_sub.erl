@@ -66,9 +66,11 @@ refresh(TxnH, Req, #data{sub = #{max := Max, min := Min}} = D) ->
             refreshed(TxnH, Granted, {refreshed, Granted}, Req, D)
     end.
 
-%% the 200 to a refresh, the owner told, the expiry re-armed
-refreshed(TxnH, Expires, Event, Req, #data{sub = Sub} = D) ->
-    ok = refresh_respond(TxnH, Expires, D),
+%% the 200 to a refresh, the owner told, the remote target and expiry updated
+%% (RFC 6665 4.2.1, RFC 6141 4.6)
+refreshed(TxnH, Expires, Event, Req, #data{sub = Sub} = D0) ->
+    ok = refresh_respond(TxnH, Expires, D0),
+    D = chappe_sip_dialog_offer:new_target(chappe_sip_req:msg(Req), D0),
     chappe_sip_dialog_owner:notify4(D, Event, Req),
     Sub1 =
         case Event of
