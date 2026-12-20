@@ -57,7 +57,8 @@ parse_combined_audio_and_rtt_offer_test() ->
             redundancy => 2,
             cps => 25,
             dir => sendrecv,
-            mux => false
+            mux => false,
+            mux_only => false
         }},
         chappe_sip_rtt_sdp:parse_offer(?AUDIO_AND_RTT_SDP)
     ).
@@ -74,7 +75,8 @@ parse_plain_t140_without_red_test() ->
             redundancy => 0,
             cps => 30,
             dir => sendonly,
-            mux => false
+            mux => false,
+            mux_only => false
         }},
         chappe_sip_rtt_sdp:parse_offer(?PLAIN_T140_SDP)
     ).
@@ -110,7 +112,8 @@ build_answer_preserves_offer_pts_and_negotiates_caps_test() ->
             redundancy => 2,
             cps => 20,
             dir => sendrecv,
-            mux => false
+            mux => false,
+            mux_only => false
         }},
         chappe_sip_rtt_sdp:parse_offer(FullSdp)
     ),
@@ -137,4 +140,44 @@ build_answer_preserves_offer_pts_and_negotiates_caps_test() ->
     ?assertEqual(
         [<<"m=text 0 RTP/AVP 98">>],
         chappe_sip_rtt_sdp:build_section(#{port => 0, t140_pt => 98})
+    ).
+
+%% RFC 8035 3.1 & RFC 8858 4.2-4.3: m=text offer with a=rtcp-mux-only is
+%% answered with a=rtcp-mux (never a=rtcp-mux-only) when local supports mux,
+%% and rejected with port 0 when local does not or when a=rtcp-mux is absent.
+%% req: R8035-01 R8858-01 R8858-02
+rfc8858_rtt_rtcp_mux_only_test() ->
+    MuxOnlySdp = <<
+        "v=0\r\no=bob 1 1 IN IP4 198.51.100.20\r\ns=-\r\n"
+        "c=IN IP4 198.51.100.20\r\nt=0 0\r\n"
+        "m=text 42000 RTP/AVP 98\r\n"
+        "a=rtpmap:98 t140/1000\r\n"
+        "a=rtcp-mux\r\na=rtcp-mux-only\r\n"
+    >>,
+    {ok, Offer} = chappe_sip_rtt_sdp:parse_offer(MuxOnlySdp),
+    ?assertEqual(true, maps:get(mux, Offer)),
+    ?assertEqual(true, maps:get(mux_only, Offer)),
+    %% Local does NOT support mux -> rejected with port 0
+    ?assertEqual(
+        [<<"m=text 0 RTP/AVP 98">>],
+        chappe_sip_rtt_sdp:build_answer(Offer, #{port => 52000})
+    ),
+    %% Local supports mux -> answered with a=rtcp-mux and NO a=rtcp-mux-only
+    AnsMux = chappe_sip_rtt_sdp:build_answer(Offer, #{
+        port => 52000, mux => true
+    }),
+    ?assert(lists:member(<<"a=rtcp-mux">>, AnsMux)),
+    ?assertNot(lists:member(<<"a=rtcp-mux-only">>, AnsMux)),
+    %% Non-mux offer answered with mux => true MUST NOT emit a=rtcp-mux (RFC 8035)
+    {ok, PlainOffer} = chappe_sip_rtt_sdp:parse_offer(?PLAIN_T140_SDP),
+    AnsPlain = chappe_sip_rtt_sdp:build_answer(PlainOffer, #{
+        port => 52000, mux => true
+    }),
+    ?assertNot(lists:member(<<"a=rtcp-mux">>, AnsPlain)),
+    %% Malformed a=rtcp-mux-only without a=rtcp-mux -> rejected with port 0
+    BadSdp = binary:replace(MuxOnlySdp, <<"a=rtcp-mux\r\n">>, <<>>),
+    {ok, BadOffer} = chappe_sip_rtt_sdp:parse_offer(BadSdp),
+    ?assertEqual(
+        [<<"m=text 0 RTP/AVP 98">>],
+        chappe_sip_rtt_sdp:build_answer(BadOffer, #{port => 52000, mux => true})
     ).

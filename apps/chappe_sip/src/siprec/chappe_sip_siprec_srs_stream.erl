@@ -27,6 +27,8 @@
 %% the stream at index I of an offer: a receiver, or port 0 past
 %% max_streams or when it cannot be taken; an offer on hold (c=0.0.0.0)
 %% learns its source
+take(_I, [M | _], {_Remote, _Dir, bad_mux_only, _Fam}, _Ctx) ->
+    {rejected(M), undefined};
 take(I, Sec, {hold, Dir, Rtcp, Fam}, Ctx) ->
     take(I, Sec, {undefined, Dir, Rtcp, Fam}, Ctx);
 take(
@@ -82,6 +84,11 @@ offer(Sess, Sec, Opts) ->
 %% the port above its RTP (RFC 3605); a source learned or on hold has no
 %% address to compare it with, and gets its reports where its RTCP comes
 %% from
+rtcp_of(#{mux_only := true} = M, _Remote) when
+    not is_map_key(mux, M)
+->
+    %% RFC 8858 4.2: a=rtcp-mux-only without a=rtcp-mux is malformed
+    bad_mux_only;
 rtcp_of(#{mux := true}, _Remote) ->
     mux;
 rtcp_of(_M, {learn, _Where}) ->
@@ -142,15 +149,17 @@ kept(
     #{opts := Opts, ip := Ip} = Ctx
 ) ->
     #{codec := #{rate := Rate}} = S,
-    case {family_ok(Fam, Ip), m_line(M)} of
-        {false, _} ->
+    case {family_ok(Fam, Ip), Wanted =/= bad_mux_only, m_line(M)} of
+        {false, _, _} ->
             stopped(Pid, M);
-        {true, {_, 0, _, _}} ->
+        {_, false, _} ->
             stopped(Pid, M);
-        {true, {<<"audio">>, _, Proto, _Fmts}} ->
+        {true, true, {_, 0, _, _}} ->
+            stopped(Pid, M);
+        {true, true, {<<"audio">>, _, Proto, _Fmts}} ->
             case
                 {
-                    select(Sec, Opts),
+                    select(Sec, Opts#{rtcp => Wanted}),
                     sdes(Proto) andalso keys_refused(Opts),
                     rtcp_moved(Rtcp, Wanted, Remote, Had)
                 }
@@ -244,8 +253,9 @@ is_codecs(_) ->
 %% receiver its rtpmap, G.711 ones too, so a process sink that asked for
 %% L16 hears the format of each stream, whatever its codec; one that did
 %% not keeps the receiver's default (PCMU, PCMA, no format message).
-select(Sec, #{codecs := Codecs}) ->
-    first(Codecs, Codecs, offered(Sec)).
+select(Sec, #{codecs := Codecs} = Opts) ->
+    Mux = maps:get(rtcp, Opts, undefined) =:= mux,
+    first(Codecs, Codecs, offered(Sec, Mux)).
 
 first([], _Codecs, _Offered) ->
     none;
@@ -291,25 +301,31 @@ g711_map(false) -> default.
 
 %% the formats of a section the server can take, in its order, with their
 %% codec (chappe_sip_sdp:formats/1): G.711 on its static payload type (RFC
-%% 3551 6), L16 mono by its a=rtpmap (RFC 3551 4.5.11)
-offered(Sec) ->
+%% 3551 6), L16 mono by its a=rtpmap (RFC 3551 4.5.11). Under a=rtcp-mux,
+%% payload types 64..95 are excluded (RFC 5761 4).
+offered(Sec, Mux) ->
     [
         {F, C}
      || {F, Codec} <- chappe_sip_sdp:formats(Sec),
-        C <- [codec_of(F, Codec)],
+        C <- [codec_of(F, Codec, Mux)],
         C =/= undefined
     ].
 
-codec_of(<<"0">>, {<<"pcmu">>, 8000, 1}) ->
+codec_of(<<"0">>, {<<"pcmu">>, 8000, 1}, _Mux) ->
     pcmu;
-codec_of(<<"8">>, {<<"pcma">>, 8000, 1}) ->
+codec_of(<<"8">>, {<<"pcma">>, 8000, 1}, _Mux) ->
     pcma;
-codec_of(F, {<<"l16">>, Rate, 1}) when Rate > 0 ->
+codec_of(F, {<<"l16">>, Rate, 1}, Mux) when Rate > 0 ->
     case chappe_sip_lib:to_int(F, -1) of
-        Pt when Pt >= 0, Pt =< 127 -> {l16, Rate};
-        _ -> undefined
+        Pt when Pt >= 0, Pt =< 127 ->
+            case Mux andalso chappe_sip_sdp:rtcp_mux_conflict(Pt) of
+                true -> undefined;
+                false -> {l16, Rate}
+            end;
+        _ ->
+            undefined
     end;
-codec_of(_F, _Codec) ->
+codec_of(_F, _Codec, _Mux) ->
     undefined.
 
 %% a profile keyed with SDES (RFC 7866 12.2)

@@ -18,7 +18,8 @@
     redundancy := 0..5,
     cps := pos_integer(),
     dir := sendrecv | sendonly | recvonly | inactive,
-    mux := boolean()
+    mux := boolean(),
+    mux_only := boolean()
 }.
 
 %% Whether Sdp carries a live (`port =/= 0') `m=text' stream offering T.140.
@@ -75,6 +76,10 @@ build_section(#{port := Port} = Opts) ->
         <<"a=fmtp:", T140/binary, " cps=", (integer_to_binary(Cps))/binary>>,
     T140Map = <<"a=rtpmap:", T140/binary, " t140/1000">>,
     DirLine = <<"a=", Dir/binary>>,
+    MuxLines = mux_lines(
+        is_true(maps:get(mux, Opts, false)),
+        is_true(maps:get(mux_only, Opts, false))
+    ),
     case RedPt of
         undefined ->
             [
@@ -83,6 +88,7 @@ build_section(#{port := Port} = Opts) ->
                 T140Map,
                 CpsLine,
                 DirLine
+                | MuxLines
             ];
         _ ->
             RedBin = integer_to_binary(RedPt),
@@ -97,12 +103,23 @@ build_section(#{port := Port} = Opts) ->
                 <<"a=fmtp:", RedBin/binary, " ", Fmtp/binary>>,
                 CpsLine,
                 DirLine
+                | MuxLines
             ]
     end.
 
+mux_lines(true, true) -> [<<"a=rtcp-mux">>, <<"a=rtcp-mux-only">>];
+mux_lines(true, false) -> [<<"a=rtcp-mux">>];
+mux_lines(false, _) -> [].
+
+is_true(true) -> true;
+is_true(_) -> false.
+
 %% Negotiate an `m=text' SDP answer against an incoming Offer, answering with
-%% LocalPort (and optional `cps', `redundancy', `dir' caps). Preserves the
-%% offerer's dynamic payload types for `t140' and `red' per RFC 3264 6.1.
+%% LocalPort (and optional `cps', `redundancy', `dir', `mux' caps). Preserves
+%% the offerer's dynamic payload types for `t140' and `red' per RFC 3264 6.1.
+%% Emits a=rtcp-mux only when both offer and local accept it (RFC 8035 3.1),
+%% never emits a=rtcp-mux-only in answers, and rejects an a=rtcp-mux-only
+%% offer with port 0 when RTCP mux is not accepted (RFC 8858 4.2, 4.3).
 -spec build_answer(offer(), map()) -> [binary()].
 build_answer(
     #{
@@ -112,27 +129,36 @@ build_answer(
         redundancy := OfferRed,
         cps := OfferCps,
         dir := OfferDir
-    },
+    } = Offer,
     #{port := Port} = LocalOpts
 ) ->
-    UseRed =
-        case {OfferRedPt, maps:get(red, LocalOpts, true)} of
-            {undefined, _} -> undefined;
-            {_, false} -> undefined;
-            {RPt, true} -> RPt
-        end,
-    Red = min(OfferRed, maps:get(redundancy, LocalOpts, 2)),
-    Cps = min(OfferCps, maps:get(cps, LocalOpts, 30)),
-    Dir = maps:get(dir, LocalOpts, answer_dir(OfferDir)),
-    build_section(#{
-        port => Port,
-        proto => Proto,
-        t140_pt => T140Pt,
-        red_pt => UseRed,
-        redundancy => Red,
-        cps => Cps,
-        dir => Dir
-    }).
+    OfferMux = is_true(maps:get(mux, Offer, false)),
+    OfferMuxOnly = is_true(maps:get(mux_only, Offer, false)),
+    UseMux = OfferMux andalso is_true(maps:get(mux, LocalOpts, false)),
+    case OfferMuxOnly andalso (not OfferMux orelse not UseMux) of
+        true ->
+            build_section(#{port => 0, proto => Proto, t140_pt => T140Pt});
+        false ->
+            UseRed =
+                case {OfferRedPt, maps:get(red, LocalOpts, true)} of
+                    {undefined, _} -> undefined;
+                    {_, false} -> undefined;
+                    {RPt, true} -> RPt
+                end,
+            Red = min(OfferRed, maps:get(redundancy, LocalOpts, 2)),
+            Cps = min(OfferCps, maps:get(cps, LocalOpts, 30)),
+            Dir = maps:get(dir, LocalOpts, answer_dir(OfferDir)),
+            build_section(#{
+                port => Port,
+                proto => Proto,
+                t140_pt => T140Pt,
+                red_pt => UseRed,
+                redundancy => Red,
+                cps => Cps,
+                dir => Dir,
+                mux => UseMux
+            })
+    end.
 
 %% ---- internal ----
 
@@ -163,7 +189,8 @@ build_parsed(M, Ip, Port, Proto, Dir) ->
                 redundancy => Red,
                 cps => Cps,
                 dir => Dir,
-                mux => maps:get(mux, M, false)
+                mux => maps:get(mux, M, false),
+                mux_only => maps:get(mux_only, M, false)
             }};
         error ->
             {error, no_rtt}

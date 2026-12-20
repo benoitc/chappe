@@ -600,3 +600,38 @@ rfc6157_addrtype_and_invalid_test() ->
         "c=IN IP4 192.0.2.1\r\nt=0 0\r\nm=audio 0 RTP/AVP 0\r\n"
     >>,
     ?assert(chappe_sip_sdp:families_match(V6, V4Refused)).
+
+%% RFC 5761 4, RFC 8858: exact parsing of a=rtcp-mux vs a=rtcp-mux-only
+%% (never prefix-matching a=rtcp-mux-only as a=rtcp-mux), and PT 64..95
+%% conflict predicate.
+%% req: R8858-01 R5761-5.1.1-3
+rfc8858_parse_rtcp_mux_only_test() ->
+    Only = sdp(<<"192.0.2.1">>, <<"RTP/AVP">>, [<<"a=rtcp-mux-only">>]),
+    {_, [MOnly]} = chappe_sip_sdp:parse(Only),
+    ?assertEqual(false, maps:get(mux, MOnly, false)),
+    ?assertEqual(true, maps:get(mux_only, MOnly, false)),
+    Both = sdp(
+        <<"192.0.2.1">>, <<"RTP/AVP">>, [
+            <<"a=rtcp-mux">>, <<"a=rtcp-mux-only">>
+        ]
+    ),
+    {_, [MBoth]} = chappe_sip_sdp:parse(Both),
+    ?assertEqual(true, maps:get(mux, MBoth, false)),
+    ?assertEqual(true, maps:get(mux_only, MBoth, false)),
+    %% Unknown prefix a=rtcp-mux-ext is ignored
+    Ext = sdp(<<"192.0.2.1">>, <<"RTP/AVP">>, [<<"a=rtcp-mux-ext">>]),
+    {_, [MExt]} = chappe_sip_sdp:parse(Ext),
+    ?assertEqual(false, maps:get(mux, MExt, false)),
+    ?assertEqual(false, maps:get(mux_only, MExt, false)),
+    %% RFC 5761 4: PTs 64..95 conflict with RTCP, 0..63 and 96..127 do not
+    ?assertNot(chappe_sip_sdp:rtcp_mux_conflict(63)),
+    ?assert(chappe_sip_sdp:rtcp_mux_conflict(64)),
+    ?assert(chappe_sip_sdp:rtcp_mux_conflict(72)),
+    ?assert(chappe_sip_sdp:rtcp_mux_conflict(95)),
+    ?assertNot(chappe_sip_sdp:rtcp_mux_conflict(96)),
+    %% SRS stream rejects malformed a=rtcp-mux-only without a=rtcp-mux
+    {Sess, [Sec]} = chappe_sip_sdp:sections(Only),
+    ?assertMatch(
+        {_, _, bad_mux_only, ip4},
+        chappe_sip_siprec_srs_stream:offer(Sess, Sec, #{})
+    ).

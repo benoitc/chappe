@@ -1020,6 +1020,7 @@ conference_dtmf(_Config) ->
 %% RFC 3605: a media-level a=rtcp names the RTCP port, and maybe the
 %% address, the leg reports to; a session-level one is not an a=rtcp at
 %% all, and with rtcp-mux RTCP stays on the RTP port.
+%% req: R8035-01 R8858-01 R8858-03
 conference_rtcp_port(_Config) ->
     Room = room(),
     Sdp = fun(Sess, Media) ->
@@ -1044,14 +1045,36 @@ conference_rtcp_port(_Config) ->
     ?assertMatch(#{rtcp_remote := undefined}, Leg(S3)),
     S4 = Join(Sdp(<<>>, <<"a=rtcp-mux\r\na=rtcp:4000\r\n">>)),
     ?assertMatch(#{rtcp_remote := undefined}, Leg(S4)),
-    %% the answer to the mixer's offer can carry one too
+    %% the answer to the mixer's offer can carry one too (fallback to pair)
     {ok, S5} = conf_session(),
     {ok, _} = chappe_sip_media:conference(S5, Room, #{}),
     ok = chappe_sip_media:set_remote(
         S5, Sdp(<<>>, <<"a=rtcp:5017 IN IP4 10.1.2.4\r\n">>)
     ),
-    ?assertMatch(#{rtcp_remote := {{10, 1, 2, 4}, 5017}}, Leg(S5)),
-    [ok = chappe_sip_media:leave(S) || S <- [S1, S2, S3, S4, S5]].
+    ?assertMatch(
+        #{rtcp := pair, rtcp_remote := {{10, 1, 2, 4}, 5017}}, Leg(S5)
+    ),
+    %% RFC 8858 4.2 & 4.4: exclusive mux_only offer emits a=rtcp-mux +
+    %% a=rtcp-mux-only and refuses a non-mux answer
+    {ok, S6} = conf_session(),
+    {ok, Off6} = chappe_sip_media:conference(S6, Room, #{mux_only => true}),
+    ?assertNotEqual(nomatch, binary:match(Off6, <<"a=rtcp-mux\r\n">>)),
+    ?assertNotEqual(nomatch, binary:match(Off6, <<"a=rtcp-mux-only\r\n">>)),
+    ?assertEqual(
+        {error, rtcp_mux_required},
+        chappe_sip_media:set_remote(S6, Sdp(<<>>, <<>>))
+    ),
+    ok = chappe_sip_media:set_remote(S6, Sdp(<<>>, <<"a=rtcp-mux\r\n">>)),
+    ?assertMatch(#{rtcp := mux}, Leg(S6)),
+    %% RFC 8035 3.1: non-mux offer refuses an unsolicited a=rtcp-mux answer
+    {ok, S7} = conf_session(),
+    {ok, Off7} = chappe_sip_media:conference(S7, Room, #{mux => false}),
+    ?assertEqual(nomatch, binary:match(Off7, <<"a=rtcp-mux">>)),
+    ?assertEqual(
+        {error, unsolicited_rtcp_mux},
+        chappe_sip_media:set_remote(S7, Sdp(<<>>, <<"a=rtcp-mux\r\n">>))
+    ),
+    [ok = chappe_sip_media:leave(S) || S <- [S1, S2, S3, S4, S5, S6, S7]].
 
 %% SDP directions: the leg does what the far end asked, seen from the
 %% room (an offer that only sends gets a leg the room only takes from,
