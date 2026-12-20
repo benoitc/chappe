@@ -23,6 +23,7 @@
     binary_frame_out/1,
     missing_header_400/1,
     rfc5954_bad_request_uri_400/1,
+    non_invite_rfc4320_ws/1,
     content_length_checked/1,
     record_route_mirrored/1,
     received_rport/1,
@@ -70,6 +71,7 @@ all() ->
         binary_frame_out,
         missing_header_400,
         rfc5954_bad_request_uri_400,
+        non_invite_rfc4320_ws,
         content_length_checked,
         record_route_mirrored,
         received_rport,
@@ -1183,6 +1185,53 @@ rfc5954_bad_request_uri_400(_Config) ->
     ws:send(C, {text, Req(<<"sip:bob@[2001:db8::9:01]">>, <<"z9hG4bKv6c">>)}),
     _ = recv_ws(200),
     ws:close(C, 1000).
+
+%% RFC 4320 4.1 & 4.2 over WS: rejects 180 and 408 on non-INVITE, allows
+%% immediate 100 on reliable transport, and emits automatic 100 Trying when
+%% Timer E reaches T2 without a response.
+%% req: R4320-01 R4320-03 R4320-04
+non_invite_rfc4320_ws(_Config) ->
+    EP = pick(),
+    WP = pick(),
+    ok = chappe_sip:start(#{
+        contact => <<"sip:127.0.0.1:", (integer_to_binary(EP))/binary>>,
+        ws => #{port => WP},
+        sip_t1 => 50,
+        sip_t2 => 400
+    }),
+    Test = self(),
+    ok = chappe_sip:options(fun(Req, Res) ->
+        case chappe_sip_msg:call_id(chappe_sip_req:msg(Req)) of
+            <<"ws4320-auto@ct">> ->
+                R180 = chappe_sip_res:send(Res, 180, #{}),
+                R408 = chappe_sip_res:send(Res, 408, #{}),
+                Test ! {ws_checks, R180, R408},
+                timer:sleep(550),
+                ok = chappe_sip_res:send(Res, 200, #{});
+            <<"ws4320-early@ct">> ->
+                ok = chappe_sip_res:send(Res, 100, #{}),
+                ok = chappe_sip_res:send(Res, 200, #{})
+        end
+    end),
+    C = connect(WP),
+    ws:send(
+        C, {text, options_req(<<"ws4320-auto@ct">>, <<"z9hG4bK4320a">>, <<>>)}
+    ),
+    receive
+        {ws_checks, {error, non_invite_provisional}, {error, non_invite_408}} ->
+            ok
+    after 3000 -> ct:fail(no_ws_checks)
+    end,
+    _ = recv_ws(100),
+    _ = recv_ws(200),
+    ws:send(
+        C, {text, options_req(<<"ws4320-early@ct">>, <<"z9hG4bK4320b">>, <<>>)}
+    ),
+    _ = recv_ws(100),
+    _ = recv_ws(200),
+    ws:close(C, 1000),
+    ok = chappe_sip_config:set_t1(500),
+    ok = chappe_sip_config:set_t2(4000).
 
 %% an INVITE the test originates to the WS UA bob (the transport adds Via)
 out_invite(CallId) ->

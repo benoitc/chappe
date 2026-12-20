@@ -189,10 +189,15 @@ handle_call({respond, TxnH, Status, Reason, Hdrs, Body, ToTag, Rel}, _From, S) -
     end;
 handle_call({relay, TxnH, Status, Raw}, _From, S) ->
     case chappe_sip_ws_txn:proceeding(TxnH, S) of
-        {ok, #{flow := Flow} = T} ->
-            case chappe_sip_ws_txn:send(Flow, Raw, S) of
-                ok -> {reply, ok, sent(TxnH, T, Status, Raw, false, S)};
-                Err -> {reply, Err, S}
+        {ok, #{flow := Flow, method := Method} = T} ->
+            case chappe_sip_ws_txn:check_status(Method, Status) of
+                ok ->
+                    case chappe_sip_ws_txn:send(Flow, Raw, S) of
+                        ok -> {reply, ok, sent(TxnH, T, Status, Raw, false, S)};
+                        Err -> {reply, Err, S}
+                    end;
+                Err ->
+                    {reply, Err, S}
             end;
         Err ->
             {reply, Err, S}
@@ -220,7 +225,7 @@ handle_call(_Req, _From, S) ->
 -spec handle_cast(term(), #state{}) ->
     {noreply, #state{}}.
 handle_cast({incoming, Flow, Raw}, S) ->
-    case drop_incoming(Raw) of
+    case chappe_sip_ws_txn:drop_incoming(Raw) of
         true ->
             % oversize frame or transport saturated: drop
             {noreply, S};
@@ -265,6 +270,9 @@ handle_info({timeout, TRef, {ctxn_c, TxnH}}, S) ->
 handle_info({timeout, TRef, {stxn, TxnH}}, S) ->
     Fired = chappe_sip_ws_txn:fired(TxnH, timer, TRef, S#state.stxn),
     {noreply, timer_stxn(TxnH, Fired, S)};
+handle_info({timeout, TRef, {stxn_100, TxnH}}, S) ->
+    Fired = chappe_sip_ws_txn:fired(TxnH, t100, TRef, S#state.stxn),
+    {noreply, timer_stxn_100(TxnH, Fired, S)};
 handle_info({timeout, TRef, {progress, TxnH}}, S) ->
     Fired = chappe_sip_ws_txn:fired(TxnH, progress, TRef, S#state.stxn),
     {noreply, timer_progress(TxnH, Fired, S)};
@@ -289,6 +297,17 @@ timer_stxn(TxnH, {ok, _T}, S) ->
 timer_stxn(_TxnH, stale, S) ->
     S.
 
+%% RFC 4320 4.1: send 100 Trying to an unanswered non-INVITE once Timer E
+%% reaches T2.
+timer_stxn_100(TxnH, {ok, #{state := proceeding, last := undefined} = T}, S) ->
+    send_100(TxnH, maps:remove(t100, T), S);
+timer_stxn_100(_TxnH, _Fired, S) ->
+    S.
+
+send_100(TxnH, T, S) ->
+    {_, S1} = respond_txn(TxnH, T, {100, <<>>, <<>>, <<>>, <<>>, false}, S),
+    S1.
+
 timer_progress(TxnH, {ok, #{state := proceeding, flow := Flow} = T}, S) ->
     %% RFC 3261 13.3.1.1: the last non-100 provisional, once more
     _ = chappe_sip_ws_txn:send(Flow, maps:get(last, T), S),
@@ -309,17 +328,6 @@ timer_ack_wait(_Key, stale, S) ->
     S.
 
 %% ---- inbound routing ----
-
-%% Shed an inbound frame that is oversize, or has arrived while the transport
-%% mailbox is already saturated (a flood of frames must not grow it without
-%% bound). The mailbox check is cheap and covers all pending messages.
-drop_incoming(Raw) ->
-    byte_size(Raw) > chappe_sip_config:get(max_message_size) orelse
-        mailbox_saturated().
-
-mailbox_saturated() ->
-    {message_queue_len, N} = process_info(self(), message_queue_len),
-    N >= chappe_sip_config:get(ws_transport_max_mailbox).
 
 %% Parse and route one inbound frame. A malformed or unroutable frame never
 %% takes the (singleton) transport down: an unauthenticated peer must not be
@@ -361,7 +369,7 @@ check_in(Flow, Msg, Raw, S) ->
             route_in(Flow, Msg, Raw, S);
         {Why, request} ->
             %% RFC 3261 8.2.2 / 18.3: answer what cannot be processed
-            reply(Flow, Msg, 400, Why, S),
+            chappe_sip_ws_txn:reply(Flow, Msg, 400, Why, S),
             S;
         {_, response} ->
             S
@@ -445,11 +453,7 @@ new_server_txn(Flow, Msg, Raw, Branch, Method, S) ->
         case Method of
             <<"INVITE">> ->
                 %% RFC 3261 17.2.1: 100 Trying for a new INVITE transaction
-                T = maps:get(TxnH, S1#state.stxn),
-                {_, S3} = respond_txn(
-                    TxnH, T, {100, <<>>, <<>>, <<>>, <<>>, false}, S1
-                ),
-                S3;
+                send_100(TxnH, maps:get(TxnH, S1#state.stxn), S1);
             _ ->
                 S1
         end,
@@ -498,12 +502,12 @@ route_ack(Flow, Msg, Raw, Branch, S) ->
 route_cancel(Flow, Msg, Branch, S) ->
     case chappe_sip_ws_txn:find_cancelled(Flow, Branch, S) of
         undefined ->
-            reply(Flow, Msg, 481, <<>>, S),
+            chappe_sip_ws_txn:reply(Flow, Msg, 481, <<>>, S),
             S;
         {InvTxnH, #{method := <<"INVITE">>, state := proceeding} = T} ->
             %% 9.2: the 200 and the 487 carry the same To-tag
             {Tag, T1} = chappe_sip_ws_txn:local_tag(<<>>, 487, T),
-            reply(Flow, Msg, 200, <<>>, Tag, S),
+            chappe_sip_ws_txn:reply(Flow, Msg, 200, <<>>, Tag, S),
             chappe_sip_ws_txn:engine_event(
                 {cancel, InvTxnH, iolist_to_binary(chappe_sip_msg:encode(Msg))}
             ),
@@ -513,7 +517,9 @@ route_cancel(Flow, Msg, Branch, S) ->
             S1;
         {_TxnH, T} ->
             %% a final already went out (or not an INVITE): no effect
-            reply(Flow, Msg, 200, <<>>, maps:get(tag, T, <<>>), S),
+            chappe_sip_ws_txn:reply(
+                Flow, Msg, 200, <<>>, maps:get(tag, T, <<>>), S
+            ),
             S
     end.
 
@@ -528,11 +534,11 @@ route_prack(Flow, Msg, Raw, Branch, S) ->
                 {ok, InvH, T} ->
                     prack_matched(Flow, Msg, Raw, Branch, InvH, T, RSeq, S);
                 error ->
-                    reply(Flow, Msg, 481, <<>>, S),
+                    chappe_sip_ws_txn:reply(Flow, Msg, 481, <<>>, S),
                     S
             end;
         error ->
-            reply(Flow, Msg, 400, <<"Missing RAck">>, S),
+            chappe_sip_ws_txn:reply(Flow, Msg, 400, <<"Missing RAck">>, S),
             S
     end.
 
@@ -552,7 +558,7 @@ prack_matched(Flow, Msg, Raw, Branch, InvH, T, RSeq, S) ->
             S2;
         false ->
             %% the answer to the offer of our reliable 1xx, or no body
-            reply(Flow, Msg, 200, <<>>, S1),
+            chappe_sip_ws_txn:reply(Flow, Msg, 200, <<>>, S1),
             T2 =
                 case HasBody of
                     true -> T1#{rel_offer => 2};
@@ -564,8 +570,20 @@ prack_matched(Flow, Msg, Raw, Branch, InvH, T, RSeq, S) ->
 
 %% ---- server transaction responses ----
 
-respond_txn(TxnH, T, {Status, Reason, Hdrs, Body, ToTag0, Rel}, S) ->
+respond_txn(
+    TxnH, #{method := Method} = T, {Status, _, _, _, _, _} = Spec, S
+) ->
+    case chappe_sip_ws_txn:check_status(Method, Status) of
+        {error, _} = Err -> {Err, S};
+        ok -> do_respond_txn(TxnH, T, Spec, S)
+    end.
+
+do_respond_txn(
+    TxnH,
     #{flow := Flow, msg := Msg} = T,
+    {Status, Reason, Hdrs, Body, ToTag0, Rel},
+    S
+) ->
     {Tag, T1} = chappe_sip_ws_txn:local_tag(ToTag0, Status, T),
     case chappe_sip_ws_txn:reliable(Rel, Status, Body, T1) of
         {error, _} = Err ->
@@ -598,7 +616,10 @@ sent(TxnH, #{method := <<"INVITE">>} = T, Status, Raw, _AckWait, S) when
         TxnH, chappe_sip_ws_txn:arm_progress(TxnH, T#{last => Raw}), S
     );
 sent(TxnH, T, Status, Raw, _AckWait, S) when Status < 200 ->
-    chappe_sip_ws_txn:put_stxn(TxnH, T#{last => Raw}, S);
+    chappe_sip_ws_txn:cancel_timer(maps:get(t100, T, undefined)),
+    chappe_sip_ws_txn:put_stxn(
+        TxnH, maps:remove(t100, T#{last => Raw}), S
+    );
 sent(TxnH, #{method := <<"INVITE">>} = T, Status, Raw, _AckWait, S) when
     Status >= 300
 ->
@@ -630,18 +651,6 @@ reap(TxnH, #{method := Method} = T, S) ->
         {ok, S1} -> S1;
         {_, S1} -> chappe_sip_ws_txn:drop_stxn(TxnH, S1)
     end.
-
-%% a stateless answer to a request that gets no transaction (400, 481, the
-%% 200 to a CANCEL or a PRACK)
-reply(Flow, Msg, Status, Reason, S) ->
-    reply(Flow, Msg, Status, Reason, <<>>, S).
-
-reply(Flow, Msg, Status, Reason, Tag, S) ->
-    Raw = chappe_sip_ws_msg:build_response(
-        Msg, Status, Reason, <<>>, <<>>, Tag, chappe_sip_ws_txn:peer_of(Flow, S)
-    ),
-    _ = chappe_sip_ws_txn:send(Flow, Raw, S),
-    ok.
 
 %% ---- connections ----
 

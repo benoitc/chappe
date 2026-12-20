@@ -93,7 +93,10 @@ route_indialog(TxnH, Req, #data{sub = undefined} = D) ->
                 Req,
                 %% neither method refreshes the session: its timer stays
                 chappe_sip_res:new(
-                    TxnH, chappe_sip_dialog_out:dialog_sender([], keep)
+                    TxnH,
+                    chappe_sip_dialog_out:dialog_sender([], keep),
+                    atomics:new(2, []),
+                    chappe_sip_req:meta(Req)
                 )
             ),
     case Routed of
@@ -181,7 +184,10 @@ dispatch_indialog(TxnH, Method, Req, Timer, D0) ->
 claim(TxnH, Method, Event, Req, {StHdrs, St}, D) ->
     Hdrs = StHdrs ++ chappe_sip_dialog_offer:refresh_contact(Method, D),
     Res = chappe_sip_res:new(
-        TxnH, chappe_sip_dialog_out:dialog_sender(Hdrs, St)
+        TxnH,
+        chappe_sip_dialog_out:dialog_sender(Hdrs, St),
+        atomics:new(2, []),
+        chappe_sip_req:meta(Req)
     ),
     chappe_sip_dialog_owner:notify(D, Event, Req, Res),
     {keep_state, chappe_sip_dialog_offer:track_claimed(Method, TxnH, Req, D)}.

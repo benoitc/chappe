@@ -488,7 +488,7 @@ handle_cast({destroy_leg, LegH}, S) ->
 handle_cast({finish_txn, TxnH}, S) ->
     {noreply, release(TxnH, fun chappe_sip_engine_backend:finish/3, S)};
 handle_cast({discard, TxnH}, S) ->
-    {noreply, discard_txn(TxnH, S)};
+    {noreply, chappe_sip_engine_handles:discard_txn(TxnH, S)};
 handle_cast(_Msg, S) ->
     {noreply, S}.
 
@@ -502,22 +502,6 @@ release(H, Op, #state{mod = Mod, engine = E, handles = HM} = S) ->
         false ->
             S
     end.
-
-discard_txn(TxnH, #state{mod = Mod, engine = E} = S) ->
-    _ =
-        case chappe_sip_ws:is_ws(TxnH) of
-            true ->
-                chappe_sip_engine_backend:finish(Mod, E, TxnH);
-            false when E =:= undefined ->
-                ok;
-            false ->
-                _ = chappe_sip_engine_backend:discard(Mod, E, TxnH),
-                %% a dropped request waits 64*T1 for the 408 that ends it
-                erlang:send_after(
-                    chappe_sip_config:t64(), self(), {discard_end, E, TxnH}
-                )
-        end,
-    S.
 
 handle_info(
     reestablish, #state{engine = undefined, engine_opts = Opts} = S
@@ -547,6 +531,11 @@ handle_info(
 ) ->
     _ = chappe_sip_engine_backend:discard_end(Mod, Engine, TxnH),
     {noreply, S};
+handle_info({non_invite_100, Engine, TxnH, FinalRef}, S) ->
+    ok = chappe_sip_engine_handles:send_non_invite_100(
+        Engine, TxnH, FinalRef, S
+    ),
+    {noreply, S};
 handle_info(_Info, S) ->
     {noreply, S}.
 
@@ -569,7 +558,7 @@ health_tick(#state{engine = Engine, mod = Mod, misses = M} = S) ->
 
 worker_deadline(Pid, #state{workers = W}) ->
     case W of
-        #{Pid := {_, TxnH, _, DTRef}} when DTRef =/= undefined ->
+        #{Pid := {_, TxnH, _, DTRef, _}} when DTRef =/= undefined ->
             logger:warning("chappe_sip: handler deadline expired for txn ~p", [
                 TxnH
             ]),
@@ -613,7 +602,9 @@ retry_start(Mod, Opts, Retries, Backoff) ->
 %% addresses and aliases, and T1, which the 64*T1 timers kept in Erlang
 %% follow (chappe_sip_config:t64/0)
 publish(Opts) ->
-    ok = chappe_sip_config:set_t1(maps:get(sip_t1, Opts, 500)),
+    T1 = maps:get(sip_t1, Opts, 500),
+    ok = chappe_sip_config:set_t1(T1),
+    ok = chappe_sip_config:set_t2(maps:get(sip_t2, Opts, max(4000, T1))),
     chappe_sip_binds:publish(Opts).
 
 engine_failed(#state{mod = Mod, engine = Engine} = S) ->
@@ -649,9 +640,10 @@ stack_down(#state{tref = TRef, workers = W} = S) ->
         end,
     %% engine state is gone; kill in-flight workers, nothing to answer
     maps:foreach(
-        fun(Pid, {MRef, _, _, DTRef}) ->
+        fun(Pid, {MRef, _, _, DTRef, T100Ref}) ->
             erlang:demonitor(MRef, [flush]),
             chappe_sip_engine_handles:cancel_deadline(DTRef),
+            chappe_sip_engine_handles:cancel_deadline(T100Ref),
             exit(Pid, kill)
         end,
         W
