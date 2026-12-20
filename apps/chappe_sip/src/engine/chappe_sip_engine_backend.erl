@@ -14,7 +14,9 @@
 
 -export([start/2, stop/2, health/2, block/3, stats/1, proxy_mark/3]).
 -export([discard/3, discard_end/3, finish/3, destroy_handle/3]).
--export([respond/8, respond_txn/6, relay/5, forward_response/3]).
+-export([
+    respond/8, reliable_respond/8, respond_txn/6, relay/5, forward_response/3
+]).
 -export([request/6, ws_request/3, send/5, ws_send/2, cancel/4]).
 -export([leg_create/6, leg_destroy/3]).
 -export([sender/2, raw_method/1]).
@@ -109,6 +111,37 @@ respond(Mod, Engine, TxnH, Status, Reason, Headers, Body, ToTag) ->
                 {error, not_started};
             false ->
                 Mod:respond(Engine, TxnH, Status, Reason, Headers, Body, ToTag)
+        end
+    ).
+
+%% A reliable provisional response on a server transaction (RFC 3262).
+-spec reliable_respond(
+    module(),
+    term(),
+    non_neg_integer(),
+    101..199,
+    binary(),
+    binary(),
+    binary(),
+    binary()
+) -> term().
+reliable_respond(Mod, Engine, TxnH, Status, Reason, Headers, Body, ToTag) ->
+    sent(
+        TxnH,
+        Status,
+        case chappe_sip_ws:is_ws(TxnH) of
+            true ->
+                ws_call(fun() ->
+                    chappe_sip_ws_transport:reliable_respond(
+                        TxnH, Status, Reason, Headers, Body, ToTag
+                    )
+                end);
+            false when Engine =:= undefined ->
+                {error, not_started};
+            false ->
+                Mod:reliable_respond(
+                    Engine, TxnH, Status, Reason, Headers, Body, ToTag
+                )
         end
     ).
 

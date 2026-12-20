@@ -61,7 +61,7 @@ callback_mode() -> state_functions.
 %% local_tag, owner, opts, cseq (the last local CSeq number used: our next
 %% in-dialog request takes cseq + 1, RFC 3261 12.2.1.1).
 init(Args) ->
-    Data = new_data(Args),
+    Data = chappe_sip_dialog_owner:new_data(Args),
     %% in the index before a UAS dialog's 2xx leaves (chappe_sip_engine sends
     %% it once we are started), so a peer acting on that 2xx at once, by a
     %% Replaces or a find_dialog/3, finds the dialog. The state stream hears
@@ -79,74 +79,6 @@ init(Args) ->
         chappe_sip_subscription:timer(Data#data.sub) ++
             chappe_sip_dialog_st:st_timers(Data#data.st),
     {ok, setup, Data1, [{state_timeout, 30000, setup_timeout} | Timers]}.
-
-new_data(
-    #{
-        leg := LegH,
-        call_id := CallId,
-        local_addr := LocalAddr,
-        remote_addr := RemoteAddr,
-        remote_target := RTarget,
-        local_tag := LocalTag,
-        owner := Owner,
-        opts := Opts
-    } = Args
-) ->
-    MRef = erlang:monitor(process, Owner),
-    Contact = maps:get(local_contact, Args, undefined),
-    Sub = chappe_sip_subscription:new(
-        maps:get(subscription, Opts, undefined), Contact
-    ),
-    #data{
-        leg = LegH,
-        txn = maps:get(txn, Args, undefined),
-        %% a leg created ahead (a B2BUA's early leg) is ready already
-        ready = maps:get(leg_ready, Args, false),
-        local_tag = LocalTag,
-        local_addr = LocalAddr,
-        remote_addr = RemoteAddr,
-        remote_target = RTarget,
-        flow = maps:get(flow, Args, undefined),
-        route_set = maps:get(route_set, Args, []),
-        call_id = CallId,
-        owner = Owner,
-        owner_mon = MRef,
-        on_owner_exit = maps:get(on_owner_exit, Opts, destroy),
-        handled = maps:get(handled_events, Opts, []),
-        local_cseq = maps:get(cseq, Args, 1),
-        local_sdp = maps:get(
-            local_sdp,
-            Args,
-            maps:get(local_sdp, Opts, <<>>)
-        ),
-        remote_sdp = maps:get(remote_sdp, Args, <<>>),
-        role = maps:get(role, Args, uac),
-        index_state = initial_index_state(Args, Opts),
-        sub = Sub,
-        local_contact = Contact,
-        remote_cseq = maps:get(remote_cseq, Args, 0),
-        ack_wait = maps:get(ack_wait, Args, false),
-        pending_ack = maps:get(pending_ack, Args, undefined),
-        st = maps:get(
-            session_timer, Args, maps:get(session_timer, Opts, undefined)
-        ),
-        st_cfg = chappe_sip_session_timer:config(Opts),
-        option_tags = maps:get(option_tags, Opts, []),
-        uac = maps:get(early_uac, Args, undefined),
-        cseq_ref = maps:get(cseq_ref, Args, undefined),
-        cdr = maps:get(cdr, Args, undefined),
-        call_ref = maps:get(call_ref, Opts, undefined)
-    }.
-
-%% the state to index under once confirmed: early when the dialog-forming
-%% response was provisional
-initial_index_state(#{early_uac := Pid}, _Opts) when is_pid(Pid) ->
-    early;
-initial_index_state(_Args, Opts) ->
-    case maps:get(status, Opts, 200) of
-        S when is_integer(S), S < 200 -> early;
-        _ -> confirmed
-    end.
 
 %% the call record follows the dialog, and the dialog is found by its
 %% call's ref while it lives (chappe_sip_call)
@@ -249,6 +181,8 @@ confirmed(cast, {early_end, Reason}, D) ->
     chappe_sip_dialog_owner:stop(Reason, D);
 confirmed(cast, {early_sdp, Sdp}, D) ->
     {keep_state, chappe_sip_dialog_offer:early_sdp(Sdp, D)};
+confirmed(cast, {early_target, Uri}, D) ->
+    {keep_state, D#data{remote_target = Uri}};
 confirmed({timeout, Name}, Msg, D) ->
     confirmed_timeout(Name, Msg, D);
 confirmed(state_timeout, sub_done, D) ->
@@ -257,12 +191,28 @@ confirmed(state_timeout, sub_done, D) ->
 
 confirmed_info({chappe_sip_ack, H, Raw}, D) when ?IS_OURS(H, D) ->
     ack_received(Raw, D);
+confirmed_info(
+    {chappe_sip_ack_timeout, H}, #data{superseded_acks = Sup} = D
+) when ?IS_OURS(H, D), Sup > 0 ->
+    %% RFC 6141 5.4: a higher-CSeq re-INVITE superseded a target-refreshing
+    %% re-INVITE whose 2xx was never ACKed; do not tear down the dialog
+    {keep_state, D#data{superseded_acks = Sup - 1}};
+confirmed_info({chappe_sip_ack_timeout, H}, #data{ack_wait = false} = D) when
+    ?IS_OURS(H, D)
+->
+    %% stale Timer H after the pending ACK already arrived or was superseded
+    {keep_state, D};
 confirmed_info({chappe_sip_ack_timeout, H}, D) when ?IS_OURS(H, D) ->
     %% RFC 3261 13.3.1.4 and 14.2: our 2xx was never ACKed; end the session
     {From, Hdrs} = held_bye(D),
     chappe_sip_dialog_sub:start_teardown(From, Hdrs, D#data{
-        ack_wait = false, bye_after_ack = undefined, bye_reason = no_ack
+        ack_wait = false,
+        ack_reinvite = undefined,
+        bye_after_ack = undefined,
+        bye_reason = no_ack
     });
+confirmed_info({chappe_sip_target_refresh, TxnH}, D) ->
+    {keep_state, chappe_sip_dialog_offer:refreshed_reliable(TxnH, D)};
 confirmed_info({chappe_sip_final, TxnH, Status, Body}, D) ->
     D1 = chappe_sip_dialog_offer:claimed_final(TxnH, Status, Body, D),
     {keep_state, D1, chappe_sip_dialog_offer:held_modify(D1)};
@@ -270,6 +220,13 @@ confirmed_info(
     {chappe_sip_indialog, LegH, TxnH, Meta, Raw}, #data{leg = LegH} = D
 ) ->
     chappe_sip_dialog_route:handle_indialog(TxnH, Meta, Raw, D);
+confirmed_info(
+    {chappe_sip_cancel, TxnH, _Req}, #data{srv_invite = {TxnH, _}} = D
+) ->
+    %% RFC 6141 3.8: the stack answered the cancelled re-INVITE 487; clear
+    %% srv_invite and any unaccepted refresh so later re-INVITEs succeed
+    D1 = chappe_sip_dialog_offer:claimed_final(TxnH, 487, <<>>, D),
+    {keep_state, D1, chappe_sip_dialog_offer:held_modify(D1)};
 confirmed_info(
     {chappe_sip_cancel, TxnH, _Req},
     #data{role = uas, index_state = early, txn = TxnH} = D
@@ -279,6 +236,12 @@ confirmed_info(
     chappe_sip_dialog_owner:stop(cancel, D);
 confirmed_info({chappe_sip_cancel, _TxnH, _Req}, D) ->
     %% late CANCEL after the dialog was established; ignore
+    {keep_state, D};
+confirmed_info({chappe_sip_prack, _, _} = Msg, #data{owner = Owner} = D) ->
+    Owner ! Msg,
+    {keep_state, D};
+confirmed_info({chappe_sip_prack, _, _, _} = Msg, #data{owner = Owner} = D) ->
+    Owner ! Msg,
     {keep_state, D};
 confirmed_info({st_refreshed, St}, D) ->
     chappe_sip_dialog_st:st_apply(St, D);
@@ -365,7 +328,9 @@ modify(From, SdpSpec, Opts, D) ->
 %% The ACK of our 2xx: then send the BYE the owner asked for meanwhile,
 %% or the re-INVITE it held.
 ack_received(Raw, D) ->
-    D1 = (chappe_sip_dialog_offer:handle_ack(Raw, D))#data{ack_wait = false},
+    D1 = (chappe_sip_dialog_offer:handle_ack(Raw, D))#data{
+        ack_wait = false, ack_reinvite = undefined
+    },
     case D1#data.bye_after_ack of
         {From, Hdrs} ->
             chappe_sip_dialog_sub:start_teardown(From, Hdrs, D1#data{
@@ -391,6 +356,8 @@ in_transaction(cast, {early_end, Reason}, D) ->
     chappe_sip_dialog_owner:stop(Reason, D);
 in_transaction(cast, {early_sdp, Sdp}, D) ->
     {keep_state, chappe_sip_dialog_offer:early_sdp(Sdp, D)};
+in_transaction(cast, {early_target, Uri}, D) ->
+    {keep_state, D#data{remote_target = Uri}};
 in_transaction({timeout, _}, _, D) ->
     {keep_state, D, [postpone]}.
 
@@ -419,8 +386,22 @@ in_transaction_info({chappe_sip_ack, H, _Raw}, D) when ?IS_OURS(H, D) ->
     {keep_state, D, [postpone]};
 in_transaction_info({chappe_sip_ack_timeout, _}, D) ->
     {keep_state, D, [postpone]};
+in_transaction_info({chappe_sip_target_refresh, TxnH}, D) ->
+    {keep_state, chappe_sip_dialog_offer:refreshed_reliable(TxnH, D)};
 in_transaction_info({chappe_sip_final, TxnH, Status, Body}, D) ->
     {keep_state, chappe_sip_dialog_offer:claimed_final(TxnH, Status, Body, D)};
+in_transaction_info(
+    {chappe_sip_cancel, TxnH, _Req}, #data{srv_invite = {TxnH, _}} = D
+) ->
+    {keep_state, chappe_sip_dialog_offer:claimed_final(TxnH, 487, <<>>, D)};
+in_transaction_info({chappe_sip_prack, _, _} = Msg, #data{owner = Owner} = D) ->
+    Owner ! Msg,
+    {keep_state, D};
+in_transaction_info(
+    {chappe_sip_prack, _, _, _} = Msg, #data{owner = Owner} = D
+) ->
+    Owner ! Msg,
+    {keep_state, D};
 in_transaction_info(
     {chappe_sip_indialog, LegH, TxnH, Meta, Raw}, #data{leg = LegH} = D
 ) ->

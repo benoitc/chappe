@@ -10,7 +10,7 @@
 %% are gen_statem state function results.
 -module(chappe_sip_dialog_out).
 
--export([respond/3, respond/4, respond/5, dialog_sender/2]).
+-export([respond/3, respond/4, respond/5, respond_reliable/5, dialog_sender/2]).
 -export([send/5, transact/4]).
 -export([start_bye/3, start_reinvite/4, start_request/3, start_request/4]).
 -export([reinvite_response/5, send_ack/1, send_delayed_ack/3]).
@@ -39,31 +39,66 @@ respond(TxnH, Status, Reason, Hdrs, Body) ->
         TxnH, Status, Reason, chappe_sip_hdr_io:join(Hdrs), Body, <<>>
     ).
 
+-spec respond_reliable(
+    non_neg_integer(), 101..199, binary(), headers(), binary()
+) -> term().
+respond_reliable(TxnH, Status, Reason, Hdrs, Body) ->
+    chappe_sip_engine:dialog_respond_reliable(
+        TxnH, Status, Reason, chappe_sip_hdr_io:join(Hdrs), Body, <<>>
+    ).
+
 %% runs in the owner: a 2xx carries the session timer headers (unless the
 %% owner set its own) and re-arms the fsm's timers (St = keep: leaves them
-%% alone, for a request that does not refresh the session). The fsm hears of the
-%% final response before it goes on the wire, so a request the peer sends
-%% once it has it finds the transaction settled.
+%% alone, for a request that does not refresh the session). A reliable 1xx
+%% carries Contact and commits a target refresh immediately (RFC 6141 4.6).
+%% The fsm hears of the final response before it goes on the wire, so a
+%% request the peer sends once it has it finds the transaction settled.
 -spec dialog_sender(headers(), term()) -> fun().
 dialog_sender(StHdrs, St) ->
     Fsm = self(),
     fun(TxnH, Status, Opts) ->
         Reason = maps:get(reason, Opts, <<>>),
         Hdrs0 = maps:get(headers, Opts, []),
-        Hdrs =
-            case Status >= 200 andalso Status < 300 of
-                true ->
-                    _ = St =:= keep orelse (Fsm ! {st_refreshed, St}),
-                    Hdrs0 ++
-                        [H || {N, _} = H <- StHdrs, not has_hdr(N, Hdrs0)];
-                false ->
-                    Hdrs0
-            end,
         Body = iolist_to_binary(maps:get(body, Opts, <<>>)),
-        _ =
-            Status >= 200 andalso
-                (Fsm ! {chappe_sip_final, TxnH, Status, Body}),
-        respond(TxnH, Status, Reason, Hdrs, Body)
+        Reliable = maps:get(reliable, Opts, false),
+        case Reliable andalso Status > 100 andalso Status < 200 of
+            true ->
+                Hdrs = add_missing_contact(Hdrs0, StHdrs),
+                case respond_reliable(TxnH, Status, Reason, Hdrs, Body) of
+                    {error, _} = Err ->
+                        Err;
+                    Res ->
+                        Fsm ! {chappe_sip_target_refresh, TxnH},
+                        Res
+                end;
+            false ->
+                Hdrs = final_headers(Status, Hdrs0, StHdrs, St, Fsm),
+                _ =
+                    Status >= 200 andalso
+                        (Fsm ! {chappe_sip_final, TxnH, Status, Body}),
+                respond(TxnH, Status, Reason, Hdrs, Body)
+        end
+    end.
+
+final_headers(Status, Hdrs0, StHdrs, St, Fsm) when
+    Status >= 200, Status < 300
+->
+    _ = St =:= keep orelse (Fsm ! {st_refreshed, St}),
+    Hdrs0 ++ [H || {N, _} = H <- StHdrs, not has_hdr(N, Hdrs0)];
+final_headers(_Status, Hdrs0, _StHdrs, _St, _Fsm) ->
+    Hdrs0.
+
+add_missing_contact(Hdrs0, StHdrs) ->
+    case has_hdr(<<"contact">>, Hdrs0) of
+        true ->
+            Hdrs0;
+        false ->
+            Hdrs0 ++
+                [
+                    H
+                 || {N, _} = H <- StHdrs,
+                    string:lowercase(N) =:= <<"contact">>
+                ]
     end.
 
 -spec has_hdr(binary(), headers()) -> boolean().
@@ -342,8 +377,24 @@ reinvite_response(From, _Kind, Status, Raw, D) when Status >= 200 ->
         txning = undefined,
         glare_retry = undefined
     }};
+reinvite_response(_From, _Kind, Status, Raw, D) when
+    Status > 100, Status < 200
+->
+    %% RFC 6141 4.7: a reliable provisional updates remote_target; an
+    %% unreliable provisional MUST NOT refresh the dialog's remote target.
+    D1 =
+        case chappe_sip_msg:parse(Raw) of
+            {ok, Msg} ->
+                case chappe_sip_uac_early:reliable_rseq(Status, Msg) of
+                    undefined -> D;
+                    _RSeq -> chappe_sip_dialog_offer:new_target(Msg, D)
+                end;
+            {error, _} ->
+                D
+        end,
+    {keep_state, D1};
 reinvite_response(_From, _Kind, _Status, _Raw, D) ->
-    %% a provisional: the transaction stays open until its final response
+    %% 100 Trying: the transaction stays open until its final response
     {keep_state, D}.
 
 reinvite_ok(From, NewSdp, Raw, D0) ->

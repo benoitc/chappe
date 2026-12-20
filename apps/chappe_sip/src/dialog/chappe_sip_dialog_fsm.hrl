@@ -61,6 +61,7 @@
     %% yet, with the offer it carried (<<>> for none): RFC 3261 14.2 and
     %% RFC 3311 5.2 overlap rules, and the SDP to adopt on its 2xx
     srv_invite :: {non_neg_integer(), binary()} | undefined,
+    srv_invite_cseq = 0 :: non_neg_integer(),
     srv_update :: {non_neg_integer(), binary()} | undefined,
     %% our 2xx carried an offer (offerless INVITE): the answer is in the ACK
     ack_answer = false :: boolean(),
@@ -75,13 +76,20 @@
     glare_wait :: {gen_statem:from() | undefined, term()} | undefined,
     %% a UAS INVITE dialog waits for the ACK of its 2xx: the callee sends no
     %% BYE before it (RFC 3261 15), so a destroy meanwhile is held in
-    %% bye_after_ack (caller, BYE headers) until the ACK or Timer H
+    %% bye_after_ack (caller, BYE headers) until the ACK or Timer H.
+    %% ack_reinvite tracks {CSeq, TargetChanged} for a re-INVITE 2xx so a
+    %% higher-CSeq re-INVITE supersedes its Timer H (RFC 6141 5.4).
     ack_wait = false :: boolean(),
+    ack_reinvite :: {non_neg_integer(), boolean()} | undefined,
+    superseded_acks = 0 :: non_neg_integer(),
     bye_after_ack ::
         {gen_statem:from() | undefined, [{binary(), iodata()}]} | undefined,
-    %% Contact URIs of claimed target refresh requests (re-INVITE, UPDATE)
-    %% by server transaction: the remote target moves on their 2xx
-    refresh = #{} :: #{non_neg_integer() => binary()},
+    %% Contact URIs of target refresh requests by server transaction:
+    %% binary() while pending, {refreshed, TargetChanged} once accepted by a
+    %% reliable 1xx (RFC 6141 4.6)
+    refresh = #{} :: #{
+        non_neg_integer() => binary() | {refreshed, boolean()}
+    },
     %% a re-INVITE of ours held while an INVITE server transaction of the
     %% dialog is not confirmed yet (RFC 3261 14.1)
     modify_wait :: {gen_statem:from(), term(), map()} | undefined,

@@ -12,10 +12,11 @@
 -module(chappe_sip_dialog_offer).
 
 -export([derived/1, keep_sdp/2, early_sdp/2, glare_delay/1]).
--export([overlap/3, track_claimed/4, claimed_final/4, refreshed/3]).
--export([refresh_target/2, refresh_contact/2, new_target/2]).
+-export([overlap/3, track_claimed/4, claimed_final/4]).
+-export([refreshed/3, refreshed_reliable/2, take_refresh/3]).
+-export([is_target_refresh/1, refresh_target/2, refresh_contact/2, new_target/2]).
 -export([auto_answer/3, session_event/4, handle_ack/2, update_answered/4]).
--export([invite_server_open/1, held_modify/1]).
+-export([invite_server_open/1, held_modify/1, supersede_ack_wait/2]).
 
 -export_type([answer/0]).
 
@@ -111,7 +112,10 @@ retry_later() ->
 -spec track_claimed(binary(), non_neg_integer(), chappe_sip_req:req(), #data{}) ->
     #data{}.
 track_claimed(<<"INVITE">>, TxnH, Req, D) ->
-    D#data{srv_invite = {TxnH, chappe_sip_req:body(Req)}};
+    D#data{
+        srv_invite = {TxnH, chappe_sip_req:body(Req)},
+        srv_invite_cseq = D#data.remote_cseq
+    };
 track_claimed(<<"UPDATE">>, TxnH, Req, D) ->
     D#data{srv_update = {TxnH, chappe_sip_req:body(Req)}};
 track_claimed(_Method, _TxnH, _Req, D) ->
@@ -122,11 +126,28 @@ track_claimed(_Method, _TxnH, _Req, D) ->
 -spec claimed_final(non_neg_integer(), 100..699, binary(), #data{}) ->
     #data{}.
 claimed_final(TxnH, Status, Body, D0) ->
-    D = refreshed(TxnH, Status, D0),
-    claimed_final_1(TxnH, Status, Body, D).
+    {Changed, D} = take_refresh(TxnH, Status, D0),
+    claimed_final_1(TxnH, Status, Body, Changed, D).
 
-claimed_final_1(TxnH, Status, Body, #data{srv_invite = {TxnH, Offer}} = D) ->
-    D1 = D#data{srv_invite = undefined, ack_wait = is_2xx(Status)},
+claimed_final_1(
+    TxnH,
+    Status,
+    Body,
+    Changed,
+    #data{srv_invite = {TxnH, Offer}, srv_invite_cseq = CSeq} = D
+) ->
+    Ok = is_2xx(Status),
+    AckReinv =
+        case Ok of
+            true -> {CSeq, Changed};
+            false -> undefined
+        end,
+    D1 = D#data{
+        srv_invite = undefined,
+        srv_invite_cseq = 0,
+        ack_wait = Ok,
+        ack_reinvite = AckReinv
+    },
     case Status of
         S when S >= 200, S < 300, Offer =/= <<>> ->
             answered(Offer, Body, D1);
@@ -136,13 +157,15 @@ claimed_final_1(TxnH, Status, Body, #data{srv_invite = {TxnH, Offer}} = D) ->
         _ ->
             D1
     end;
-claimed_final_1(TxnH, Status, Body, #data{srv_update = {TxnH, Offer}} = D) ->
+claimed_final_1(
+    TxnH, Status, Body, _Changed, #data{srv_update = {TxnH, Offer}} = D
+) ->
     D1 = D#data{srv_update = undefined},
     case is_2xx(Status) andalso Offer =/= <<>> of
         true -> answered(Offer, Body, D1);
         false -> D1
     end;
-claimed_final_1(_TxnH, _Status, _Body, D) ->
+claimed_final_1(_TxnH, _Status, _Body, _Changed, D) ->
     D.
 
 is_2xx(Status) -> Status >= 200 andalso Status < 300.
@@ -150,32 +173,67 @@ is_2xx(Status) -> Status >= 200 andalso Status < 300.
 answered(Offer, <<>>, D) -> D#data{remote_sdp = Offer};
 answered(Offer, Answer, D) -> D#data{remote_sdp = Offer, local_sdp = Answer}.
 
-%% ---- target refresh (RFC 3261 12.2) ----
+%% ---- target refresh (RFC 3261 12.2, RFC 6141 4) ----
 
-%% RFC 3261 12.2.2: a target refresh request we accept moves the remote
-%% target to its Contact (a rejected one changes nothing, 8.2)
--spec refreshed(non_neg_integer(), 100..699, #data{}) -> #data{}.
-refreshed(TxnH, Status, #data{refresh = R} = D) ->
-    case maps:take(TxnH, R) of
-        {Uri, R1} when Status >= 200, Status < 300 ->
-            D#data{refresh = R1, remote_target = Uri};
-        {_Uri, R1} when Status >= 200 ->
-            D#data{refresh = R1};
+%% All five SIP target-refresh methods: INVITE (RFC 3261), UPDATE (RFC 3311),
+%% SUBSCRIBE and NOTIFY (RFC 6665), REFER (RFC 3515).
+-spec is_target_refresh(binary()) -> boolean().
+is_target_refresh(<<"INVITE">>) -> true;
+is_target_refresh(<<"UPDATE">>) -> true;
+is_target_refresh(<<"SUBSCRIBE">>) -> true;
+is_target_refresh(<<"NOTIFY">>) -> true;
+is_target_refresh(<<"REFER">>) -> true;
+is_target_refresh(_) -> false.
+
+%% RFC 6141 4.6: sending a reliable provisional response to a target-refresh
+%% request updates remote_target immediately and does not revert on a later
+%% error response.
+-spec refreshed_reliable(non_neg_integer(), #data{}) -> #data{}.
+refreshed_reliable(TxnH, #data{refresh = R} = D) ->
+    case maps:find(TxnH, R) of
+        {ok, Uri} when is_binary(Uri) ->
+            Changed = Uri =/= D#data.remote_target,
+            D#data{
+                refresh = R#{TxnH => {refreshed, Changed}},
+                remote_target = Uri
+            };
         _ ->
             D
     end.
 
+%% RFC 3261 12.2.2, RFC 6141 4.6: a target refresh request we accept moves
+%% the remote target to its Contact (a rejected one changes nothing unless
+%% a reliable 1xx already committed it). Returns {TargetChanged, NewData}.
+-spec take_refresh(non_neg_integer(), 100..699, #data{}) ->
+    {boolean(), #data{}}.
+take_refresh(TxnH, Status, #data{refresh = R} = D) ->
+    case maps:take(TxnH, R) of
+        {Uri, R1} when is_binary(Uri), Status >= 200, Status < 300 ->
+            Changed = Uri =/= D#data.remote_target,
+            {Changed, D#data{refresh = R1, remote_target = Uri}};
+        {Uri, R1} when is_binary(Uri), Status >= 200 ->
+            {false, D#data{refresh = R1}};
+        {{refreshed, Changed}, R1} when Status >= 200 ->
+            {Changed, D#data{refresh = R1}};
+        _ ->
+            {false, D}
+    end.
+
+-spec refreshed(non_neg_integer(), 100..699, #data{}) -> #data{}.
+refreshed(TxnH, Status, D) ->
+    {_, D1} = take_refresh(TxnH, Status, D),
+    D1.
+
 %% the Contact URI of a target refresh request, if it has one
 -spec refresh_target(binary(), chappe_sip_req:req()) -> binary() | undefined.
-refresh_target(Method, Req) when
-    Method =:= <<"INVITE">>; Method =:= <<"UPDATE">>
-->
-    contact_uri(chappe_sip_req:get(<<"contact">>, Req));
-refresh_target(_Method, _Req) ->
-    undefined.
+refresh_target(Method, Req) ->
+    case is_target_refresh(Method) of
+        true -> contact_uri(chappe_sip_req:get(<<"contact">>, Req));
+        false -> undefined
+    end.
 
-%% the Contact of a 2xx to our target refresh request is the new remote
-%% target (RFC 3261 12.2.1.2)
+%% the Contact of a 2xx or reliable 1xx to our target refresh request is the
+%% new remote target (RFC 3261 12.2.1.2, RFC 6141 4.7)
 -spec new_target(chappe_sip_msg:msg(), #data{}) -> #data{}.
 new_target(Msg, D) ->
     case contact_uri(chappe_sip_msg:get(<<"contact">>, Msg)) of
@@ -191,14 +249,13 @@ contact_uri(Contact) ->
         _ -> undefined
     end.
 
-%% target refresh responses carry our Contact (RFC 3261 12.2.2)
+%% target refresh responses carry our Contact (RFC 3261 12.2.2, RFC 6141 4.5)
 -spec refresh_contact(binary(), #data{}) -> [{binary(), binary()}].
-refresh_contact(Method, D) when
-    Method =:= <<"INVITE">>; Method =:= <<"UPDATE">>
-->
-    contact_hdr(D);
-refresh_contact(_Method, _D) ->
-    [].
+refresh_contact(Method, D) ->
+    case is_target_refresh(Method) of
+        true -> contact_hdr(D);
+        false -> []
+    end.
 
 contact_hdr(#data{local_contact = undefined}) -> [];
 contact_hdr(#data{local_contact = C}) -> [{<<"Contact">>, C}].
@@ -303,7 +360,8 @@ handle_ack(Raw, #data{ack_answer = Pending} = D) ->
             D#data{ack_answer = false}
     end.
 
-%% RFC 3311: our UPDATE offer is answered in its 2xx
+%% RFC 3311, RFC 6141 4.7: a 2xx to our UPDATE or any other target-refresh
+%% request updates remote_target; an UPDATE offer's answer is also adopted.
 -spec update_answered(term(), 100..699, chappe_sip_msg:msg(), #data{}) ->
     #data{}.
 update_answered({update, Sdp}, Status, Msg, D0) when
@@ -314,7 +372,36 @@ update_answered({update, Sdp}, Status, Msg, D0) when
         <<>> -> D;
         Answer -> D#data{local_sdp = Sdp, remote_sdp = Answer}
     end;
+update_answered(_Kind, Status, Msg, D0) when Status >= 200, Status < 300 ->
+    case chappe_sip_msg:cseq(Msg) of
+        {ok, #{method := Method}} ->
+            case is_target_refresh(Method) of
+                true -> new_target(Msg, D0);
+                false -> D0
+            end;
+        _ ->
+            D0
+    end;
 update_answered(_Kind, _Status, _Msg, D) ->
+    D.
+
+%% RFC 6141 5.4: a new re-INVITE with a higher CSeq supersedes a pending ACK
+%% wait for an earlier re-INVITE that changed the remote target.
+-spec supersede_ack_wait(non_neg_integer(), #data{}) -> #data{}.
+supersede_ack_wait(
+    NewCSeq,
+    #data{
+        ack_wait = true,
+        ack_reinvite = {PrevCSeq, true},
+        superseded_acks = Sup
+    } = D
+) when NewCSeq > PrevCSeq ->
+    D#data{
+        ack_wait = false,
+        ack_reinvite = undefined,
+        superseded_acks = Sup + 1
+    };
+supersede_ack_wait(_NewCSeq, D) ->
     D.
 
 %% ---- our re-INVITE waits for the INVITE server transaction ----

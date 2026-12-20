@@ -9,7 +9,7 @@
 %% Runs in the chappe_sip_dialog_fsm process, on its #data{}.
 -module(chappe_sip_dialog_owner).
 
--export([dialog/1, reply/2, reply_await/2, sip_error/2, parse_req/3]).
+-export([new_data/1, dialog/1, reply/2, reply_await/2, sip_error/2, parse_req/3]).
 -export([notify/4, notify4/3, notify_terminal_req/2]).
 -export([stop/2]).
 -export([index/1, unindex/1, set_index_state/2, publish_state/2]).
@@ -18,6 +18,73 @@
 
 -include("chappe_sip.hrl").
 -include("chappe_sip_dialog_fsm.hrl").
+
+-spec new_data(map()) -> #data{}.
+new_data(
+    #{
+        leg := LegH,
+        call_id := CallId,
+        local_addr := LocalAddr,
+        remote_addr := RemoteAddr,
+        remote_target := RTarget,
+        local_tag := LocalTag,
+        owner := Owner,
+        opts := Opts
+    } = Args
+) ->
+    MRef = erlang:monitor(process, Owner),
+    Contact = maps:get(local_contact, Args, undefined),
+    Sub = chappe_sip_subscription:new(
+        maps:get(subscription, Opts, undefined), Contact
+    ),
+    #data{
+        leg = LegH,
+        txn = maps:get(txn, Args, undefined),
+        %% a leg created ahead (a B2BUA's early leg) is ready already
+        ready = maps:get(leg_ready, Args, false),
+        local_tag = LocalTag,
+        local_addr = LocalAddr,
+        remote_addr = RemoteAddr,
+        remote_target = RTarget,
+        flow = maps:get(flow, Args, undefined),
+        route_set = maps:get(route_set, Args, []),
+        call_id = CallId,
+        owner = Owner,
+        owner_mon = MRef,
+        on_owner_exit = maps:get(on_owner_exit, Opts, destroy),
+        handled = maps:get(handled_events, Opts, []),
+        local_cseq = maps:get(cseq, Args, 1),
+        local_sdp = maps:get(
+            local_sdp,
+            Args,
+            maps:get(local_sdp, Opts, <<>>)
+        ),
+        remote_sdp = maps:get(remote_sdp, Args, <<>>),
+        role = maps:get(role, Args, uac),
+        index_state = initial_index_state(Args, Opts),
+        sub = Sub,
+        local_contact = Contact,
+        remote_cseq = maps:get(remote_cseq, Args, 0),
+        ack_wait = maps:get(ack_wait, Args, false),
+        pending_ack = maps:get(pending_ack, Args, undefined),
+        st = maps:get(
+            session_timer, Args, maps:get(session_timer, Opts, undefined)
+        ),
+        st_cfg = chappe_sip_session_timer:config(Opts),
+        option_tags = maps:get(option_tags, Opts, []),
+        uac = maps:get(early_uac, Args, undefined),
+        cseq_ref = maps:get(cseq_ref, Args, undefined),
+        cdr = maps:get(cdr, Args, undefined),
+        call_ref = maps:get(call_ref, Opts, undefined)
+    }.
+
+initial_index_state(#{early_uac := Pid}, _Opts) when is_pid(Pid) ->
+    early;
+initial_index_state(_Args, Opts) ->
+    case maps:get(status, Opts, 200) of
+        S when is_integer(S), S < 200 -> early;
+        _ -> confirmed
+    end.
 
 -spec dialog(#data{}) -> chappe_sip_dialog:dialog().
 dialog(#data{leg = LegH}) ->

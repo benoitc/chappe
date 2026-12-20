@@ -103,15 +103,33 @@ send_st_refresh(Method, Headers, Body, #data{st = St} = D) ->
 -spec st_refresh_response(
     gen_statem:from() | undefined, term(), 100..699, binary(), #data{}
 ) -> gen_statem:event_handler_result(atom()).
+st_refresh_response(_From, {st_refresh, <<"INVITE">>}, Status, Raw, D) when
+    Status > 100, Status < 200
+->
+    %% RFC 6141 4.7: reliable 1xx to a target-refresh INVITE refreshes target
+    D1 =
+        case chappe_sip_msg:parse(Raw) of
+            {ok, Msg} ->
+                case chappe_sip_uac_early:reliable_rseq(Status, Msg) of
+                    undefined -> D;
+                    _RSeq -> chappe_sip_dialog_offer:new_target(Msg, D)
+                end;
+            {error, _} ->
+                D
+        end,
+    {keep_state, D1};
 st_refresh_response(_From, _Kind, Status, _Raw, D) when Status < 200 ->
     {keep_state, D};
-st_refresh_response(_From, {st_refresh, Method}, Status, Raw, D) when
+st_refresh_response(_From, {st_refresh, Method}, Status, Raw, D0) when
     Status < 300
 ->
+    %% RFC 6141 4.7: a 2xx to our target-refresh INVITE or UPDATE refreshes
+    %% remote_target before any ACK is sent
+    {ok, Msg} = chappe_sip_msg:parse(Raw),
+    D = chappe_sip_dialog_offer:new_target(Msg, D0),
     D1 =
         case Method of
             <<"INVITE">> ->
-                {ok, Msg} = chappe_sip_msg:parse(Raw),
                 _ = chappe_sip_dialog_out:send_ack(D),
                 D#data{remote_sdp = chappe_sip_msg:body(Msg)};
             _ ->

@@ -51,6 +51,7 @@
     create_dialog/1,
     reg_handle/2,
     dialog_respond/6,
+    dialog_respond_reliable/6,
     send_request/3,
     send_request/4,
     mark_proxied/1,
@@ -155,6 +156,23 @@ dialog_respond(TxnH, Status, Reason, Headers, Body, ToTag) ->
     gen_server:call(
         ?MODULE,
         {txn, {dialog_respond, TxnH, Status, Reason, Headers, Body, ToTag}}
+    ).
+
+%% Send a reliable provisional response on a dialog server transaction (RFC 3262).
+-spec dialog_respond_reliable(
+    non_neg_integer(),
+    101..199,
+    binary(),
+    binary(),
+    binary(),
+    binary()
+) -> ok | {error, term()}.
+dialog_respond_reliable(TxnH, Status, Reason, Headers, Body, ToTag) ->
+    gen_server:call(
+        ?MODULE,
+        {txn,
+            {dialog_respond_reliable, TxnH, Status, Reason, Headers, Body,
+                ToTag}}
     ).
 
 %% Send a complete request; responses/op results route to Pid.
@@ -315,12 +333,12 @@ lifecycle(stop, _From, #state{engine = undefined} = S) ->
     {reply, {error, not_started}, S};
 lifecycle(stop, _From, #state{mod = Mod, engine = Engine} = S) ->
     %% the dialogs and UAC fsms lose their SIP state, as on a restart
-    stack_gone(S),
+    chappe_sip_engine_handles:stack_gone(S),
     Result = chappe_sip_engine_backend:stop(Mod, Engine),
     %% a clean stop must not auto-reestablish on a later process crash
     chappe_sip_engine_opts:cfg_del(opts),
     publish(#{}),
-    {reply, Result, stack_down(S)};
+    {reply, Result, chappe_sip_engine_handles:stack_down(S)};
 lifecycle(check_health, _From, #state{engine = undefined} = S) ->
     {reply, {error, not_started}, S};
 lifecycle(
@@ -345,9 +363,9 @@ restart(#state{mod = Mod, engine = Engine, engine_opts = Opts} = S) ->
     %% tell dialogs and UAC fsms their SIP state is going away, so an
     %% in-flight transaction fails cleanly instead of waiting for a reply
     %% that the new native stack will never deliver
-    stack_gone(S),
+    chappe_sip_engine_handles:stack_gone(S),
     _ = chappe_sip_engine_backend:stop(Mod, Engine),
-    S1 = stack_down(S),
+    S1 = chappe_sip_engine_handles:stack_down(S),
     case bring_up(Opts, S1) of
         {ok, S2} -> {reply, ok, S2};
         {error, Reason} -> {reply, {error, Reason}, S1}
@@ -395,8 +413,16 @@ routes(Op, #state{routes = R, middlewares = MW} = S) ->
 %% the engine backend, which a WS-only node (or a stopped stack) lacks
 txn({dialog_respond, TxnH, Status, Reason, Headers, Body, ToTag}, S) ->
     #state{mod = Mod, engine = E} = S,
+    Reply = chappe_sip_engine_backend:respond(
+        Mod, E, TxnH, Status, Reason, Headers, Body, ToTag
+    ),
+    {reply, Reply, chappe_sip_engine_handles:drop_dialog_txn(TxnH, Status, S)};
+txn(
+    {dialog_respond_reliable, TxnH, Status, Reason, Headers, Body, ToTag}, S
+) ->
+    #state{mod = Mod, engine = E} = S,
     {reply,
-        chappe_sip_engine_backend:respond(
+        chappe_sip_engine_backend:reliable_respond(
             Mod, E, TxnH, Status, Reason, Headers, Body, ToTag
         ),
         S};
@@ -618,59 +644,9 @@ engine_failed(#state{mod = Mod, engine = Engine} = S) ->
             erlang:halt(1);
         degrade ->
             logger:critical("chappe_sip_engine: degraded, SIP stack is down"),
-            stack_gone(S),
-            {noreply, stack_down(S)}
+            chappe_sip_engine_handles:stack_gone(S),
+            {noreply, chappe_sip_engine_handles:stack_down(S)}
     end.
-
-%% tell dialogs and UAC fsms their SIP state is going away (a restart, a
-%% stop, a degrade), so an in-flight transaction fails cleanly instead of
-%% waiting for a reply that will never come
-stack_gone(#state{dialogs = Dialogs, monitored = Monitored}) ->
-    _ = [
-        Pid ! {chappe_sip_engine_restart, undefined}
-     || Pid <- maps:keys(Dialogs) ++ maps:keys(Monitored)
-    ],
-    ok.
-
-stack_down(#state{tref = TRef, workers = W} = S) ->
-    _ =
-        case TRef of
-            undefined -> ok;
-            _ -> erlang:cancel_timer(TRef)
-        end,
-    %% engine state is gone; kill in-flight workers, nothing to answer
-    maps:foreach(
-        fun(Pid, {MRef, _, _, DTRef, T100Ref}) ->
-            erlang:demonitor(MRef, [flush]),
-            chappe_sip_engine_handles:cancel_deadline(DTRef),
-            chappe_sip_engine_handles:cancel_deadline(T100Ref),
-            exit(Pid, kill)
-        end,
-        W
-    ),
-    %% stop monitoring UAC-fsm handle owners (their handles are gone now)
-    maps:foreach(
-        fun(_Pid, MRef) -> erlang:demonitor(MRef, [flush]) end,
-        S#state.monitored
-    ),
-    [
-        gen_server:reply(From, {error, not_started})
-     || From <- S#state.health_waiters
-    ],
-    S#state{
-        engine = undefined,
-        tref = undefined,
-        misses = 0,
-        workers = #{},
-        handles = #{},
-        dialogs = #{},
-        monitored = #{},
-        health_waiters = [],
-        proxied = #{},
-        merge = #{},
-        early_uas = #{},
-        locals = #{}
-    }.
 
 schedule_health(Engine) ->
     erlang:send_after(
