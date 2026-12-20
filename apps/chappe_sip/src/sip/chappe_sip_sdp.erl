@@ -15,7 +15,7 @@
 %% (prefer_wideband/1).
 -module(chappe_sip_sdp).
 
--export([parse/1, address/1, words/1, rtcp_address/2]).
+-export([parse/1, address/1, words/1, rtcp_address/2, rtcp_mux_conflict/1]).
 -export([is_invalid_domain/1, ip_family/1, families_match/2]).
 -export([origin/1, same_version/2, on_hold/1, webrtc/1, connection/1]).
 -export([sections/1, join/2, refused/1]).
@@ -137,7 +137,12 @@ connection(Sdp) ->
         [] -> undefined
     end.
 
-%% An IP literal out of SDP text.
+%% RFC 5761 4: when RTP and RTCP are multiplexed on a single port, RTP
+%% payload types 64..95 MUST NOT be used (they collide with RTCP packet
+%% types 192..223 when the RTP marker bit is set).
+-spec rtcp_mux_conflict(integer()) -> boolean().
+rtcp_mux_conflict(Pt) when is_integer(Pt), Pt >= 64, Pt =< 95 -> true;
+rtcp_mux_conflict(_) -> false.
 -spec address(binary() | undefined) -> {ok, inet:ip_address()} | error.
 address(Bin) ->
     chappe_sip_net:address(Bin).
@@ -273,8 +278,10 @@ line(<<"c=", Rest/binary>>, {Sess, SessFam, Media}) ->
         {{Fam, Addr}, [M | Ms]} ->
             {Sess, SessFam, [M#{addr => Addr, addrtype => Fam} | Ms]}
     end;
-line(<<"a=rtcp-mux", _/binary>>, {Sess, SessFam, [M | Ms]}) ->
+line(<<"a=rtcp-mux">>, {Sess, SessFam, [M | Ms]}) ->
     {Sess, SessFam, [M#{mux => true} | Ms]};
+line(<<"a=rtcp-mux-only">>, {Sess, SessFam, [M | Ms]}) ->
+    {Sess, SessFam, [M#{mux_only => true} | Ms]};
 line(<<"a=", _/binary>> = L, {Sess, SessFam, [M | Ms]}) when
     L =:= <<"a=sendrecv">>;
     L =:= <<"a=sendonly">>;

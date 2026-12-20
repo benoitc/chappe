@@ -93,7 +93,9 @@
     %% the direction negotiated in SDP, before mute and deaf
     dir = sendrecv :: chappe_sip_media_mix_sdp:direction(),
     %% a leg that does not keep its room up (a recording of it)
-    observer = false :: boolean()
+    observer = false :: boolean(),
+    %% RTCP mux policy offered by this leg (RFC 8035 3.1, RFC 8858 4.4)
+    offered_mux = answer :: true | false | only | answer
 }).
 
 -record(state, {
@@ -306,15 +308,12 @@ ensure_room(Room, Owner, Persist, Create, Rate, #state{rooms = Rooms} = S) ->
     end.
 
 add_leg(Id, Owner, Room, #room{conf = Conf} = R, Plan, Opts, S) ->
+    {RtcpMode, OfferedMux} = chappe_sip_media_mix_sdp:leg_rtcp_mode(Plan),
     LegOpts0 = (codec_opts(Plan))#{
         direction => effective(
             maps:get(dir, Plan), maps:get(mute, Plan), false
         ),
-        rtcp =>
-            case maps:get(mux, Plan) of
-                true -> mux;
-                false -> pair
-            end
+        rtcp => RtcpMode
     },
     LegOpts = lists:foldl(
         fun({K, V}, M) -> put_opt(K, V, M) end,
@@ -342,7 +341,8 @@ add_leg(Id, Owner, Room, #room{conf = Conf} = R, Plan, Opts, S) ->
                 talk_tag = maps:get(talk_tag, Opts, undefined),
                 muted = maps:get(mute, Plan),
                 dir = maps:get(dir, Plan),
-                observer = maps:get(observer, Opts, false)
+                observer = maps:get(observer, Opts, false),
+                offered_mux = OfferedMux
             },
             _ =
                 L#leg.talk andalso
@@ -534,31 +534,16 @@ remote_endpoint({Ip, Port} = Ep, _L, _Rate) when
     is_tuple(Ip), is_integer(Port)
 ->
     {ok, Ep, sendrecv};
-remote_endpoint(Sdp, #leg{law = Law, pt = Mine, local = {LocalIp, _}}, Rate) ->
+remote_endpoint(
+    Sdp,
+    #leg{law = Law, pt = Mine, local = {LocalIp, _}, offered_mux = OfferedMux},
+    Rate
+) ->
     case chappe_sip_media_mix_sdp:read_answer(Sdp, Law, Rate) of
         {ok, #{pt := Pt}} when Law =:= l16, Pt =/= Mine ->
             {error, {pt_mismatch, Pt}};
-        {ok, #{
-            endpoint := {EpIp, _} = Ep,
-            rtcp := Rtcp,
-            dtmf := Dtmf,
-            direction := Dir
-        }} ->
-            case
-                {
-                    chappe_sip_sdp:ip_family(EpIp),
-                    chappe_sip_sdp:ip_family(LocalIp)
-                }
-            of
-                {Fam, Fam} ->
-                    {ok,
-                        dtmf_opts(
-                            Dtmf, put_opt(rtcp_remote, Rtcp, #{remote => Ep})
-                        ),
-                        Dir};
-                {RFam, LFam} ->
-                    {error, {address_family_mismatch, RFam, LFam}}
-            end;
+        {ok, Ans} ->
+            chappe_sip_media_mix_sdp:answer_opts(Ans, LocalIp, OfferedMux);
         {error, _} = Err ->
             Err
     end.

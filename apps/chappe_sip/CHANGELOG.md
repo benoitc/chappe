@@ -8,6 +8,17 @@ says how apps are released.
 
 ### Fixed
 
+- RTP/RTCP multiplexing SDP negotiation (`chappe_sip_sdp`,
+  `chappe_sip_media_mix`, `chappe_sip_media_mix_sdp`,
+  `chappe_sip_siprec_srs_stream`, `chappe_sip_rtt_sdp`) now follows RFC 5761
+  Section 4, RFC 8035 Section 3.1, and RFC 8858 Sections 4.2 to 4.4: parses
+  `a=rtcp-mux` and `a=rtcp-mux-only` distinctly (instead of prefix-matching),
+  excludes conflicting RTP payload types 64..95 whenever RTCP mux is active,
+  never emits `a=rtcp-mux-only` or unsolicited `a=rtcp-mux` in answers,
+  rejects `a=rtcp-mux-only` offers with port 0 when mux is not accepted or
+  `a=rtcp-mux` is missing, falls back to a separate RTP/RTCP port pair when
+  a fallback-capable mixer offer gets a non-mux answer, and supports
+  `mux_only => true` exclusive-mux mixer offers that refuse non-mux answers.
 - SDP IPv4/IPv6 offer/answer handling (`chappe_sip_sdp`,
   `chappe_sip_dialog_offer`, `chappe_sip_media_mix`,
   `chappe_sip_media_mix_sdp`, `chappe_sip_siprec_srs`,
