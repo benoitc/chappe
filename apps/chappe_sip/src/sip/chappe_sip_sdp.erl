@@ -1,7 +1,7 @@
 %% Copyright 2026 Benoit Chesneau
 %% SPDX-License-Identifier: Apache-2.0
 
-%% @doc Reading SDP (RFC 4566) for the SIP side.
+%% @doc Reading SDP (RFC 8866) for the SIP side.
 %%
 %% The few facts the stack takes out of a session description: its
 %% connection address and media lines (parse/1), its o= line (an
@@ -242,7 +242,7 @@ put_fmt(Key, V, M) ->
             M
     end.
 
-%% A packet time in ms; RFC 4566 allows a fraction, the mixer rounds it.
+%% A packet time in ms; RFC 8866 (6.4, 6.5) allows a fraction, rounded here.
 put_ms(Key, V, M) ->
     case string:to_float(V) of
         {F, _} when is_float(F), F > 0 ->

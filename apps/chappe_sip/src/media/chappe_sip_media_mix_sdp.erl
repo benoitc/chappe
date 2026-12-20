@@ -100,7 +100,7 @@ accept_offer(Sdp) ->
 %% the first whose rtpmap is L16/16000 (mono), and the telephone-event at
 %% that clock. A PCMU-only offer to a 16 kHz room is no_common_codec: put
 %% rtpengine in front (chappe_sip_media:mixer_params/2). An a=maxptime
-%% under 20 ms is refused: the mixer only sends 20 ms packets (RFC 4566 6).
+%% under 20 ms is refused: the mixer only sends 20 ms packets (RFC 8866 6.5).
 -spec accept_offer(iodata(), rate()) -> {ok, remote()} | {error, term()}.
 accept_offer(Sdp, Rate) ->
     {SessAddr, Media} = chappe_sip_sdp:parse(Sdp),
