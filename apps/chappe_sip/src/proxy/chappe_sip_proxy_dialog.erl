@@ -42,26 +42,33 @@ forward_indialog(Req, Res) ->
     Msg1b = indialog_offer(Anchor, Msg1),
     case chappe_sip_msg:decr_max_forwards(Msg1b) of
         {ok, Msg2} ->
-            Raw = iolist_to_binary(chappe_sip_msg:encode(Msg2)),
-            case chappe_sip_engine:send_request(Route, Raw, self()) of
-                {ok, OutTxn} ->
-                    TimerC = chappe_sip_config:get(timer_c_ms),
-                    relay_indialog(#{
-                        server => ServerTxn,
-                        out => OutTxn,
-                        timer_c => TimerC,
-                        deadline => erlang:monotonic_time(millisecond) + TimerC,
-                        anchor => Anchor,
-                        cancelled => false,
-                        edge => Edge
-                    }),
-                    indialog_release(Anchor, Msg1);
-                {error, Reason} ->
-                    logger:warning(
-                        "chappe_sip_proxy: in-dialog forward failed: ~p",
-                        [Reason]
-                    ),
-                    _ = forward_failed(ServerTxn, Edge, Reason)
+            case chappe_sip_proxy_rules:incoming_max_breadth(Msg2) of
+                {ok, MB} ->
+                    Msg3 = chappe_sip_proxy_rules:set_max_breadth(MB, Msg2),
+                    Raw = iolist_to_binary(chappe_sip_msg:encode(Msg3)),
+                    case chappe_sip_engine:send_request(Route, Raw, self()) of
+                        {ok, OutTxn} ->
+                            TimerC = chappe_sip_config:get(timer_c_ms),
+                            relay_indialog(#{
+                                server => ServerTxn,
+                                out => OutTxn,
+                                timer_c => TimerC,
+                                deadline =>
+                                    erlang:monotonic_time(millisecond) + TimerC,
+                                anchor => Anchor,
+                                cancelled => false,
+                                edge => Edge
+                            }),
+                            indialog_release(Anchor, Msg1);
+                        {error, Reason} ->
+                            logger:warning(
+                                "chappe_sip_proxy: in-dialog forward failed: ~p",
+                                [Reason]
+                            ),
+                            _ = forward_failed(ServerTxn, Edge, Reason)
+                    end;
+                {error, bad_max_breadth} ->
+                    _ = respond(ServerTxn, 400, <<"Bad Request">>)
             end;
         {error, loop_detected} ->
             _ = respond(ServerTxn, 483, <<"Too Many Hops">>)
@@ -233,7 +240,18 @@ forward_indialog_ack(Raw, ArrivedVia) ->
             Route = indialog_route(Arrived, NextHop, Flows),
             case chappe_sip_msg:decr_max_forwards(Msg1) of
                 {ok, Msg2} ->
-                    Out = iolist_to_binary(chappe_sip_msg:encode(Msg2)),
+                    Msg3 =
+                        case
+                            chappe_sip_proxy_rules:incoming_max_breadth(Msg2)
+                        of
+                            {ok, MB} ->
+                                chappe_sip_proxy_rules:set_max_breadth(
+                                    MB, Msg2
+                                );
+                            {error, _} ->
+                                Msg2
+                        end,
+                    Out = iolist_to_binary(chappe_sip_msg:encode(Msg3)),
                     send_ack(Route, Out);
                 {error, _} ->
                     ok
