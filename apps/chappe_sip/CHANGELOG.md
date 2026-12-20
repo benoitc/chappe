@@ -8,6 +8,13 @@ says how apps are released.
 
 ### Fixed
 
+- SIP URI and `Via` host parsing (`chappe_sip_uri`, `chappe_sip_hdr`) now
+  enforce RFC 3986 `<IPv6address>` and `<IPv4address>` grammar (RFC 5954
+  Section 4.1), rejecting malformed literals such as extra colons,
+  out-of-range octets, and leading zeros with 400 on SIP Request-URIs, and
+  URI comparison, canonical AORs, and proxy address checks now match
+  binary-equivalent IPv6 addresses in RFC 5952 canonical form (RFC 5954
+  Sections 4.2 and 5).
 - Digest authentication (`chappe_sip_digest`) now rejects `Authorization`
   headers carrying both `username` and `username*` (RFC 7616 Section 3.4,
   400 at the registrar, ESC, and Replaces checks), requires `nc` to be

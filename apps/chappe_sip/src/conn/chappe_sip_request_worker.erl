@@ -76,21 +76,30 @@ run(Msg, TxnH, Meta, Res, Middlewares, Handler) ->
 
 %% RFC 3261 8.2.2.1: a scheme we do not serve is a 416. tel and urn
 %% (urn:service:sos, RFC 5031) reach the handler with sip and sips. A SIP
-%% URI with an @ must have a user (19.1.1).
+%% URI with an @ must have a user (19.1.1), and its host and port must
+%% follow RFC 5954 4.1.
 request_uri(Uri) ->
     case binary:split(Uri, <<":">>) of
         [Scheme, Rest] ->
             case chappe_sip_lib:lower(Scheme) of
-                S when S =:= <<"sip">>; S =:= <<"sips">> -> sip_user(Rest);
-                S when S =:= <<"tel">>; S =:= <<"urn">> -> ok;
-                _ -> {416, <<"Unsupported URI Scheme">>}
+                S when S =:= <<"sip">>; S =:= <<"sips">> ->
+                    sip_request_uri(Uri, Rest);
+                S when S =:= <<"tel">>; S =:= <<"urn">> ->
+                    ok;
+                _ ->
+                    {416, <<"Unsupported URI Scheme">>}
             end;
         _ ->
             {416, <<"Unsupported URI Scheme">>}
     end.
 
-sip_user(<<"@", _/binary>>) -> {400, <<"Empty User In Request-URI">>};
-sip_user(_) -> ok.
+sip_request_uri(_Uri, <<"@", _/binary>>) ->
+    {400, <<"Empty User In Request-URI">>};
+sip_request_uri(Uri, _Rest) ->
+    case chappe_sip_uri:parse(Uri) of
+        {ok, _} -> ok;
+        {error, _} -> {400, <<"Bad Request-URI">>}
+    end.
 
 run_1(Msg, TxnH, Meta, Res, Middlewares, Handler) ->
     case unsupported_extensions(Msg, Meta) of

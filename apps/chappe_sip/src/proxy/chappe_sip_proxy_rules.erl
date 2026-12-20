@@ -141,7 +141,8 @@ looped(Msg) ->
         fun(V) ->
             case chappe_sip_hdr:via(V) of
                 {ok, #{host := H, params := #{<<"branch">> := Branch}} = Via} ->
-                    lists:member({H, maps:get(port, Via, 5060)}, Own) andalso
+                    Host = chappe_sip_uri:normalize_host(H),
+                    lists:member({Host, maps:get(port, Via, 5060)}, Own) andalso
                         branch_hash(Branch) =:= Hash;
                 _ ->
                     false
@@ -163,7 +164,9 @@ own_hops(Msg) ->
             chappe_sip_hdr:via(V)
         ],
         branch_hash(B) =/= undefined,
-        lists:member({H, maps:get(port, Via, 5060)}, Own)
+        lists:member(
+            {chappe_sip_uri:normalize_host(H), maps:get(port, Via, 5060)}, Own
+        )
     ]).
 
 vias(Msg) ->
@@ -206,7 +209,7 @@ hostport(Bin) ->
                     sips -> 5061;
                     _ -> 5060
                 end,
-            {ok, {H, maps:get(port, U, Default)}};
+            {ok, {chappe_sip_uri:normalize_host(H), maps:get(port, U, Default)}};
         _ ->
             error
     end.
