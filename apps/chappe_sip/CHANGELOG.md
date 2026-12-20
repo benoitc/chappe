@@ -8,6 +8,17 @@ says how apps are released.
 
 ### Fixed
 
+- SIP message body and multipart MIME handling (`chappe_sip_multipart`,
+  `chappe_sip_request_worker`, `chappe_sip_dialog_route`,
+  `chappe_sip_uac_sdp`, `chappe_sip_b2b`) now follows RFC 5621 Sections
+  4.2, 6.1, 8.3, 8.4, and 9.4: parses nested multiparts with bounded depth
+  (4) and total parts (16), treats unknown `multipart/*` subtypes as
+  `multipart/mixed`, picks the last understood alternative in
+  `multipart/alternative` (including in UAC and B2BUA responses), honors
+  outer `handling` on `multipart/alternative`, validates in-dialog
+  re-INVITE/UPDATE bodies, rejects malformed multiparts with 400 and
+  unsupported required inner parts or unreferenced `by-reference` parts
+  with 415, and no longer inspects bodies on proxy routes.
 - Non-INVITE server transactions and proxy forwarding now enforce RFC 4320
   Sections 4.1 and 4.2: 101..199 provisionals and 408 timeouts are refused
   or absorbed on non-INVITE requests across UAS, WebSocket, and proxy paths,

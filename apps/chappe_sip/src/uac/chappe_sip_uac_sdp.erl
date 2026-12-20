@@ -11,9 +11,9 @@
 -export([first_sdp/2, ack_answer/2, reject_answer/1]).
 -export([prack_answer/2, remote_sdp/2]).
 
-%% remember the first SDP any response brought
+%% remember the first SDP any response brought (plain or inside multipart)
 first_sdp(Msg, #data{first_sdp = <<>>} = D) ->
-    D#data{first_sdp = chappe_sip_msg:body(Msg)};
+    D#data{first_sdp = msg_sdp(Msg)};
 first_sdp(_Msg, D) ->
     D.
 
@@ -27,7 +27,7 @@ ack_answer(_Msg, #data{opts = #{no_ack := true}}) ->
     %% 3PCC: the answer goes in the ACK the app sends (chappe_sip_dialog:ack/2)
     {ok, <<>>};
 ack_answer(Msg, #data{opts = Opts}) ->
-    Offer = chappe_sip_msg:body(Msg),
+    Offer = msg_sdp(Msg),
     case {offered(Opts), Offer} of
         {true, _} ->
             {ok, <<>>};
@@ -71,7 +71,7 @@ reject_line(L) ->
 %% RFC 3262 5: an offer in a reliable 1xx (our INVITE had none) is
 %% answered in the PRACK; the 2xx then carries no new offer
 prack_answer(Msg, #data{opts = Opts, local_answer = <<>>} = D) ->
-    Offer = chappe_sip_msg:body(Msg),
+    Offer = msg_sdp(Msg),
     case offered(Opts) orelse Offer =:= <<>> of
         true ->
             {<<>>, D};
@@ -89,5 +89,12 @@ prack_answer(_Msg, D) ->
 remote_sdp(Msg, #data{opts = Opts, first_sdp = First, local_answer = A}) ->
     case (offered(Opts) orelse A =/= <<>>) andalso First =/= <<>> of
         true -> First;
-        false -> chappe_sip_msg:body(Msg)
+        false -> msg_sdp(Msg)
+    end.
+
+%% RFC 5621 4.2: extract SDP from plain or multipart response bodies.
+msg_sdp(Msg) ->
+    case chappe_sip_multipart:extract_sdp(Msg) of
+        {ok, Sdp} -> Sdp;
+        error -> <<>>
     end.

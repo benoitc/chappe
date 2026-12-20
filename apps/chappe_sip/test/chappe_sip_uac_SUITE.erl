@@ -22,6 +22,7 @@
     uac_engine_restart/1,
     uac_redirect_strips_auth/1,
     uac_raw_body/1,
+    uac_multipart_response/1,
     uac_contact_params/1,
     uac_bye_on_ack/1
 ]).
@@ -37,6 +38,7 @@ all() ->
         uac_engine_restart,
         uac_redirect_strips_auth,
         uac_raw_body,
+        uac_multipart_response,
         uac_contact_params,
         uac_bye_on_ack
     ].
@@ -245,6 +247,45 @@ uac_raw_body(_Config) ->
     after 4000 -> ct:fail(no_ack)
     end,
     ?assertEqual(sdp(), chappe_sip_dialog:remote_sdp(Dialog)),
+    ok = chappe_sip_dialog:destroy(Dialog).
+
+%% RFC 5621 4.2 & 6.1: a UAC extracts SDP from a multipart/alternative
+%% response body, picking the last understood SDP part.
+%% req: R5621-01
+uac_multipart_response(_Config) ->
+    {EnginePort, UasPort} = setup(),
+    Sdp = sdp(),
+    AltBody = <<
+        "--alt\r\nContent-Type: application/sdp\r\n\r\n",
+        Sdp/binary,
+        "\r\n--alt\r\nContent-Type: application/x-future\r\n\r\n"
+        "future\r\n--alt--\r\n"
+    >>,
+    uas(UasPort, fun(Uas) ->
+        {Inv, Src} = uas_recv(Uas, <<"INVITE">>),
+        ToTag = tag(),
+        R200 = resp(
+            Inv,
+            200,
+            <<"OK">>,
+            ToTag,
+            [
+                {<<"Contact">>, contact(UasPort)},
+                {<<"Content-Type">>, <<"multipart/alternative;boundary=alt">>}
+            ],
+            AltBody
+        ),
+        uas_send(Uas, Src, R200),
+        {_Ack, _} = uas_recv(Uas, <<"ACK">>),
+        {Bye, BSrc} = uas_recv(Uas, <<"BYE">>),
+        uas_send(Uas, BSrc, resp(Bye, 200, <<"OK">>, ToTag, [], <<>>))
+    end),
+    Uri = <<"sip:mp@127.0.0.1:", (integer_to_binary(UasPort))/binary>>,
+    {ok, Dialog} = chappe_sip:create_uac(Uri, #{
+        contact => contact(EnginePort),
+        local_sdp => Sdp
+    }),
+    ?assertEqual(Sdp, chappe_sip_dialog:remote_sdp(Dialog)),
     ok = chappe_sip_dialog:destroy(Dialog).
 
 %% contact_params ride after the Contact's angle brackets (a conference

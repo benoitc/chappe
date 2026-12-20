@@ -101,6 +101,7 @@
     contact_reachable/1,
     reliable_provisional_require/1,
     unsupported_body_415/1,
+    rfc5621_multipart_body_handling/1,
     content_encoding_415/1,
     response_not_encoded/1,
     cseq_method_mismatch_400/1,
@@ -171,6 +172,7 @@ groups() ->
             contact_reachable,
             reliable_provisional_require,
             unsupported_body_415,
+            rfc5621_multipart_body_handling,
             content_encoding_415,
             response_not_encoded,
             cseq_method_mismatch_400,
@@ -1027,7 +1029,24 @@ unsupported_body_415(Config) ->
         {handler, _} -> ct:fail(handler_ran)
     after 300 -> ok
     end,
-    ?assertEqual(486, status(Try([], <<"multipart/mixed;boundary=x">>))),
+    ValidMp = <<
+        "--x\r\nContent-Type: application/sdp\r\n\r\n",
+        (sdp())/binary,
+        "\r\n--x--\r\n"
+    >>,
+    InvMp = request(
+        <<"INVITE">>,
+        <<"sip:app@127.0.0.1">>,
+        #{
+            port => port(Sock),
+            body => ValidMp,
+            content_type => <<"multipart/mixed;boundary=x">>
+        }
+    ),
+    send(Sock, Port, InvMp),
+    {RMp, _} = recv(Sock, final, 3000),
+    send(Sock, Port, ack_non2xx(InvMp, RMp)),
+    ?assertEqual(486, status(RMp)),
     ?assertEqual(
         486,
         status(
@@ -1037,6 +1056,80 @@ unsupported_body_415(Config) ->
             )
         )
     ).
+
+%% RFC 5621 4.2, 8.3, 8.4, 9.4: nested multipart/mixed + multipart/alternative,
+%% unknown multipart/* treated as mixed, malformed multipart -> 400,
+%% unreferenced by-reference (required -> 415, optional -> pass), and proxy
+%% routes do not reject opaque bodies.
+%% req: R5621-01 R5621-02 R5621-03 R5621-04
+rfc5621_multipart_body_handling(Config) ->
+    {Port, Sock} = {?config(port, Config), ?config(sock, Config)},
+    ok = chappe_sip:invite(fun(_Req, Res) ->
+        chappe_sip_res:send(Res, 486)
+    end),
+    Send = fun(CT, Body, Hdrs) ->
+        Inv = request(
+            <<"INVITE">>,
+            <<"sip:app@127.0.0.1">>,
+            #{
+                port => port(Sock),
+                body => Body,
+                content_type => CT,
+                headers => Hdrs
+            }
+        ),
+        send(Sock, Port, Inv),
+        {R, _} = recv(Sock, final, 3000),
+        send(Sock, Port, ack_non2xx(Inv, R)),
+        status(R)
+    end,
+    Sdp = sdp(),
+    %% 1. Nested multipart/mixed + multipart/alternative -> accepted (486)
+    Alt = <<
+        "--a1\r\nContent-Type: application/x-future\r\n"
+        "Content-Disposition: session;handling=required\r\n\r\nfuture\r\n"
+        "--a1\r\nContent-Type: application/sdp\r\n\r\n",
+        Sdp/binary,
+        "\r\n--a1--\r\n"
+    >>,
+    Nested = <<
+        "--m1\r\nContent-Type: multipart/alternative;boundary=a1\r\n\r\n",
+        Alt/binary,
+        "\r\n--m1--\r\n"
+    >>,
+    ?assertEqual(486, Send(<<"multipart/mixed;boundary=m1">>, Nested, [])),
+    %% 2. Unknown multipart subtype (multipart/related) -> treated as mixed
+    Rel = <<
+        "--r1\r\nContent-Type: application/sdp\r\n\r\n",
+        Sdp/binary,
+        "\r\n--r1--\r\n"
+    >>,
+    ?assertEqual(486, Send(<<"multipart/related;boundary=r1">>, Rel, [])),
+    %% 3. Malformed multipart (missing close delimiter) -> 400
+    ?assertEqual(
+        400, Send(<<"multipart/mixed;boundary=x">>, <<"--x\r\nbroken">>, [])
+    ),
+    %% 4. Unreferenced by-reference (required) -> 415; optional -> accepted
+    ByRef = <<
+        "--b1\r\nContent-Type: application/sdp\r\n\r\n",
+        Sdp/binary,
+        "\r\n--b1\r\nContent-Type: application/x-ref\r\n"
+        "Content-Disposition: by-reference\r\n"
+        "Content-ID: <id1@example.com>\r\n\r\ndata\r\n"
+        "--b1--\r\n"
+    >>,
+    ?assertEqual(415, Send(<<"multipart/mixed;boundary=b1">>, ByRef, [])),
+    ByRefOpt = binary:replace(
+        ByRef, <<"by-reference">>, <<"by-reference;handling=optional">>
+    ),
+    ?assertEqual(486, Send(<<"multipart/mixed;boundary=b1">>, ByRefOpt, [])),
+    %% 5. Proxy route does not reject an opaque body with 415
+    ok = chappe_sip:handle(
+        <<"INVITE">>,
+        fun(_Req, Res) -> chappe_sip_res:send(Res, 486) end,
+        #{proxy => true}
+    ),
+    ?assertEqual(486, Send(<<"application/x-opaque">>, <<"opaque">>, [])).
 
 %% An INVITE whose SDP carries a Content-Encoding we do not apply (br)
 %% gets 415 with Accept-Encoding listing
@@ -1481,9 +1574,11 @@ non_invite_final_only(Config) ->
      || {M, N} <- [{<<"INFO">>, 2}, {<<"BYE">>, 3}]
     ].
 
-%% Provisionals the app sends to a MESSAGE go out and the last one answers
-%% a retransmission; the final goes out and answers the next one; a second
-%% final from the app is not sent.
+%% RFC 3261 17.2.2 + RFC 4320 4.1: 181 and early UDP 100 are rejected on a
+%% non-INVITE; once Timer E reaches T2 the server transaction enters
+%% Proceeding with 100 Trying, forwards a further 100 and answers
+%% retransmissions with 100; the final moves to Completed, answers
+%% retransmissions, and suppresses a second final.
 %% req: R3261-323 R3261-324 R3261-325 R3261-326 R3261-327 R3261-329
 %% req: R3261-330
 non_invite_provisionals(Config) ->
@@ -1491,9 +1586,14 @@ non_invite_provisionals(Config) ->
     Test = self(),
     ok = chappe_sip:message(fun(_Req, Res) ->
         Test ! {handler, self()},
-        ok = chappe_sip_res:send(Res, 100),
+        ?assertEqual(
+            {error, non_invite_provisional}, chappe_sip_res:send(Res, 181)
+        ),
+        ?assertEqual(
+            {error, early_non_invite_100}, chappe_sip_res:send(Res, 100)
+        ),
         receive
-            p2 -> ok = chappe_sip_res:send(Res, 181)
+            p2 -> ok = chappe_sip_res:send(Res, 100)
         end,
         receive
             final -> ok = chappe_sip_res:send(Res, 200)
@@ -1515,11 +1615,11 @@ non_invite_provisionals(Config) ->
             {handler, H0} -> H0
         after 3000 -> ct:fail(no_handler)
         end,
-    {_, _} = recv(Sock, {status, 100}, 3000),
+    {_, _} = recv(Sock, {status, 100}, 5000),
     H ! p2,
-    {_, _} = recv(Sock, {status, 181}, 3000),
+    {_, _} = recv(Sock, {status, 100}, 3000),
     send(Sock, Port, Msg),
-    {_, _} = recv(Sock, {status, 181}, 1000),
+    {_, _} = recv(Sock, {status, 100}, 1000),
     H ! final,
     {_, _} = recv(Sock, {status, 200}, 3000),
     send(Sock, Port, Msg),

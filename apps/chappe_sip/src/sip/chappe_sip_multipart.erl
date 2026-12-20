@@ -1,29 +1,45 @@
 %% Copyright 2026 Benoit Chesneau
 %% SPDX-License-Identifier: Apache-2.0
 
-%% @doc multipart/mixed bodies (RFC 2046 5.1), as SIP carries them: an SDP
-%% offer next to SIPREC metadata (RFC 7866 9.1) or a location.
+%% @doc SIP MIME message body handling (RFC 2046 5.1, RFC 5621).
 %%
-%% build/1 makes the body and the Content-Type naming its boundary;
-%% parse/2 splits one back into its parts. Each part has its content type,
-%% its Content-Disposition when it carries one, and its body. parse/2 is
-%% total and bounded: at most ?MAX_PARTS parts, and a part whose headers
-%% do not end, or a body with no closing delimiter, is {error, _}. A body
-%% that is not multipart comes back as its one part.
+%% Builds and parses multipart bodies (multipart/mixed, multipart/alternative,
+%% unknown multipart/* subtypes treated as multipart/mixed, and nested
+%% multiparts), enforces bounded recursion (?MAX_DEPTH, ?MAX_PARTS total),
+%% extracts SDP honoring multipart/alternative preference order (last
+%% understood part), and validates session request bodies (Content-Encoding,
+%% Content-Disposition handling=required/optional, and by-reference).
 -module(chappe_sip_multipart).
 
--export([build/1, parse/2, find/2, content_type/1]).
+-export([
+    build/1,
+    parse/2,
+    parse_tree/2,
+    find/2,
+    content_type/1,
+    extract_sdp/1,
+    extract_sdp/2,
+    check_session_body/1,
+    check_session_body/2
+]).
 
--export_type([part/0]).
+-export_type([part/0, node_tree/0]).
 
 -type part() :: #{
     content_type := binary(),
     body := binary(),
-    disposition => binary()
+    disposition => binary(),
+    encoding => binary(),
+    content_id => binary()
 }.
 
-%% more parts than SIP has any use for are refused (resource bound)
+-type node_tree() ::
+    {leaf, part()}
+    | {multipart, binary(), map(), [node_tree()]}.
+
+%% Resource bounds across the entire MIME tree (not per level).
 -define(MAX_PARTS, 16).
+-define(MAX_DEPTH, 4).
 
 %% The body of Parts and the Content-Type it goes with.
 -spec build([part()]) -> {binary(), binary()}.
@@ -38,7 +54,9 @@ build(Parts) ->
                 <<"Content-Type: ">>,
                 CT,
                 <<"\r\n">>,
-                disposition(P),
+                opt_hdr(disposition, <<"Content-Disposition: ">>, P),
+                opt_hdr(encoding, <<"Content-Encoding: ">>, P),
+                opt_hdr(content_id, <<"Content-ID: ">>, P),
                 <<"\r\n">>,
                 Bin,
                 <<"\r\n">>
@@ -49,13 +67,11 @@ build(Parts) ->
     ),
     {<<"multipart/mixed;boundary=", B/binary>>, Body}.
 
-disposition(#{disposition := D}) ->
-    [<<"Content-Disposition: ">>, D, <<"\r\n">>];
-disposition(_) ->
-    [].
-
-%% the CRLF before each delimiter belongs to the delimiter (RFC 2046
-%% 5.1.1), so a part's body goes as it is
+opt_hdr(Key, Label, Map) ->
+    case maps:find(Key, Map) of
+        {ok, V} -> [Label, V, <<"\r\n">>];
+        error -> []
+    end.
 
 %% 96 random bits, hex: never in an SDP or an XML document by chance
 boundary_token() ->
@@ -76,21 +92,26 @@ content_type(<<"--", Rest/binary>>) ->
 content_type(_) ->
     <<"application/sdp">>.
 
-%% The parts of Body, given its Content-Type. A body that is not multipart
-%% is one part of that type.
+%% The flattened leaf parts of Body, given its Content-Type (recursively
+%% parsing nested multiparts up to ?MAX_DEPTH and ?MAX_PARTS total). A
+%% non-multipart body comes back as one part.
 -spec parse(binary() | undefined, binary()) ->
     {ok, [part()]} | {error, term()}.
-parse(undefined, _Body) ->
-    {error, no_content_type};
 parse(CT, Body) ->
-    case media_type(CT) of
-        <<"multipart/", _/binary>> ->
-            case boundary(CT) of
-                {ok, B} -> split(B, Body);
-                error -> {error, no_boundary}
-            end;
-        Type ->
-            {ok, [#{content_type => Type, body => Body}]}
+    case parse_tree(CT, Body) of
+        {ok, Tree} -> {ok, flatten(Tree)};
+        {error, _} = E -> E
+    end.
+
+%% Parse Body into a bounded recursive MIME tree (RFC 5621 4.2).
+-spec parse_tree(binary() | undefined, binary()) ->
+    {ok, node_tree()} | {error, term()}.
+parse_tree(undefined, _Body) ->
+    {error, no_content_type};
+parse_tree(CT, Body) ->
+    case parse_node(#{content_type => CT, body => Body}, 0, ?MAX_PARTS) of
+        {ok, Tree, _Rem} -> {ok, Tree};
+        {error, _} = E -> E
     end.
 
 %% The first part of type Type (lowercase, no parameters).
@@ -101,8 +122,294 @@ find(Type, Parts) ->
         [] -> error
     end.
 
+%% Extract an SDP body from a SIP message (plain application/sdp or
+%% multipart/mixed, multipart/alternative, unknown multipart/*, nested).
+%% For multipart/alternative, picks the last understood SDP part (RFC 5621 6.1).
+-spec extract_sdp(chappe_sip_msg:msg()) -> {ok, binary()} | error.
+extract_sdp(Msg) ->
+    Body = chappe_sip_msg:body(Msg),
+    CT = chappe_sip_msg:get(<<"content-type">>, Msg),
+    case {CT, Body} of
+        {_, <<>>} ->
+            error;
+        {undefined, _} ->
+            {ok, Body};
+        {_, _} ->
+            extract_sdp(CT, Body, header_cid_refs(Msg))
+    end.
+
+-spec extract_sdp(binary() | undefined, binary()) -> {ok, binary()} | error.
+extract_sdp(CT, Body) ->
+    extract_sdp(CT, Body, []).
+
+extract_sdp(_CT, <<>>, _CidRefs) ->
+    error;
+extract_sdp(CT, Body, CidRefs) ->
+    case parse_tree(CT, Body) of
+        {ok, Tree} -> pick_sdp(Tree, CidRefs);
+        {error, _} -> error
+    end.
+
+%% Validate a session-bearing UAS request body (INVITE / UPDATE) per RFC 3261
+%% 8.2.3, 20.11 and RFC 5621 Sections 4.2, 8.2-8.4, 9.4.
+-spec check_session_body(chappe_sip_msg:msg()) ->
+    ok | {error, bad_body | unsupported}.
+check_session_body(Msg) ->
+    check_session_body(Msg, #{}).
+
+-spec check_session_body(chappe_sip_msg:msg(), map()) ->
+    ok | {error, bad_body | unsupported}.
+check_session_body(Msg, Opts) ->
+    case chappe_sip_msg:body(Msg) of
+        <<>> ->
+            ok;
+        Body ->
+            CT = chappe_sip_msg:get(<<"content-type">>, Msg),
+            Disp = chappe_sip_msg:get(<<"content-disposition">>, Msg),
+            Enc = chappe_sip_msg:get(<<"content-encoding">>, Msg),
+            Cid = chappe_sip_msg:get(<<"content-id">>, Msg),
+            check_top_body(Msg, Body, {CT, Disp, Enc, Cid}, Opts)
+    end.
+
+check_top_body(Msg, Body, {CT, Disp, Enc, Cid}, Opts) ->
+    {DispType, Handling} = parse_disposition(Disp),
+    case identity_encoding(Enc) of
+        false when Handling =:= optional ->
+            ok;
+        false ->
+            {error, unsupported};
+        true ->
+            check_top_type(Msg, Body, {CT, DispType, Handling, Cid}, Opts)
+    end.
+
+check_top_type(_Msg, _Body, {undefined, _Disp, optional, _Cid}, _Opts) ->
+    ok;
+check_top_type(_Msg, _Body, {undefined, _Disp, required, _Cid}, _Opts) ->
+    {error, unsupported};
+check_top_type(Msg, Body, {CT, DispType, Handling, Cid}, Opts) ->
+    CidRefs = header_cid_refs(Msg),
+    case media_type(CT) of
+        <<"multipart/", _/binary>> ->
+            check_multipart_top(CT, Body, Handling, CidRefs, Opts);
+        Type ->
+            Part0 = #{content_type => Type, body => Body},
+            Part = maybe_put(content_id, Cid, Part0),
+            check_leaf(Type, DispType, Handling, Part, CidRefs)
+    end.
+
+check_multipart_top(CT, Body, Handling, CidRefs, Opts) ->
+    case parse_tree(CT, Body) of
+        {ok, Tree} ->
+            validate_tree(Tree, Handling, CidRefs);
+        {error, _} ->
+            %% SIPREC SRS routes validate and answer 488 on malformed bodies
+            %% inside chappe_sip_siprec_srs:serve/3.
+            case lists:member(<<"siprec">>, maps:get(option_tags, Opts, [])) of
+                true -> ok;
+                false -> {error, bad_body}
+            end
+    end.
+
+%% RFC 5621 8.3: multipart/alternative uses the outer handling parameter and
+%% ignores the inner parts' handling parameters; at least one alternative
+%% must be understood.
+validate_tree(
+    {multipart, <<"alternative">>, _Meta, Children}, Handling, CidRefs
+) ->
+    case lists:any(fun(C) -> alt_understood(C, CidRefs) end, Children) of
+        true -> ok;
+        false when Handling =:= optional -> ok;
+        false -> {error, unsupported}
+    end;
+%% RFC 5621 4.2, 8.2, 10: multipart/mixed and unknown multipart/* subtypes
+%% are processed as multipart/mixed.
+validate_tree({multipart, _Subtype, _Meta, Children}, optional, _CidRefs) ->
+    _ = Children,
+    ok;
+validate_tree({multipart, _Subtype, _Meta, Children}, required, CidRefs) ->
+    check_mixed_children(Children, CidRefs);
+validate_tree({leaf, Part}, Handling, CidRefs) ->
+    {DispType, _} = parse_disposition(maps:get(disposition, Part, undefined)),
+    check_leaf(
+        media_type(maps:get(content_type, Part)),
+        DispType,
+        Handling,
+        Part,
+        CidRefs
+    ).
+
+check_mixed_children([], _CidRefs) ->
+    ok;
+check_mixed_children([Child | Rest], CidRefs) ->
+    case check_mixed_child(Child, CidRefs) of
+        ok -> check_mixed_children(Rest, CidRefs);
+        {error, _} = E -> E
+    end.
+
+check_mixed_child({multipart, _Sub, Meta, _} = Tree, CidRefs) ->
+    {_DispType, Handling} = parse_disposition(
+        maps:get(disposition, Meta, undefined)
+    ),
+    case identity_encoding(maps:get(encoding, Meta, undefined)) of
+        false when Handling =:= optional -> ok;
+        false -> {error, unsupported};
+        true -> validate_tree(Tree, Handling, CidRefs)
+    end;
+check_mixed_child({leaf, Part}, CidRefs) ->
+    {DispType, Handling} = parse_disposition(
+        maps:get(disposition, Part, undefined)
+    ),
+    case identity_encoding(maps:get(encoding, Part, undefined)) of
+        false when Handling =:= optional ->
+            ok;
+        false ->
+            {error, unsupported};
+        true ->
+            check_leaf(
+                media_type(maps:get(content_type, Part)),
+                DispType,
+                Handling,
+                Part,
+                CidRefs
+            )
+    end.
+
+%% RFC 5621 8.4 & 9.4: check content type, disposition type, and by-reference.
+check_leaf(_Type, <<"by-reference">>, Handling, Part, CidRefs) ->
+    case is_referenced(Part, CidRefs) of
+        true -> ok;
+        false when Handling =:= optional -> ok;
+        false -> {error, unsupported}
+    end;
+check_leaf(<<"application/sdp">>, DispType, Handling, _Part, _CidRefs) ->
+    case
+        DispType =:= undefined orelse DispType =:= <<"session">> orelse
+            DispType =:= <<"early-session">>
+    of
+        true -> ok;
+        false when Handling =:= optional -> ok;
+        false -> {error, unsupported}
+    end;
+check_leaf(Type, DispType, Handling, _Part, _CidRefs) when
+    Type =:= <<"application/rs-metadata+xml">>;
+    Type =:= <<"application/rs-metadata">>
+->
+    case DispType =:= undefined orelse DispType =:= <<"recording-session">> of
+        true -> ok;
+        false when Handling =:= optional -> ok;
+        false -> {error, unsupported}
+    end;
+check_leaf(_Type, _DispType, optional, _Part, _CidRefs) ->
+    ok;
+check_leaf(_Type, _DispType, required, _Part, _CidRefs) ->
+    {error, unsupported}.
+
+%% For multipart/alternative, a child is understood if its encoding is
+%% identity and its own type/tree is understood (inner handling ignored).
+alt_understood({multipart, _Sub, Meta, _} = Tree, CidRefs) ->
+    identity_encoding(maps:get(encoding, Meta, undefined)) andalso
+        validate_tree(Tree, required, CidRefs) =:= ok;
+alt_understood({leaf, Part}, CidRefs) ->
+    {DispType, _} = parse_disposition(maps:get(disposition, Part, undefined)),
+    identity_encoding(maps:get(encoding, Part, undefined)) andalso
+        check_leaf(
+            media_type(maps:get(content_type, Part)),
+            DispType,
+            required,
+            Part,
+            CidRefs
+        ) =:= ok.
+
+%% ---- SDP extraction ----
+
+pick_sdp({leaf, #{content_type := CT, body := Body} = Part}, CidRefs) ->
+    {DispType, _} = parse_disposition(maps:get(disposition, Part, undefined)),
+    ValidDisp =
+        DispType =:= undefined orelse DispType =:= <<"session">> orelse
+            DispType =:= <<"early-session">> orelse
+            (DispType =:= <<"by-reference">> andalso
+                is_referenced(Part, CidRefs)),
+    case
+        media_type(CT) =:= <<"application/sdp">> andalso
+            identity_encoding(maps:get(encoding, Part, undefined)) andalso
+            ValidDisp
+    of
+        true -> {ok, Body};
+        false -> error
+    end;
+pick_sdp({multipart, <<"alternative">>, Meta, Children}, CidRefs) ->
+    case identity_encoding(maps:get(encoding, Meta, undefined)) of
+        false -> error;
+        %% RFC 5621 6.1: richest/most preferred alternative is LAST
+        true -> first_sdp(lists:reverse(Children), CidRefs)
+    end;
+pick_sdp({multipart, _Subtype, Meta, Children}, CidRefs) ->
+    case identity_encoding(maps:get(encoding, Meta, undefined)) of
+        false -> error;
+        true -> first_sdp(Children, CidRefs)
+    end.
+
+first_sdp([], _CidRefs) ->
+    error;
+first_sdp([Child | Rest], CidRefs) ->
+    case pick_sdp(Child, CidRefs) of
+        {ok, _} = Ok -> Ok;
+        error -> first_sdp(Rest, CidRefs)
+    end.
+
+%% ---- bounded recursive MIME parser ----
+
+parse_node(#{content_type := CT, body := Body} = Part, Depth, Budget) ->
+    case media_type(CT) of
+        <<"multipart/", Subtype/binary>> when Depth >= ?MAX_DEPTH ->
+            _ = Subtype,
+            {error, max_depth};
+        <<"multipart/", Subtype/binary>> ->
+            case boundary(CT) of
+                {ok, B} ->
+                    case split_raw(B, Body, Budget) of
+                        {ok, RawParts, Budget1} ->
+                            parse_children(
+                                RawParts,
+                                Depth + 1,
+                                Budget1,
+                                [],
+                                Subtype,
+                                maps:remove(body, Part)
+                            );
+                        {error, _} = E ->
+                            E
+                    end;
+                error ->
+                    {error, no_boundary}
+            end;
+        Type ->
+            {ok, {leaf, Part#{content_type => Type}}, Budget}
+    end.
+
+parse_children([], _Depth, Budget, Acc, Subtype, Meta) ->
+    {ok, {multipart, Subtype, Meta, lists:reverse(Acc)}, Budget};
+parse_children([Raw | Rest], Depth, Budget, Acc, Subtype, Meta) ->
+    case part(Raw) of
+        {ok, P} ->
+            case parse_node(P, Depth, Budget) of
+                {ok, Node, Budget1} ->
+                    parse_children(
+                        Rest, Depth, Budget1, [Node | Acc], Subtype, Meta
+                    );
+                {error, _} = E ->
+                    E
+            end;
+        {error, _} = E ->
+            E
+    end.
+
+flatten({leaf, Part}) ->
+    [Part];
+flatten({multipart, _Sub, _Meta, Children}) ->
+    lists:append([flatten(C) || C <- Children]).
+
 %% The boundary parameter of a multipart Content-Type, unquoted.
--spec boundary(binary()) -> {ok, binary()} | error.
 boundary(CT) ->
     case chappe_sip_hdr:params(CT) of
         #{<<"boundary">> := B0} when is_binary(B0) ->
@@ -128,31 +435,24 @@ media_type(CT) ->
     chappe_sip_lib:lower(chappe_sip_lib:trim(Type)).
 
 %% Body as delimited by --B lines: the preamble is ignored, each part runs
-%% up to the CRLF before the next delimiter, the epilogue after --B--
-%% too.
-split(B, Body) ->
+%% up to the CRLF before the next delimiter, the epilogue after --B-- too.
+split_raw(B, Body, Budget) ->
     Delim = <<"--", B/binary>>,
     case binary:split(Body, Delim) of
-        [_Preamble, Rest] -> parts(Delim, after_line(Rest), []);
+        [_Preamble, Rest] -> raw_parts(Delim, after_line(Rest), Budget, []);
         [_] -> {error, no_delimiter}
     end.
 
-parts(_Delim, _Rest, Acc) when length(Acc) >= ?MAX_PARTS ->
+raw_parts(_Delim, _Rest, Budget, _Acc) when Budget =< 0 ->
     {error, too_many_parts};
-parts(Delim, Rest, Acc) ->
+raw_parts(Delim, Rest, Budget, Acc) ->
     case binary:split(Rest, <<"\r\n", Delim/binary>>) of
         [Raw, <<"--", _/binary>>] ->
-            add(Raw, Acc, fun(Acc1) -> {ok, lists:reverse(Acc1)} end);
+            {ok, lists:reverse([Raw | Acc]), Budget - 1};
         [Raw, Next] ->
-            add(Raw, Acc, fun(Acc1) -> parts(Delim, after_line(Next), Acc1) end);
+            raw_parts(Delim, after_line(Next), Budget - 1, [Raw | Acc]);
         [_] ->
             {error, no_close_delimiter}
-    end.
-
-add(Raw, Acc, Then) ->
-    case part(Raw) of
-        {ok, P} -> Then([P | Acc]);
-        {error, _} = E -> E
     end.
 
 %% what follows a delimiter on its line (transport padding) is skipped
@@ -195,4 +495,67 @@ headers([L | Ls], P) ->
 
 header(<<"content-type">>, V, P) -> P#{content_type => V};
 header(<<"content-disposition">>, V, P) -> P#{disposition => V};
+header(<<"content-encoding">>, V, P) -> P#{encoding => V};
+header(<<"content-id">>, V, P) -> P#{content_id => V};
 header(_, _V, P) -> P.
+
+%% ---- disposition, encoding, and Content-ID helpers ----
+
+parse_disposition(undefined) ->
+    {undefined, required};
+parse_disposition(Bin) ->
+    [Type0 | _] = binary:split(Bin, <<";">>),
+    Type = chappe_sip_lib:lower(chappe_sip_lib:trim(Type0)),
+    Handling =
+        case maps:get(<<"handling">>, chappe_sip_hdr:params(Bin), undefined) of
+            V when is_binary(V) ->
+                case chappe_sip_lib:lower(V) of
+                    <<"optional">> -> optional;
+                    _ -> required
+                end;
+            _ ->
+                required
+        end,
+    {Type, Handling}.
+
+identity_encoding(undefined) ->
+    true;
+identity_encoding(Enc) ->
+    chappe_sip_lib:lower(chappe_sip_lib:trim(Enc)) =:= <<"identity">>.
+
+header_cid_refs(Msg) ->
+    lists:append([
+        cid_refs(Val)
+     || {Norm, _Name, Val} <- chappe_sip_msg:all_headers(Msg),
+        Norm =/= <<"content-id">>
+    ]).
+
+cid_refs(Val) ->
+    case
+        re:run(Val, <<"cid:([^>;\\s,\"]+)">>, [
+            global, caseless, {capture, [1], binary}
+        ])
+    of
+        {match, Matches} -> [Cid || [Cid] <- Matches];
+        nomatch -> []
+    end.
+
+is_referenced(#{content_id := RawCid}, CidRefs) ->
+    lists:member(norm_cid(RawCid), CidRefs);
+is_referenced(_Part, _CidRefs) ->
+    false.
+
+norm_cid(Raw) ->
+    T = chappe_sip_lib:trim(Raw),
+    case T of
+        <<"<", Rest/binary>> ->
+            case binary:split(Rest, <<">">>) of
+                [Id, _] -> Id;
+                _ -> T
+            end;
+        _ ->
+            T
+    end.
+
+maybe_put(_K, undefined, M) -> M;
+maybe_put(K, V, M) -> M#{K => V}.

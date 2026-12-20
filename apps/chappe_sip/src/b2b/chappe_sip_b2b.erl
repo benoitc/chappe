@@ -1161,21 +1161,26 @@ early_body(BMsg, #{opts := Opts, media := M0} = W) ->
     of
         {<<>>, _} ->
             {[], <<>>, W};
-        {Sdp, CT} when CT =:= undefined; CT =:= <<"application/sdp">> ->
-            M = chappe_sip_b2b_media:set_tag(
-                b, chappe_sip_msg:to_tag(BMsg), M0
-            ),
-            case chappe_sip_b2b_media:answer(b, Sdp, M) of
-                {ok, Out, M1} ->
-                    Early = iolist_to_binary(compute_sdp_a(Opts, Out)),
-                    {[{<<"Content-Type">>, <<"application/sdp">>}], Early, W#{
-                        media := M1
-                    }};
-                {reject, _} ->
-                    {[], <<>>, W#{media := M}}
-            end;
         {Body, CT} ->
-            {[{<<"Content-Type">>, CT}], Body, W}
+            case chappe_sip_multipart:extract_sdp(BMsg) of
+                {ok, Sdp} ->
+                    M = chappe_sip_b2b_media:set_tag(
+                        b, chappe_sip_msg:to_tag(BMsg), M0
+                    ),
+                    case chappe_sip_b2b_media:answer(b, Sdp, M) of
+                        {ok, Out, M1} ->
+                            Early = iolist_to_binary(compute_sdp_a(Opts, Out)),
+                            {
+                                [{<<"Content-Type">>, <<"application/sdp">>}],
+                                Early,
+                                W#{media := M1}
+                            };
+                        {reject, _} ->
+                            {[], <<>>, W#{media := M}}
+                    end;
+                error ->
+                    {[{<<"Content-Type">>, CT}], Body, W}
+            end
     end.
 
 %% The Contact a B2BUA puts on what it sends A for request Req: the
