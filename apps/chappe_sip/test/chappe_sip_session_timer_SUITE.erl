@@ -253,6 +253,7 @@ uas_refreshes_by_reinvite(_Config) ->
     ?UA:peer(0, fun(Sock) ->
         {_, _D} = establish(Sock, EP, [{<<"Session-Expires">>, <<"4">>}]),
         {Re, S} = ?UA:recv_req(Sock, <<"INVITE">>, 8000),
+        P = integer_to_binary(?UA:lport(Sock)),
         ?UA:send(
             Sock,
             S,
@@ -262,7 +263,8 @@ uas_refreshes_by_reinvite(_Config) ->
                 <<"OK">>,
                 <<>>,
                 [
-                    {<<"Contact">>, <<"<sip:caller@127.0.0.1>">>},
+                    {<<"Contact">>,
+                        <<"<sip:caller@127.0.0.1:", P/binary, ">">>},
                     {<<"Session-Expires">>, <<"4;refresher=uac">>}
                 ],
                 ?UA:sdp(<<"caller">>)

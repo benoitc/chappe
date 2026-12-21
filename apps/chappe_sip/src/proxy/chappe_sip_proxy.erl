@@ -48,7 +48,9 @@
     %% Timer C fired after a provisional: CANCELled, its final is a 408
     expired = false :: boolean(),
     %% the listen address this branch leaves from, with several
-    local :: binary() | undefined
+    local :: binary() | undefined,
+    %% Max-Breadth allocated to this active branch (RFC 5393 5.3)
+    breadth = 0 :: non_neg_integer()
 }).
 
 -record(px, {
@@ -89,7 +91,9 @@
     depths = #{} :: #{dest() => pos_integer()},
     %% the hops the request made through this proxy before (its Vias of
     %% ours): the depth the app's targets start at
-    hops = 0 :: non_neg_integer()
+    hops = 0 :: non_neg_integer(),
+    %% RFC 5393 5.3.2: {IncomingMaxBreadth, OutgoingMaxBreadth}
+    breadth = {60, 0} :: {pos_integer(), non_neg_integer()}
 }).
 
 -spec proxy_request(chappe_sip_req:req(), dest() | [dest()], map()) ->
@@ -99,23 +103,17 @@
         responses := [100..699]
     }}
     | {error, term()}.
-proxy_request(Req, Dest, Opts) when is_binary(Dest) ->
-    proxy_request(Req, [Dest], Opts);
-proxy_request(Req, {ws, _} = Dest, Opts) ->
-    proxy_request(Req, [Dest], Opts);
-proxy_request(Req, {flow, _, _} = Dest, Opts) ->
-    proxy_request(Req, [Dest], Opts);
-proxy_request(Req, {route, _, _} = Dest, Opts) ->
-    proxy_request(Req, [Dest], Opts);
 proxy_request(_Req, [], _Opts) ->
     {error, no_destination};
-proxy_request(Req, Dests, Opts) ->
+proxy_request(Req, Dests, Opts) when is_list(Dests) ->
     %% options checked before anything is sent: a bad one leaves the
     %% request to the worker, which answers 500
     case chappe_sip_proxy_redirect:check_opts(Opts) of
         ok -> proxy_checked(Req, Dests, Opts);
         {error, _} = Err -> Err
-    end.
+    end;
+proxy_request(Req, Dest, Opts) ->
+    proxy_request(Req, [Dest], Opts).
 
 proxy_checked(Req, Dests, Opts) ->
     ServerTxn = chappe_sip_req:txn(Req),
@@ -126,7 +124,9 @@ proxy_checked(Req, Dests, Opts) ->
     Result =
         case chappe_sip_proxy_rules:looped(Msg) of
             true ->
-                _ = respond(ServerTxn, 482, <<"Loop Detected">>),
+                _ = chappe_sip_proxy_rules:respond(
+                    ServerTxn, 482, <<"Loop Detected">>
+                ),
                 {error, looped};
             false ->
                 forward(Req, Msg, Dests, Opts)
@@ -138,75 +138,62 @@ proxy_checked(Req, Dests, Opts) ->
 
 forward(Req, Msg, Dests, Opts) ->
     ServerTxn = chappe_sip_req:txn(Req),
-    case prepare(Msg, Opts) of
-        {ok, Msg1} ->
+    case chappe_sip_proxy_rules:prepare(Msg, Opts) of
+        {ok, Msg1, MaxBreadth} ->
             P = #px{
                 server = ServerTxn,
                 msg = Msg1,
                 opts = Opts,
                 mode = maps:get(forking, Opts, sequential),
                 hash = chappe_sip_proxy_rules:loop_hash(Msg),
-                up_flow = up_flow(Req),
+                up_flow = chappe_sip_proxy_rules:up_flow(Req),
                 source = chappe_sip_req:source_ip(Req),
                 in_tls =
                     maps:get(transport, chappe_sip_req:meta(Req), undefined) =:=
                         <<"tls">>,
-                timer_c = timer_c(Opts),
+                timer_c = chappe_sip_proxy_rules:timer_c(Opts),
                 cdr = chappe_sip_cdr:relabel(Req, proxy),
                 local = chappe_sip_binds:local(chappe_sip_req:meta(Req)),
                 prov_timeout = maps:get(provisional_timeout, Opts, undefined),
                 final_timeout = maps:get(final_timeout, Opts, undefined),
                 follow = chappe_sip_proxy_redirect:follow(Opts),
                 tried = [U || U <- Dests, is_binary(U)],
-                hops = chappe_sip_proxy_rules:own_hops(Msg)
+                hops = chappe_sip_proxy_rules:own_hops(Msg),
+                breadth = {MaxBreadth, 0}
             },
             start(P, Dests);
+        {error, bad_max_breadth} ->
+            _ = chappe_sip_proxy_rules:respond(
+                ServerTxn, 400, <<"Bad Request">>
+            ),
+            {error, bad_max_breadth};
         {error, {media, _} = MErr} ->
             %% media anchor (offer) failed: fail-closed, do not forward
-            _ = respond(ServerTxn, 500, <<"Server Internal Error">>),
+            _ = chappe_sip_proxy_rules:respond(
+                ServerTxn, 500, <<"Server Internal Error">>
+            ),
             {error, MErr};
         {error, loop_detected} ->
-            _ = respond(ServerTxn, 483, <<"Too Many Hops">>),
+            _ = chappe_sip_proxy_rules:respond(
+                ServerTxn, 483, <<"Too Many Hops">>
+            ),
             {error, loop_detected}
     end.
 
-timer_c(Opts) ->
-    case maps:get(timer_c, Opts, undefined) of
-        T when is_integer(T), T > 0 -> T;
-        _ -> chappe_sip_config:get(timer_c_ms)
-    end.
-
-%% 16.6 steps 3 and 4: Max-Forwards, then our own Route off the top (16.4),
-%% then the media anchor.
-prepare(Msg, Opts) ->
-    case chappe_sip_msg:decr_max_forwards(Msg) of
-        {ok, M1} ->
-            chappe_sip_proxy_dialog:anchor_request(Opts, drop_self_route(M1));
-        {error, loop_detected} ->
-            {error, loop_detected}
-    end.
-
-drop_self_route(Msg) ->
-    case chappe_sip_route:routes(Msg) of
-        [Top | Rest] ->
-            case
-                chappe_sip_proxy_rules:is_own_address(
-                    chappe_sip_hdr:name_addr_uri(Top)
-                )
-            of
-                true -> chappe_sip_route:set_routes(Rest, Msg);
-                false -> Msg
-            end;
-        [] ->
-            Msg
-    end.
-
-start(#px{mode = parallel} = P, Dests) ->
-    P1 = launch_all(P, Dests),
-    case map_size(P1#px.pending) of
-        % no branch launched: their failures (16.9) make the best final
-        0 -> finish(P1);
-        _ -> loop(P1)
+start(#px{mode = parallel, breadth = {MB, _}} = P, Dests) ->
+    case chappe_sip_proxy_rules:split_breadth(MB, length(Dests)) of
+        insufficient ->
+            _ = chappe_sip_proxy_rules:respond(
+                P#px.server, 440, <<"Max-Breadth Exceeded">>
+            ),
+            {error, max_breadth_exceeded};
+        {ok, Shares} ->
+            P1 = launch_shares(P, lists:zip(Dests, Shares)),
+            case map_size(P1#px.pending) of
+                % no branch launched: their failures (16.9) make the best final
+                0 -> finish(P1);
+                _ -> loop(P1)
+            end
     end;
 start(#px{mode = sequential} = P, Dests) ->
     next_branch(P#px{remaining = Dests}).
@@ -216,8 +203,9 @@ next_branch(#px{closed = true} = P) ->
     finish(P);
 next_branch(#px{remaining = []} = P) ->
     finish(P);
-next_branch(#px{remaining = [Dest | Rest]} = P) ->
-    case launch(P#px{remaining = Rest}, Dest) of
+next_branch(#px{remaining = [Dest | Rest], breadth = {MB, Out}} = P) ->
+    Avail = max(1, MB - Out),
+    case launch(P#px{remaining = Rest}, Dest, Avail) of
         {ok, P1} -> loop(P1);
         {error, P1} -> next_branch(P1)
     end.
@@ -249,27 +237,26 @@ loop(#px{server = ServerTxn} = P) ->
 
 next_timeout(#px{pending = Pending}) ->
     Now = erlang:monotonic_time(millisecond),
-    case [deadline(B) || B <- maps:values(Pending)] of
+    case [T || B <- maps:values(Pending), T <- [deadline(B)], is_integer(T)] of
         [] -> infinity;
         Ts -> max(0, lists:min(Ts) - Now)
     end.
 
-%% the first of a branch's timers: Timer C, the provisional and the final
-%% timeout
 deadline(#br{timer_c = C, prov_by = P, final_by = F}) ->
-    lists:min([T || T <- [C, P, F], is_integer(T)]).
+    chappe_sip_proxy_rules:min_deadline([C, P, F]).
 
 %% 16.8: a branch whose Timer C fired is CANCELled when it had a
-%% provisional, else dropped; either way it counts as a 408. A CANCELled
-%% branch gets 64*T1 to answer the CANCEL before it is dropped too. The
-%% provisional and final timeouts end a branch the same way.
+%% provisional, else dropped; either way it counts as a 408 (for INVITE).
+%% A non-INVITE never generates 408 (RFC 4320 4.2).
 timer_c_fired(#px{pending = Pending} = P) ->
     Now = erlang:monotonic_time(millisecond),
     maps:fold(
         fun(TxnH, B, Acc) ->
-            case deadline(B) =< Now of
-                true -> expire_branch(Acc, TxnH, B, Now);
-                false -> Acc
+            case deadline(B) of
+                T when is_integer(T), T =< Now ->
+                    expire_branch(Acc, TxnH, B, Now);
+                _ ->
+                    Acc
             end
         end,
         P,
@@ -291,64 +278,36 @@ expire_branch(P, TxnH, #br{provisional = true, expired = false} = B, Now) ->
     };
 expire_branch(P, TxnH, _B, _Now) ->
     _ = chappe_sip_engine:finish_txn(TxnH),
-    P#px{
-        pending = maps:remove(TxnH, P#px.pending),
-        finals = [{408, undefined} | P#px.finals],
-        responses = [408 | P#px.responses]
-    }.
+    {_, P0} = take_branch(TxnH, P),
+    case is_invite(P0) of
+        true ->
+            P0#px{
+                finals = [{408, undefined} | P0#px.finals],
+                responses = [408 | P0#px.responses]
+            };
+        false ->
+            P0
+    end.
 
 on_response(P, TxnH, 100, _Raw) ->
     % never relay 100 Trying; it does not reset Timer C either (16.7 step
     % 2), but it shows the branch is alive (provisional_timeout)
     B = maps:get(TxnH, P#px.pending),
     loop(P#px{pending = (P#px.pending)#{TxnH => B#br{prov_by = undefined}}});
-on_response(#px{server = ServerTxn} = P, TxnH, Status, Raw) when
-    Status < 200
-->
-    B = maps:get(TxnH, P#px.pending),
-    _ = relay_answered(ServerTxn, P, Status, Raw),
-    B1 = B#br{
-        prov_by = undefined,
-        provisional = true,
-        timer_c =
-            case B#br.expired of
-                true -> B#br.timer_c;
-                false -> erlang:monotonic_time(millisecond) + P#px.timer_c
-            end
-    },
-    loop(P#px{pending = (P#px.pending)#{TxnH => B1}});
-on_response(#px{server = ServerTxn} = P, TxnH, Status, Raw) when
-    Status < 300
-->
-    %% a record-routed call's record waits for the BYE (chappe_sip_cdr):
-    %% it is held before the 2xx goes out, so a BYE right behind the 2xx
-    %% finds it; any other record stops once the 2xx is relayed
-    RR = chappe_sip_proxy_rules:record_routes(P#px.opts),
-    _ = RR andalso chappe_sip_cdr:proxy_answered(P#px.cdr, P#px.opts, Raw),
-    _ = relay_answered(ServerTxn, P, Status, Raw),
-    _ = RR orelse chappe_sip_cdr:proxy_answered(P#px.cdr, P#px.opts, Raw),
-    P1 = P#px{
-        pending = maps:remove(TxnH, P#px.pending),
-        responses = [Status | P#px.responses]
-    },
-    cancel_all(P1),
-    accepted(P1, TxnH, Raw),
-    {ok, #{
-        final_status => Status,
-        final_response => Raw,
-        responses => lists:reverse(P1#px.responses)
-    }};
+on_response(P, TxnH, Status, Raw) when Status < 200 ->
+    on_provisional(P, TxnH, Status, Raw);
+on_response(P, TxnH, Status, Raw) when Status < 300 ->
+    on_2xx(P, TxnH, Status, Raw);
 on_response(P, TxnH, Status, Raw) ->
     _ = chappe_sip_engine:finish_txn(TxnH),
-    #br{expired = Expired, depth = Depth} = maps:get(TxnH, P#px.pending),
+    {#br{expired = Expired, depth = Depth}, P00} = take_branch(TxnH, P),
     {Final, P0} =
-        case Expired of
-            %% our own CANCEL after Timer C: report the timeout
-            true -> {[{408, undefined}], P};
-            false -> recurse(P, Status, Raw, Depth)
+        case {is_invite(P00), Expired, Status} of
+            {true, true, _} -> {[{408, undefined}], P00};
+            {false, _, 408} -> {[], P00};
+            _ -> recurse(P00, Status, Raw, Depth)
         end,
     P1 = P0#px{
-        pending = maps:remove(TxnH, P0#px.pending),
         finals = Final ++ P0#px.finals,
         responses = [Status | P0#px.responses]
     },
@@ -361,6 +320,53 @@ on_response(P, TxnH, Status, Raw) ->
         false ->
             loop_or_finish(P1)
     end.
+
+on_provisional(#px{server = ServerTxn} = P, TxnH, Status, Raw) ->
+    B = maps:get(TxnH, P#px.pending),
+    case is_invite(P) of
+        true ->
+            _ = chappe_sip_proxy_rules:relay_answered(
+                ServerTxn, P#px.opts, Status, Raw
+            ),
+            TC =
+                case B#br.expired of
+                    true ->
+                        B#br.timer_c;
+                    false ->
+                        erlang:monotonic_time(millisecond) + P#px.timer_c
+                end,
+            B1 = B#br{prov_by = undefined, provisional = true, timer_c = TC},
+            loop(P#px{pending = (P#px.pending)#{TxnH => B1}});
+        false ->
+            %% RFC 4320 4.1: MUST NOT send 101..199 to a non-INVITE request
+            loop(P#px{
+                pending = (P#px.pending)#{TxnH => B#br{prov_by = undefined}}
+            })
+    end.
+
+on_2xx(#px{server = ServerTxn} = P, TxnH, Status, Raw) ->
+    RR = chappe_sip_proxy_rules:record_routes(P#px.opts),
+    _ = RR andalso chappe_sip_cdr:proxy_answered(P#px.cdr, P#px.opts, Raw),
+    _ = chappe_sip_proxy_rules:relay_answered(
+        ServerTxn, P#px.opts, Status, Raw
+    ),
+    _ = RR orelse chappe_sip_cdr:proxy_answered(P#px.cdr, P#px.opts, Raw),
+    {_, P0} = take_branch(TxnH, P),
+    P1 = P0#px{responses = [Status | P0#px.responses]},
+    case is_invite(P1) of
+        true ->
+            cancel_all(P1),
+            accepted(P1, TxnH, Raw);
+        false ->
+            %% RFC 4320 4.2: MUST NOT forward late non-INVITE responses once
+            %% the server transaction is terminated; drop remaining branches
+            finish_all(P1)
+    end,
+    {ok, #{
+        final_status => Status,
+        final_response => Raw,
+        responses => lists:reverse(P1#px.responses)
+    }}.
 
 %% RFC 3261 16.7 step 4, with follow_redirects: a 3xx's Contacts join the
 %% target set within the bounds of chappe_sip_proxy_redirect:recurse/3,
@@ -400,24 +406,46 @@ recurse(P, Status, Raw, _Depth) ->
     {[{Status, Raw}], P}.
 
 %% sequential: the redirect targets are tried next, in q order; parallel:
-%% they are sent at once
+%% they are launched up to the remaining Max-Breadth and any excess waits
+%% for reclaimed breadth as active branches complete (RFC 5393 5.3.3.1, 5.5).
 add_targets(#px{mode = sequential} = P, Targets) ->
     P#px{remaining = Targets ++ P#px.remaining};
 add_targets(#px{mode = parallel} = P, Targets) ->
-    launch_all(P, Targets).
+    launch_queued(P#px{remaining = P#px.remaining ++ Targets}).
 
-%% launch each target; one that fails to launch leaves its final (16.9)
-launch_all(P, Dests) ->
+launch_queued(#px{closed = true} = P) ->
+    P;
+launch_queued(#px{remaining = []} = P) ->
+    P;
+launch_queued(#px{breadth = {MB, Out}, remaining = Rem} = P) ->
+    case MB - Out of
+        Avail when Avail > 0 ->
+            N = min(Avail, length(Rem)),
+            {Now, Later} = lists:split(N, Rem),
+            {ok, Shares} = chappe_sip_proxy_rules:split_breadth(Avail, N),
+            launch_shares(P#px{remaining = Later}, lists:zip(Now, Shares));
+        _ ->
+            P
+    end.
+
+%% launch each {Dest, Breadth}; one that fails to launch leaves its final
+%% (16.9) and does not consume Outgoing Max-Breadth
+launch_shares(P, Pairs) ->
     lists:foldl(
-        fun(Dest, Acc) ->
-            case launch(Acc, Dest) of
+        fun({Dest, Breadth}, Acc) ->
+            case launch(Acc, Dest, Breadth) of
                 {ok, Acc1} -> Acc1;
                 {error, Acc1} -> Acc1
             end
         end,
         P,
-        Dests
+        Pairs
     ).
+
+%% Reclaim a completed branch's Max-Breadth at most once (RFC 5393 5.4.2).
+take_branch(TxnH, #px{pending = Pending, breadth = {MB, Out}} = P) ->
+    {#br{breadth = B} = Br, Pending1} = maps:take(TxnH, Pending),
+    {Br, P#px{pending = Pending1, breadth = {MB, max(0, Out - B)}}}.
 
 loop_or_finish(P) ->
     case after_branch(P) of
@@ -426,10 +454,17 @@ loop_or_finish(P) ->
     end.
 
 %% a branch reached a final or failed: start the next one (sequential) or
-%% finish once nothing is pending
+%% reuse reclaimed breadth (parallel), or finish once nothing is pending
 branch_done(P, TxnH) ->
-    loop_or_finish(P#px{pending = maps:remove(TxnH, P#px.pending)}).
+    {_, P1} = take_branch(TxnH, P),
+    loop_or_finish(P1).
 
+after_branch(#px{mode = parallel, closed = false, remaining = [_ | _]} = P) ->
+    P1 = launch_queued(P),
+    case map_size(P1#px.pending) > 0 of
+        true -> P1;
+        false -> after_branch(P1)
+    end;
 after_branch(#px{pending = Pending} = P) when map_size(Pending) > 0 ->
     P;
 after_branch(#px{mode = sequential, closed = false, remaining = [_ | _]} = P) ->
@@ -441,24 +476,36 @@ after_branch(P) ->
 accepted(#px{pending = Pending}, WinTxn, WinRaw) ->
     chappe_sip_proxy_accepted:start(WinTxn, WinRaw, maps:keys(Pending)).
 
-%% no 2xx: relay the best final upstream; with no final at all, a 408
-%% (16.7 step 6)
+%% no 2xx: relay the best final upstream; with no final at all, 408 for
+%% INVITE (16.7 step 6) and silent termination for non-INVITE (RFC 4320 4.2)
 finish(#px{finals = [], server = ServerTxn} = P) ->
-    _ = respond(ServerTxn, 408, <<"Request Timeout">>),
-    {ok, #{
-        final_status => 408,
-        final_response => <<>>,
-        responses => lists:reverse(P#px.responses)
-    }};
+    case is_invite(P) of
+        true ->
+            _ = chappe_sip_proxy_rules:respond(
+                ServerTxn, 408, <<"Request Timeout">>
+            ),
+            {ok, #{
+                final_status => 408,
+                final_response => <<>>,
+                responses => lists:reverse(P#px.responses)
+            }};
+        false ->
+            ok = chappe_sip_engine:discard(ServerTxn),
+            {error, timeout}
+    end;
 finish(#px{finals = Finals, server = ServerTxn} = P) ->
     {Status, Raw} = chappe_sip_proxy_rules:best_response(lists:reverse(Finals)),
     chappe_sip_cdr:proxy_final(P#px.cdr, P#px.cancelled, Status),
     _ =
         case Raw of
             undefined ->
-                respond(ServerTxn, Status, reason(Status));
+                chappe_sip_proxy_rules:respond(
+                    ServerTxn, Status, chappe_sip_proxy_rules:reason(Status)
+                );
             _ ->
-                relay(ServerTxn, Status, chappe_sip_route:strip_via(Raw))
+                chappe_sip_proxy_rules:relay(
+                    ServerTxn, Status, chappe_sip_route:strip_via(Raw)
+                )
         end,
     {ok, #{
         final_status => Status,
@@ -470,22 +517,38 @@ finish(#px{finals = Finals, server = ServerTxn} = P) ->
         responses => lists:reverse(P#px.responses)
     }}.
 
-reason(408) -> <<"Request Timeout">>;
-reason(500) -> <<"Server Internal Error">>;
-reason(_) -> <<>>.
-
 %% ---- branches ----
 
 %% One client transaction per target: the Request-URI is the target (16.6
 %% step 2), a Record-Route of ours when asked (step 4), the next hop is the
-%% top Route when there is one (steps 6 and 7) and the branch carries the
-%% loop hash (step 8).
-launch(#px{msg = Msg} = P, Dest) ->
+%% top Route when there is one (steps 6 and 7), Max-Breadth is apportioned
+%% (RFC 5393 5.3.3) and the branch carries the loop hash (step 8).
+launch(#px{msg = Msg} = P, Dest, Breadth) ->
     case chappe_sip_proxy_rules:retarget(Dest, Msg) of
         {ok, M1, Via} ->
             {Route, M2} = chappe_sip_proxy_rules:next_hop(Dest, Via, M1),
-            OutLocal = chappe_sip_binds:pick_local(undefined, hop_uri(Route)),
-            M3 = record_route(P, Dest, Route, OutLocal, M2),
+            OutLocal = chappe_sip_binds:pick_local(
+                undefined, chappe_sip_proxy_rules:hop_uri(Route)
+            ),
+            M3 = chappe_sip_proxy_rules:set_max_breadth(
+                Breadth,
+                chappe_sip_proxy_rules:add_record_route(
+                    #{
+                        opts => P#px.opts,
+                        flows =>
+                            {
+                                P#px.up_flow,
+                                chappe_sip_proxy_rules:down_flow(Dest)
+                            },
+                        route => Route,
+                        out_local => OutLocal,
+                        in_tls => P#px.in_tls,
+                        local => P#px.local,
+                        source => P#px.source
+                    },
+                    M2
+                )
+            ),
             Uri = chappe_sip_msg:uri(M1),
             P1 = P#px{
                 tried = [Uri | lists:delete(Uri, P#px.tried)],
@@ -494,7 +557,8 @@ launch(#px{msg = Msg} = P, Dest) ->
             B = #br{
                 dest = Dest,
                 local = OutLocal,
-                depth = maps:get(Dest, P#px.depths, P#px.hops)
+                depth = maps:get(Dest, P#px.depths, P#px.hops),
+                breadth = Breadth
             },
             send_branch(P1, B, Route, M3);
         {error, _} ->
@@ -506,31 +570,33 @@ launch(#px{msg = Msg} = P, Dest) ->
             }}
     end.
 
-send_branch(P, #br{dest = Dest, local = Local} = B0, Route, Msg) ->
+send_branch(
+    P, #br{dest = Dest, local = Local, breadth = Breadth} = B0, Route, Msg
+) ->
     Raw = iolist_to_binary(chappe_sip_msg:encode(Msg)),
-    Opts0 =
-        case down_flow(Dest) of
-            undefined ->
-                #{branch => chappe_sip_proxy_rules:new_branch(P#px.hash)};
-            _ ->
-                #{}
-        end,
-    %% with several listen addresses, leave from the one the Record-Route
-    %% names for this side
-    Opts =
-        case Local of
-            undefined -> Opts0;
-            _ -> Opts0#{local => Local}
-        end,
+    Opts = chappe_sip_proxy_rules:branch_opts(Dest, P#px.hash, Local),
     case chappe_sip_engine:send_request(Route, Raw, self(), Opts) of
         {ok, TxnH} ->
             Now = erlang:monotonic_time(millisecond),
+            TimerC =
+                case is_invite(P) of
+                    true -> Now + P#px.timer_c;
+                    false -> undefined
+                end,
             B = B0#br{
-                timer_c = Now + P#px.timer_c,
-                prov_by = after_ms(Now, P#px.prov_timeout),
-                final_by = after_ms(Now, P#px.final_timeout)
+                timer_c = TimerC,
+                prov_by = chappe_sip_proxy_rules:after_ms(
+                    Now, P#px.prov_timeout
+                ),
+                final_by = chappe_sip_proxy_rules:after_ms(
+                    Now, P#px.final_timeout
+                )
             },
-            {ok, P#px{pending = (P#px.pending)#{TxnH => B}}};
+            {MB, Out} = P#px.breadth,
+            {ok, P#px{
+                pending = (P#px.pending)#{TxnH => B},
+                breadth = {MB, Out + Breadth}
+            }};
         {error, _} ->
             %% 16.9: a transport error counts as a 503
             {error, P#px{
@@ -539,89 +605,18 @@ send_branch(P, #br{dest = Dest, local = Local} = B0, Route, Msg) ->
             }}
     end.
 
-after_ms(_Now, undefined) -> undefined;
-after_ms(Now, Ms) -> Now + Ms.
-
-%% 16.6 step 4 and RFC 5658: our Record-Route names the address each side
-%% reaches us at. When the request came to one address (or transport, or
-%% the local side of a NAT) and leaves from another, two Record-Routes go
-%% in, the inbound one first and the outbound one on top (RFC 5658 5), so
-%% neither side's route set is rewritten in the responses.
-record_route(#px{opts = Opts} = P, Dest, Route, OutLocal, Msg) ->
-    case chappe_sip_proxy_rules:record_routes(Opts) of
-        true ->
-            CallId = chappe_sip_msg:call_id(Msg),
-            %% the flow tokens name the WS legs (the inbound one and this
-            %% branch's) so in-dialog requests route back over those
-            %% connections; the marker MAC binds them with the Call-ID
-            Flows = {P#px.up_flow, down_flow(Dest)},
-            Out = chappe_sip_binds:for_peer(
-                chappe_sip_proxy_rules:rr_contact(Msg, OutLocal),
-                hop_host(Route)
-            ),
-            In = in_contact(P),
-            RRs =
-                case same_address(In, Out) of
-                    true -> [Out];
-                    false -> [In, Out]
-                end,
-            lists:foldl(
-                fun(C, M) ->
-                    chappe_sip_msg:prepend(
-                        <<"Record-Route">>,
-                        chappe_sip_route:record_route(C, Flows, CallId),
-                        M
-                    )
-                end,
-                Msg,
-                RRs
-            );
-        false ->
-            Msg
-    end.
-
-%% the address the request came to, as its sender reaches it
-in_contact(#px{in_tls = InTls, local = Local, source = Source}) ->
-    C =
-        case chappe_sip_binds:contact_or_primary(Local, InTls) of
-            undefined -> chappe_sip_binds:contact_or_primary(Local, false);
-            U -> U
-        end,
-    chappe_sip_binds:for_peer(C, Source).
-
-same_address(A, B) when is_binary(A), is_binary(B) ->
-    chappe_sip_hdr:name_addr_uri(A) =:= chappe_sip_hdr:name_addr_uri(B);
-same_address(_, _) ->
-    true.
-
-%% the next hop as a URI, and its host, when it is one
-hop_uri(Route) when is_binary(Route) -> Route;
-hop_uri(_Route) -> undefined.
-
-hop_host(Route) when is_binary(Route) ->
-    case chappe_sip_uri:parse(chappe_sip_hdr:name_addr_uri(Route)) of
-        {ok, #{host := H}} -> H;
-        _ -> undefined
-    end;
-hop_host(_Route) ->
-    undefined.
-
 cancel_all(#px{pending = Pending}) ->
     maps:foreach(
         fun(TxnH, _) -> chappe_sip_engine:cancel_txn(TxnH) end, Pending
     ).
 
-%% the WS flow a target is reached over, if any
-down_flow({ws, F}) -> F;
-down_flow({flow, _Uri, F}) when is_integer(F) -> F;
-down_flow(_Dest) -> undefined.
+finish_all(#px{pending = Pending}) ->
+    maps:foreach(
+        fun(TxnH, _) -> chappe_sip_engine:finish_txn(TxnH) end, Pending
+    ).
 
-%% the WS flow the request came in on, if any
-up_flow(Req) ->
-    case maps:get(flow, chappe_sip_req:meta(Req), undefined) of
-        Flow when is_integer(Flow) -> Flow;
-        _ -> undefined
-    end.
+is_invite(#px{msg = Msg}) ->
+    chappe_sip_msg:method(Msg) =:= <<"INVITE">>.
 
 %% ---- in-dialog forwarding: chappe_sip_proxy_dialog ----
 
@@ -634,22 +629,3 @@ forward_indialog(Req, Res) ->
 -spec forward_indialog_ack(binary(), udp | {ws, integer()}) -> ok.
 forward_indialog_ack(Raw, ArrivedVia) ->
     chappe_sip_proxy_dialog:forward_indialog_ack(Raw, ArrivedVia).
-
-%% Relay a response upstream, rewriting its SDP with the rtpengine answer first
-%% when media anchoring is on for this proxy transaction.
-relay_answered(ServerTxn, P, Status, Raw) ->
-    relay(
-        ServerTxn,
-        Status,
-        chappe_sip_route:strip_via(
-            chappe_sip_proxy_dialog:answer_sdp(P#px.opts, Status, Raw)
-        )
-    ).
-
-relay(ServerTxn, Status, Raw) ->
-    chappe_sip_engine:relay_response(ServerTxn, Status, Raw).
-
-respond(ServerTxn, Status, Reason) ->
-    chappe_sip_engine:dialog_respond(
-        ServerTxn, Status, Reason, <<>>, <<>>, <<>>
-    ).

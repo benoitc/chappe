@@ -76,31 +76,44 @@ run(Msg, TxnH, Meta, Res, Middlewares, Handler) ->
 
 %% RFC 3261 8.2.2.1: a scheme we do not serve is a 416. tel and urn
 %% (urn:service:sos, RFC 5031) reach the handler with sip and sips. A SIP
-%% URI with an @ must have a user (19.1.1).
+%% URI with an @ must have a user (19.1.1), and its host and port must
+%% follow RFC 5954 4.1.
 request_uri(Uri) ->
     case binary:split(Uri, <<":">>) of
         [Scheme, Rest] ->
             case chappe_sip_lib:lower(Scheme) of
-                S when S =:= <<"sip">>; S =:= <<"sips">> -> sip_user(Rest);
-                S when S =:= <<"tel">>; S =:= <<"urn">> -> ok;
-                _ -> {416, <<"Unsupported URI Scheme">>}
+                S when S =:= <<"sip">>; S =:= <<"sips">> ->
+                    sip_request_uri(Uri, Rest);
+                S when S =:= <<"tel">>; S =:= <<"urn">> ->
+                    ok;
+                _ ->
+                    {416, <<"Unsupported URI Scheme">>}
             end;
         _ ->
             {416, <<"Unsupported URI Scheme">>}
     end.
 
-sip_user(<<"@", _/binary>>) -> {400, <<"Empty User In Request-URI">>};
-sip_user(_) -> ok.
+sip_request_uri(_Uri, <<"@", _/binary>>) ->
+    {400, <<"Empty User In Request-URI">>};
+sip_request_uri(Uri, _Rest) ->
+    case chappe_sip_uri:parse(Uri) of
+        {ok, _} -> ok;
+        {error, _} -> {400, <<"Bad Request-URI">>}
+    end.
 
 run_1(Msg, TxnH, Meta, Res, Middlewares, Handler) ->
     case unsupported_extensions(Msg, Meta) of
         [] ->
-            case body_understood(Msg) of
-                true ->
+            case check_body(Msg, Meta) of
+                ok ->
                     dispatch(Msg, TxnH, Meta, Res, Middlewares, Handler);
-                false ->
-                    %% RFC 3261 8.2.3: a session body we cannot read is a
-                    %% 415 listing the types we take
+                {error, bad_body} ->
+                    _ = chappe_sip_res:send(Res, 400, #{
+                        reason => <<"Bad Request">>
+                    });
+                {error, unsupported} ->
+                    %% RFC 3261 8.2.3, RFC 5621 8.4: a session body we cannot
+                    %% read is a 415 listing the types we take
                     _ = chappe_sip_res:send(Res, 415, #{
                         reason => <<"Unsupported Media Type">>,
                         headers => [
@@ -211,41 +224,18 @@ source(#{source_ip := Ip}) when is_binary(Ip) ->
 source(_Meta) ->
     undefined.
 
-%% The body of an INVITE sets up the session: an SDP offer, possibly in a
-%% multipart with other parts (SIPREC metadata, a PIDF-LO location). Any
-%% other type, or an encoding, is not something we can answer, unless its
-%% Content-Disposition says handling=optional (RFC 3261 8.2.3, 20.11).
-body_understood(Msg) ->
-    case {chappe_sip_msg:method(Msg), chappe_sip_msg:body(Msg)} of
-        {<<"INVITE">>, Body} when Body =/= <<>> ->
-            optional(chappe_sip_msg:get(<<"content-disposition">>, Msg)) orelse
-                (identity(chappe_sip_msg:get(<<"content-encoding">>, Msg)) andalso
-                    known_type(chappe_sip_msg:get(<<"content-type">>, Msg)));
+%% Proxies do not interpret or reject message bodies (RFC 3261 16, RFC 5621).
+%% For a UAS INVITE, validate MIME structure, encodings, dispositions, and
+%% nested/alternative parts per RFC 5621.
+check_body(_Msg, #{role := proxy}) ->
+    ok;
+check_body(Msg, Meta) ->
+    case chappe_sip_msg:method(Msg) of
+        <<"INVITE">> ->
+            chappe_sip_multipart:check_session_body(Msg, Meta);
         _ ->
-            true
+            ok
     end.
-
-optional(undefined) ->
-    false;
-optional(Disposition) ->
-    re:run(Disposition, ";\\s*handling\\s*=\\s*optional", [caseless]) =/=
-        nomatch.
-
-identity(undefined) ->
-    true;
-identity(Enc) ->
-    chappe_sip_lib:lower(chappe_sip_lib:trim(Enc)) =:= <<"identity">>.
-
-known_type(undefined) ->
-    %% no Content-Type on a body: RFC 3261 20.15 requires one
-    false;
-known_type(CT) ->
-    [Type | _] = binary:split(CT, <<";">>),
-    lists:member(chappe_sip_lib:lower(chappe_sip_lib:trim(Type)), [
-        <<"application/sdp">>,
-        <<"multipart/mixed">>,
-        <<"multipart/alternative">>
-    ]).
 
 %% The option tags the request needs that we do not support: those of
 %% Require for a UAS, of Proxy-Require for a proxy; none for ACK and CANCEL,

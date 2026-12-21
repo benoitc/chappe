@@ -187,3 +187,106 @@ pick_law(Sdp, Rate) ->
         {ok, #{law := L, pt := P}} -> {ok, #{law => L, pt => P}};
         Err -> Err
     end.
+
+%% RFC 6157 4.1: mixer plan/answer enforce IPv4/IPv6 family match between
+%% offer and local advertised address.
+%% req: R6157-02
+rfc6157_family_match_test() ->
+    OfferV6 = <<
+        "v=0\r\no=- 1 1 IN IP6 2001:db8::2\r\ns=-\r\n"
+        "c=IN IP6 2001:db8::2\r\nt=0 0\r\n"
+        "m=audio 4000 RTP/AVP 0\r\n"
+    >>,
+    %% IPv6 local matches IPv6 offer
+    ?assertMatch(
+        {ok, #{law := ulaw}},
+        ?M:plan(
+            #{sdp => OfferV6, local_addr => {8193, 3512, 0, 0, 0, 0, 0, 1}},
+            8000,
+            ulaw
+        )
+    ),
+    AnsOk = ?M:answer(
+        OfferV6,
+        local(ulaw, #{addr => {8193, 3512, 0, 0, 0, 0, 0, 1}})
+    ),
+    ?assertNotEqual(
+        nomatch, binary:match(AnsOk, <<"c=IN IP6 2001:db8::1\r\n">>)
+    ),
+    ?assertNotEqual(
+        nomatch, binary:match(AnsOk, <<"m=audio 30000 RTP/AVP 0">>)
+    ),
+    %% IPv4 local mismatches IPv6 offer: plan refuses, answer rejects port 0
+    ?assertEqual(
+        {error, {address_family_mismatch, ip6, ip4}},
+        ?M:plan(#{sdp => OfferV6, local_addr => {10, 0, 0, 5}}, 8000, ulaw)
+    ),
+    AnsBad = ?M:answer(OfferV6, local(ulaw, #{addr => {10, 0, 0, 5}})),
+    ?assertNotEqual(
+        nomatch, binary:match(AnsBad, <<"m=audio 0 RTP/AVP 0\r\n">>)
+    ).
+
+%% RFC 9143 1.2: a non-BUNDLE answerer ignores a=group:BUNDLE, answers the
+%% live audio m-line without BUNDLE, and rejects the port-0 a=bundle-only
+%% media section with port 0.
+rfc9143_non_bundle_fallback_test() ->
+    Offer = <<
+        "v=0\r\no=- 1 1 IN IP4 10.0.0.9\r\ns=-\r\nc=IN IP4 10.0.0.9\r\n"
+        "t=0 0\r\na=group:BUNDLE audio video\r\n"
+        "m=audio 4000 RTP/AVP 0\r\na=mid:audio\r\n"
+        "m=video 0 RTP/AVP 96\r\na=mid:video\r\na=bundle-only\r\n"
+    >>,
+    Ans = ?M:answer(Offer, local(ulaw, #{mux => false})),
+    ?assertEqual(nomatch, binary:match(Ans, <<"a=group:BUNDLE">>)),
+    ?assertNotEqual(
+        nomatch, binary:match(Ans, <<"m=audio 30000 RTP/AVP 0\r\n">>)
+    ),
+    ?assertNotEqual(nomatch, binary:match(Ans, <<"m=video 0 RTP/AVP 96\r\n">>)).
+
+%% RFC 5761 4, RFC 8035 3.1, RFC 8858 4.2-4.4: exclusive RTCP-mux offers,
+%% answer negotiation, malformed mux-only rejection, and PT 64..95 filtering.
+%% req: R8035-01 R8858-01 R8858-02 R8858-03 R5761-5.1.1-3
+rfc8035_rfc8858_mux_test() ->
+    %% 1. Offer with mux_only => true emits BOTH a=rtcp-mux and a=rtcp-mux-only
+    OffOnly = ?M:offer(local(ulaw, #{mux => true, mux_only => true})),
+    ?assertNotEqual(nomatch, binary:match(OffOnly, <<"a=rtcp-mux\r\n">>)),
+    ?assertNotEqual(nomatch, binary:match(OffOnly, <<"a=rtcp-mux-only\r\n">>)),
+    %% 2. Answer to mux-only offer when local accepts mux: emits a=rtcp-mux,
+    %%    MUST NOT emit a=rtcp-mux-only (RFC 8858 4.3)
+    AnsAccept = ?M:answer(OffOnly, local(ulaw, #{mux => true})),
+    ?assertNotEqual(nomatch, binary:match(AnsAccept, <<"m=audio 30000 ">>)),
+    ?assertNotEqual(nomatch, binary:match(AnsAccept, <<"a=rtcp-mux\r\n">>)),
+    ?assertEqual(nomatch, binary:match(AnsAccept, <<"a=rtcp-mux-only">>)),
+    %% 3. Answer to mux-only offer when local refuses mux: MUST reject port 0
+    AnsReject = ?M:answer(OffOnly, local(ulaw, #{mux => false})),
+    ?assertNotEqual(
+        nomatch, binary:match(AnsReject, <<"m=audio 0 RTP/AVP 0\r\n">>)
+    ),
+    %% 4. Answer to non-mux offer NEVER emits a=rtcp-mux even if local mux=true
+    NoMuxOffer = sdp(<<"0">>, []),
+    AnsNoMux = ?M:answer(NoMuxOffer, local(ulaw, #{mux => true})),
+    ?assertEqual(nomatch, binary:match(AnsNoMux, <<"a=rtcp-mux">>)),
+    %% 5. Malformed offer with a=rtcp-mux-only WITHOUT a=rtcp-mux -> rejected
+    BadOnly = sdp(<<"0">>, [<<"a=rtcp-mux-only\r\n">>]),
+    ?assertEqual({error, bad_rtcp_mux_only}, ?M:accept_offer(BadOnly)),
+    %% 6. RFC 5761 4: under a=rtcp-mux, dynamic PTs 64..95 are excluded
+    MuxPtConflict = sdp(<<"72 97 73 101">>, [
+        <<"a=rtpmap:72 L16/16000\r\n">>,
+        <<"a=rtpmap:97 L16/16000\r\n">>,
+        <<"a=rtpmap:73 telephone-event/16000\r\n">>,
+        <<"a=rtpmap:101 telephone-event/16000\r\n">>,
+        <<"a=rtcp-mux\r\n">>
+    ]),
+    ?assertMatch(
+        {ok, #{law := l16, pt := 97, dtmf := #{pt := 101}}},
+        ?M:accept_offer(MuxPtConflict, 16000)
+    ),
+    OnlyBadPt = sdp(<<"72">>, [
+        <<"a=rtpmap:72 L16/16000\r\n">>, <<"a=rtcp-mux\r\n">>
+    ]),
+    ?assertEqual({error, no_common_codec}, ?M:accept_offer(OnlyBadPt, 16000)),
+    %% Without a=rtcp-mux, PT 72 is not excluded
+    NoMuxPt72 = sdp(<<"72">>, [<<"a=rtpmap:72 L16/16000\r\n">>]),
+    ?assertMatch(
+        {ok, #{law := l16, pt := 72}}, ?M:accept_offer(NoMuxPt72, 16000)
+    ).

@@ -636,6 +636,8 @@ valid_name_addr_test() ->
             <<"sip:alice@example.com">>,
             <<"<sip:alice@example.com>">>,
             <<"<sips:alice@example.com;user=phone>">>,
+            <<"<sip:a,b@example.com>">>,
+            <<"<sip:alice@example.com?Subject=Hi>">>,
             <<"<tel:+33123456789>">>,
             <<"Alice <sip:alice@example.com>">>,
             <<"Alice O'Neil-Smith <sip:alice@example.com>">>,
@@ -654,6 +656,8 @@ valid_name_addr_test() ->
             <<>>,
             <<"not a uri">>,
             <<"http://example.com/">>,
+            <<"sip:a,b@example.com">>,
+            <<"sip:alice@example.com?Subject=Hi">>,
             <<"<sip:alice@example.com">>,
             <<"\"Alice <sip:alice@example.com>">>,
             <<"<sip:alice@example.com> junk">>,
@@ -668,3 +672,37 @@ valid_name_addr_test() ->
             <<"<sip:alice@example.com>", 0>>
         ]
     ].
+
+%% RFC 5876 4.5 & RFC 8217 4: P-Asserted-Identity / P-Preferred-Identity
+%% filtering keeps at most one sip|sips and one tel URI, ignores other
+%% schemes and duplicates, and brackets bare addr-specs.
+%% req: R5876-02 R8217-01
+filter_identity_rfc5876_test() ->
+    %% 1 sip + 1 tel kept; http, 2nd sip, sips after sip, 2nd tel ignored
+    ?assertEqual(
+        [
+            <<"\"Alice\" <sip:alice@example.com>">>,
+            <<"<tel:+33123456789>">>
+        ],
+        chappe_sip_hdr:filter_identity([
+            <<"<http://example.com/a>, \"Alice\" <sip:alice@example.com>">>,
+            <<"<sips:alice@example.com>, <sip:second@example.com>">>,
+            <<"<tel:+33123456789>, <tel:+33987654321>">>
+        ])
+    ),
+    %% sips first blocks a later sip; bare addr-spec is bracketed
+    ?assertEqual(
+        [<<"<sips:bob@example.com>">>, <<"<tel:+15550100>">>],
+        chappe_sip_hdr:filter_identity([
+            <<"sips:bob@example.com">>,
+            <<"<sip:bob@example.com>">>,
+            <<"tel:+15550100">>
+        ])
+    ),
+    %% unknown schemes alone produce []
+    ?assertEqual(
+        [],
+        chappe_sip_hdr:filter_identity([
+            <<"<mailto:a@example.com>">>, <<"<urn:service:sos>">>
+        ])
+    ).

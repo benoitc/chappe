@@ -85,3 +85,78 @@ jitter(Rate, Step, Spread) ->
     {ok, [#{type := rr, blocks := [#{jitter := J}]} | _]} =
         chappe_mix_rtcp:parse(Pkt),
     J.
+
+%% RFC 7160 4.3 + RFC 8108 5.3.1: a compound RTCP packet with multiple SRs
+%% parses and applies the matching SR even when it is not first, and
+%% avg_rtcp_size divides packet_size by the count of distinct reporting
+%% SSRCs (while stacked RRs from one SSRC still divide by 1).
+%% req: R7160-02 R8108-01
+multi_sr_compound_and_avg_size_test() ->
+    Addr = {{127, 0, 0, 1}, 4001},
+    S0 = chappe_mix_session:new(16#1000, ?T0, 8000),
+    Rtp = #{
+        ssrc => 16#A0,
+        seq => 1,
+        ts => 160,
+        csrcs => [],
+        pt => 0,
+        marker => false,
+        payload => <<>>
+    },
+    {ok, S1, true} = chappe_mix_session:rtp_in(S0, Rtp, Addr, ?T0),
+    NtpOther = 16#B44DB70520000000,
+    NtpSrc = 16#C55EC81640000000,
+    Compound = chappe_mix_rtcp:build([
+        #{
+            type => sr,
+            ssrc => 16#B0,
+            ntp => NtpOther,
+            ts => 160,
+            packets => 1,
+            octets => 160,
+            blocks => []
+        },
+        #{
+            type => sr,
+            ssrc => 16#A0,
+            ntp => NtpSrc,
+            ts => 320,
+            packets => 1,
+            octets => 160,
+            blocks => []
+        },
+        #{
+            type => sdes,
+            chunks => [
+                {16#B0, [{cname, <<"other">>}]},
+                {16#A0, [{cname, <<"src">>}]}
+            ]
+        }
+    ]),
+    {ok, Parts} = chappe_mix_rtcp:parse(Compound),
+    Avg1 = chappe_mix_session:avg_size(S1),
+    {S2, false, []} = chappe_mix_session:rtcp_in(
+        S1, Parts, byte_size(Compound), Addr, 1000000
+    ),
+    Expected2 = Avg1 + ((byte_size(Compound) + 28) / 2 - Avg1) / 16,
+    ?assert(abs(chappe_mix_session:avg_size(S2) - Expected2) < 1.0e-6),
+    {Rep, _} = chappe_mix_session:report(
+        S2, <<"mix">>, fun(_) -> [] end, [], 2000000
+    ),
+    {ok, [#{type := rr, blocks := [Block]} | _]} = chappe_mix_rtcp:parse(Rep),
+    ?assertMatch(
+        #{ssrc := 16#A0, lsr := 16#C8164000, dlsr := 65536}, Block
+    ),
+    %% Stacked RRs from a single SSRC count as 1 reporting SSRC
+    Stacked = chappe_mix_rtcp:build([
+        #{type => rr, ssrc => 16#A0, blocks => []},
+        #{type => rr, ssrc => 16#A0, blocks => []},
+        #{type => sdes, chunks => [{16#A0, [{cname, <<"src">>}]}]}
+    ]),
+    {ok, StackedParts} = chappe_mix_rtcp:parse(Stacked),
+    Avg2 = chappe_mix_session:avg_size(S2),
+    {S3, false, []} = chappe_mix_session:rtcp_in(
+        S2, StackedParts, byte_size(Stacked), Addr, 2000000
+    ),
+    Expected1 = Avg2 + ((byte_size(Stacked) + 28) - Avg2) / 16,
+    ?assert(abs(chappe_mix_session:avg_size(S3) - Expected1) < 1.0e-6).

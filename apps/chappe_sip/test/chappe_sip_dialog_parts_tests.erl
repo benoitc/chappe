@@ -105,6 +105,7 @@ claimed_unknown_test() ->
 
 %% ---- target refresh ----
 
+%% req: R6141-01
 refresh_target_test() ->
     Ctc = [{<<"Contact">>, <<"<sip:new@10.0.0.9>">>}],
     ?assertEqual(
@@ -116,13 +117,130 @@ refresh_target_test() ->
         ?OFFER:refresh_target(<<"UPDATE">>, req(<<"UPDATE">>, Ctc, <<>>))
     ),
     ?assertEqual(
+        <<"sip:new@10.0.0.9">>,
+        ?OFFER:refresh_target(<<"SUBSCRIBE">>, req(<<"SUBSCRIBE">>, Ctc, <<>>))
+    ),
+    ?assertEqual(
+        <<"sip:new@10.0.0.9">>,
+        ?OFFER:refresh_target(<<"NOTIFY">>, req(<<"NOTIFY">>, Ctc, <<>>))
+    ),
+    ?assertEqual(
+        <<"sip:new@10.0.0.9">>,
+        ?OFFER:refresh_target(<<"REFER">>, req(<<"REFER">>, Ctc, <<>>))
+    ),
+    ?assertEqual(
         undefined,
         ?OFFER:refresh_target(<<"INVITE">>, req(<<"INVITE">>, [], <<>>))
     ),
     ?assertEqual(
         undefined,
         ?OFFER:refresh_target(<<"INFO">>, req(<<"INFO">>, Ctc, <<>>))
-    ).
+    ),
+    D = data(#{local_contact => <<"<sip:a@h>">>}),
+    ?assertEqual(
+        [{<<"Contact">>, <<"<sip:a@h>">>}],
+        ?OFFER:refresh_contact(<<"SUBSCRIBE">>, D)
+    ),
+    ?assertEqual(
+        [{<<"Contact">>, <<"<sip:a@h>">>}],
+        ?OFFER:refresh_contact(<<"NOTIFY">>, D)
+    ),
+    ?assertEqual(
+        [{<<"Contact">>, <<"<sip:a@h>">>}],
+        ?OFFER:refresh_contact(<<"REFER">>, D)
+    ),
+    ?assertEqual([], ?OFFER:refresh_contact(<<"INFO">>, D)).
+
+%% RFC 6141 4.6: reliable 1xx commits remote_target immediately and does not
+%% revert on a later error response.
+%% req: R6141-01
+rfc6141_reliable_1xx_refresh_test() ->
+    D = data(#{
+        srv_invite => {7, ?OFFER_SDP},
+        refresh => #{7 => <<"sip:moved@10.0.0.9">>}
+    }),
+    D1 = ?OFFER:refreshed_reliable(7, D),
+    ?assertEqual(<<"sip:moved@10.0.0.9">>, D1#data.remote_target),
+    %% later error (486 or 487) MUST NOT revert the committed target
+    D2 = ?OFFER:claimed_final(7, 486, <<>>, D1),
+    ?assertEqual(<<"sip:moved@10.0.0.9">>, D2#data.remote_target),
+    ?assertEqual(#{}, D2#data.refresh),
+    %% without a prior reliable 1xx, a 486 MUST NOT change remote_target
+    D3 = ?OFFER:claimed_final(7, 486, <<>>, D),
+    ?assertEqual(<<"sip:b@example.com">>, D3#data.remote_target),
+    ?assertEqual(#{}, D3#data.refresh).
+
+%% RFC 6141 4.7: 2xx to any target-refresh request and reliable 1xx to
+%% re-INVITE/session-refresh update remote_target; unreliable 1xx MUST NOT.
+%% req: R6141-02 R6141-03
+rfc6141_outgoing_refresh_test() ->
+    Ctc = [{<<"Contact">>, <<"<sip:peer2@10.0.0.9>">>}],
+    Rel = [{<<"Require">>, <<"100rel">>}, {<<"RSeq">>, <<"1">>} | Ctc],
+    D = data(#{local_cseq => 2}),
+    %% 2xx to offerless UPDATE, SUBSCRIBE, NOTIFY, REFER updates remote_target
+    lists:foreach(
+        fun(M) ->
+            {ok, Msg} = chappe_sip_msg:parse(resp(200, M, Ctc)),
+            D1 = ?OFFER:update_answered(request, 200, Msg, D),
+            ?assertEqual(<<"sip:peer2@10.0.0.9">>, D1#data.remote_target)
+        end,
+        [<<"UPDATE">>, <<"SUBSCRIBE">>, <<"NOTIFY">>, <<"REFER">>]
+    ),
+    %% 2xx to non-target-refresh INFO MUST NOT change remote_target
+    {ok, Info200} = chappe_sip_msg:parse(resp(200, <<"INFO">>, Ctc)),
+    ?assertEqual(
+        <<"sip:b@example.com">>,
+        (?OFFER:update_answered(request, 200, Info200, D))#data.remote_target
+    ),
+    %% reinvite_response: unreliable 183 MUST NOT update; reliable 183 MUST
+    {keep_state, DUnrel} = chappe_sip_dialog_out:reinvite_response(
+        undefined, {reinvite, ?LOCAL_SDP}, 183, resp(183, <<"INVITE">>, Ctc), D
+    ),
+    ?assertEqual(<<"sip:b@example.com">>, DUnrel#data.remote_target),
+    {keep_state, DRel} = chappe_sip_dialog_out:reinvite_response(
+        undefined, {reinvite, ?LOCAL_SDP}, 183, resp(183, <<"INVITE">>, Rel), D
+    ),
+    ?assertEqual(<<"sip:peer2@10.0.0.9">>, DRel#data.remote_target),
+    %% st_refresh_response: 200 to UPDATE refreshes target, reliable 183 to
+    %% INVITE refreshes target, unreliable 183 does not
+    {next_state, confirmed, DStUpd} = ?ST:st_refresh_response(
+        undefined,
+        {st_refresh, <<"UPDATE">>},
+        200,
+        resp(200, <<"UPDATE">>, Ctc),
+        D
+    ),
+    ?assertEqual(<<"sip:peer2@10.0.0.9">>, DStUpd#data.remote_target),
+    {keep_state, DStUnrel} = ?ST:st_refresh_response(
+        undefined,
+        {st_refresh, <<"INVITE">>},
+        183,
+        resp(183, <<"INVITE">>, Ctc),
+        D
+    ),
+    ?assertEqual(<<"sip:b@example.com">>, DStUnrel#data.remote_target),
+    {keep_state, DStRel} = ?ST:st_refresh_response(
+        undefined,
+        {st_refresh, <<"INVITE">>},
+        183,
+        resp(183, <<"INVITE">>, Rel),
+        D
+    ),
+    ?assertEqual(<<"sip:peer2@10.0.0.9">>, DStRel#data.remote_target).
+
+%% RFC 6141 5.4: higher-CSeq re-INVITE supersedes ACK wait only when target
+%% changed.
+%% req: R6141-04
+rfc6141_supersede_ack_wait_test() ->
+    DChanged = data(#{ack_wait => true, ack_reinvite => {2, true}}),
+    D1 = ?OFFER:supersede_ack_wait(3, DChanged),
+    ?assertNot(D1#data.ack_wait),
+    ?assertEqual(1, D1#data.superseded_acks),
+    %% same target (Changed = false) is NOT superseded
+    DSame = data(#{ack_wait => true, ack_reinvite => {2, false}}),
+    D2 = ?OFFER:supersede_ack_wait(3, DSame),
+    ?assert(D2#data.ack_wait),
+    ?assertEqual(0, D2#data.superseded_acks).
 
 %% ---- automatic answers ----
 
@@ -146,6 +264,23 @@ auto_answer_modify_test() ->
     ?assertMatch(
         {488, <<"Not Acceptable Here">>, [{<<"Warning">>, _}], <<>>, _},
         ?OFFER:auto_answer(modify, Offer, data(#{}))
+    ),
+    %% RFC 6157 4.1: cross-family IPv6 offer against IPv4 local_sdp -> 488
+    V6Offer = <<
+        "v=0\r\no=- 2 2 IN IP6 2001:db8::2\r\ns=-\r\n"
+        "c=IN IP6 2001:db8::2\r\nt=0 0\r\nm=audio 4000 RTP/AVP 0\r\n"
+    >>,
+    V4Local = <<
+        "v=0\r\no=- 1 1 IN IP4 10.0.0.1\r\ns=-\r\n"
+        "c=IN IP4 10.0.0.1\r\nt=0 0\r\nm=audio 4000 RTP/AVP 0\r\n"
+    >>,
+    ?assertMatch(
+        {488, <<"Not Acceptable Here">>, _, <<>>, _},
+        ?OFFER:auto_answer(
+            modify,
+            req(<<"INVITE">>, [], V6Offer),
+            data(#{local_sdp => V4Local})
+        )
     ).
 
 auto_answer_update_test() ->
@@ -369,7 +504,10 @@ set(refresh, V, D) -> D#data{refresh = V};
 set(local_contact, V, D) -> D#data{local_contact = V};
 set(remote_cseq, V, D) -> D#data{remote_cseq = V};
 set(sub, V, D) -> D#data{sub = V};
-set(st, V, D) -> D#data{st = V}.
+set(st, V, D) -> D#data{st = V};
+set(local_cseq, V, D) -> D#data{local_cseq = V};
+set(ack_wait, V, D) -> D#data{ack_wait = V};
+set(ack_reinvite, V, D) -> D#data{ack_reinvite = V}.
 
 req(Method, Hdrs, Body) ->
     Extra = iolist_to_binary([[N, <<": ">>, V, <<"\r\n">>] || {N, V} <- Hdrs]),

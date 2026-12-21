@@ -1,9 +1,9 @@
 %% Copyright 2026 Benoit Chesneau
 %% SPDX-License-Identifier: Apache-2.0
 
-%% Digest authentication as a server, on the wire (RFC 2617, RFC 7616,
-%% RFC 8760): the registrar's checks of the Authorization a raw UDP peer
-%% sends, and an app handler that challenges with SHA-256 and MD5.
+%% Digest authentication as a server, on the wire (RFC 7616, RFC 8760):
+%% the registrar's checks of the Authorization a raw UDP peer sends, and
+%% an app handler that challenges with SHA-256 and MD5.
 -module(chappe_sip_digest_SUITE).
 
 -include_lib("common_test/include/ct.hrl").
@@ -32,7 +32,8 @@
     uri_mismatch/1,
     qop_required/1,
     aor_domain_checked/1,
-    sha256_and_md5_challenges/1
+    sha256_and_md5_challenges/1,
+    duplicate_username_and_multi_auth/1
 ]).
 
 -define(REALM, <<"chappe.test">>).
@@ -43,7 +44,8 @@ all() ->
         uri_mismatch,
         qop_required,
         aor_domain_checked,
-        sha256_and_md5_challenges
+        sha256_and_md5_challenges,
+        duplicate_username_and_multi_auth
     ].
 
 init_per_suite(Config) ->
@@ -75,7 +77,7 @@ end_per_testcase(_Case, Config) ->
 
 %% The same Authorization twice: the second is a replay of nonce count 1
 %% and gets 401 with stale=true; nonce count 2 on the same nonce passes.
-%% req: R7616-08 R2617-01
+%% req: R7616-08
 nonce_count_replay(Config) ->
     {EP, Sock} = registrar(Config, #{}),
     Chal = challenge(Sock, EP, <<"alice">>),
@@ -94,7 +96,7 @@ nonce_count_replay(Config) ->
     ).
 
 %% A digest uri naming another resource than the Request-URI: 400.
-%% req: R7616-04 R2617-02 R8760-05
+%% req: R7616-04 R8760-05
 uri_mismatch(Config) ->
     {EP, Sock} = registrar(Config, #{}),
     Chal = challenge(Sock, EP, <<"alice">>),
@@ -196,6 +198,35 @@ sha256_and_md5_challenges(Config) ->
     send(Sock, EP, Opt(Answer(Md5C, 2), 3)),
     {R2, _} = recv(Sock, final, 3000),
     ?assertEqual(200, status(R2)).
+
+%% RFC 7616 3.4: username + username* gets 400; multiple Authorization
+%% headers (e.g. Bearer before Digest) still match the Digest credential.
+%% req: R7616-10 R8898-01
+duplicate_username_and_multi_auth(Config) ->
+    {EP, Sock} = registrar(Config, #{}),
+    Chal = challenge(Sock, EP, <<"alice">>),
+    Valid = creds(Chal, #{nc => 1}),
+    Both = <<Valid/binary, ", username*=UTF-8''alice">>,
+    ?assertEqual(400, register(Sock, EP, <<"alice">>, Both, 2)),
+    P = integer_to_binary(port(Sock)),
+    Aor = <<"<sip:alice@127.0.0.1>">>,
+    Req = request(<<"REGISTER">>, <<"sip:127.0.0.1">>, #{
+        port => port(Sock),
+        from => Aor,
+        to => Aor,
+        from_tag => <<"rt">>,
+        call_id => <<"dig-multi-", P/binary, "@ct">>,
+        cseq => 3,
+        contact => <<"<sip:alice@127.0.0.1:", P/binary, ">">>,
+        headers => [
+            {<<"Expires">>, <<"60">>},
+            {<<"Authorization">>, <<"Bearer opaque-token">>},
+            {<<"Authorization">>, Valid}
+        ]
+    }),
+    send(Sock, EP, Req),
+    {R, _} = recv(Sock, final, 3000),
+    ?assertEqual(200, status(R)).
 
 %% ---- helpers ----
 

@@ -39,8 +39,7 @@ handle_event({request, TxnH, undefined, Meta, Raw}, S) ->
 handle_event({request, TxnH, LegH, Meta, Raw}, S) ->
     %% in-dialog request: route to the owning dialog fsm
     ok = chappe_sip_metrics:request(in, maps:get(method, Meta, undefined)),
-    _ = indialog(TxnH, LegH, Meta, Raw, S),
-    S;
+    indialog(TxnH, LegH, Meta, Raw, S);
 handle_event({ack, LegH, Raw}, S) ->
     _ =
         to_owner(LegH, {chappe_sip_ack, LegH, Raw}, S) orelse
@@ -57,7 +56,7 @@ handle_event({cancel, TxnH, Raw}, S) ->
     Req = cancel_req(Raw),
     _ = to_owner(TxnH, {chappe_sip_cancel, TxnH, Req}, S),
     cancelled(TxnH, Req, S),
-    S;
+    drop_cancelled_dialog_txn(TxnH, S);
 handle_event({flow_lost, Legs}, S) ->
     %% a WS connection closed: the dialogs bound to it are gone
     _ = [to_owner(L, {chappe_sip_flow_lost, L}, S) || L <- Legs],
@@ -97,9 +96,34 @@ to_owner(H, Msg, #state{handles = HM}) ->
             false
     end.
 
-indialog(TxnH, LegH, Meta, Raw, S) ->
-    to_owner(LegH, {chappe_sip_indialog, LegH, TxnH, Meta, Raw}, S) orelse
-        no_leg(TxnH, Meta, S).
+indialog(TxnH, LegH, Meta, Raw, #state{handles = HM} = S) ->
+    case HM of
+        #{LegH := Pid} ->
+            Pid ! {chappe_sip_indialog, LegH, TxnH, Meta, Raw},
+            track_indialog_invite(TxnH, Pid, Meta, S);
+        _ ->
+            _ = no_leg(TxnH, Meta, S),
+            S
+    end.
+
+%% Route CANCEL and PRACK for an in-dialog re-INVITE to its dialog fsm
+%% (RFC 6141 3.8). Removed when the re-INVITE finishes or is cancelled.
+track_indialog_invite(TxnH, Pid, #{method := <<"INVITE">>}, S) ->
+    S#state{handles = (S#state.handles)#{TxnH => Pid}};
+track_indialog_invite(_TxnH, _Pid, _Meta, S) ->
+    S.
+
+drop_cancelled_dialog_txn(
+    TxnH, #state{handles = HM, dialogs = Dlgs, early_uas = Early} = S
+) ->
+    case HM of
+        #{TxnH := Pid} when
+            is_map_key(Pid, Dlgs), not is_map_key(TxnH, Early)
+        ->
+            S#state{handles = maps:remove(TxnH, HM)};
+        _ ->
+            S
+    end.
 
 %% in-dialog request for a dialog we no longer have: RFC 3261 12.2.2
 %% answers 481 rather than letting it time out (an ACK has no response, so
@@ -262,9 +286,9 @@ index_merge({Key, Branch}, TxnH, #state{merge = Idx, handles = HM} = S) ->
 
 spawn_worker(TxnH, Meta, Raw, Handler, MW, RouteOpts, S) ->
     #state{mod = Mod, engine = Engine, workers = W, handles = HM} = S,
-    FinalRef = atomics:new(1, []),
+    FinalRef = atomics:new(2, []),
     Res = chappe_sip_res:new(
-        TxnH, chappe_sip_engine_backend:sender(Mod, Engine), FinalRef
+        TxnH, chappe_sip_engine_backend:sender(Mod, Engine), FinalRef, Meta
     ),
     Args = RouteOpts#{
         raw => Raw,
@@ -280,9 +304,10 @@ spawn_worker(TxnH, Meta, Raw, Handler, MW, RouteOpts, S) ->
             DTRef = erlang:send_after(
                 handler_deadline(Meta), self(), {worker_deadline, Pid}
             ),
+            T100Ref = arm_non_invite_100(TxnH, Engine, Meta, FinalRef),
             %% route a later CANCEL for this server txn to the worker
             S#state{
-                workers = W#{Pid => {MRef, TxnH, FinalRef, DTRef}},
+                workers = W#{Pid => {MRef, TxnH, FinalRef, DTRef, T100Ref}},
                 handles = HM#{TxnH => Pid}
             };
         {error, Reason} ->
@@ -290,6 +315,28 @@ spawn_worker(TxnH, Meta, Raw, Handler, MW, RouteOpts, S) ->
             reply(TxnH, 500, <<"Server Internal Error">>, <<>>, S),
             S
     end.
+
+%% RFC 4320 4.1: a native non-INVITE server transaction sends 100 Trying
+%% once Timer E resets to T2 if no response has gone out yet. WS handles
+%% its own timer inside chappe_sip_ws_transport.
+arm_non_invite_100(TxnH, Engine, #{method := Method}, FinalRef) when
+    Engine =/= undefined,
+    Method =/= <<"INVITE">>,
+    Method =/= <<"ACK">>,
+    Method =/= <<"CANCEL">>
+->
+    case chappe_sip_ws:is_ws(TxnH) of
+        true ->
+            undefined;
+        false ->
+            erlang:send_after(
+                chappe_sip_config:non_invite_100_ms(),
+                self(),
+                {non_invite_100, Engine, TxnH, FinalRef}
+            )
+    end;
+arm_non_invite_100(_TxnH, _Engine, _Meta, _FinalRef) ->
+    undefined.
 
 %% A non-INVITE request is answered before its client gives up (Timer F,
 %% 64*T1): a handler waiting on a user must not hold a SUBSCRIBE or a

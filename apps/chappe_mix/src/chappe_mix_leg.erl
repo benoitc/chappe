@@ -190,10 +190,17 @@ set_remote(#{remote := Remote} = Opts, #leg{pt = Pt} = L) ->
     end.
 
 remote(Remote, Opts, L) ->
+    {Rtcp, RtcpPort} =
+        case {L#leg.rtcp, maps:get(rtcp, Opts, undefined)} of
+            {pair, mux} -> {mux, L#leg.port};
+            {Cur, _} -> {Cur, L#leg.rtcp_port}
+        end,
     L#leg{
         remote = Remote,
         source = undefined,
         rtcp_source = undefined,
+        rtcp = Rtcp,
+        rtcp_port = RtcpPort,
         %% a source that said BYE is not the new far end's
         sess = chappe_mix_session:clear_bye(L#leg.sess),
         %% a new far end: an RTCP address only if it comes with it
@@ -442,9 +449,9 @@ rtcp_send(#leg{sess = Sess} = L, Cname, Chunks, Extra) ->
                 Sess, Cname, Chunks, Extra, erlang:monotonic_time(microsecond)
             ),
             Sock =
-                case L#leg.rtcp_sock of
-                    undefined -> L#leg.sock;
-                    RtcpSock -> RtcpSock
+                case L#leg.rtcp of
+                    mux -> L#leg.sock;
+                    pair -> L#leg.rtcp_sock
                 end,
             _ = gen_udp:send(Sock, Ip, Port, Pkt),
             L#leg{sess = Sess1}

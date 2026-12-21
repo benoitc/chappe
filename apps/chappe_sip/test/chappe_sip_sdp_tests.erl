@@ -547,3 +547,91 @@ static_l16_test() ->
         [<<"m=audio 4000 RTP/AVP 11">>],
         mlines(chappe_sip_sdp:answered(Sdp, Answer))
     ).
+
+%% RFC 6157 4.1: validate c= IP4/IP6 addrtype consistency, recognize .invalid
+%% domain names for IPv6 hold/unspecified addresses, and enforce offer/answer
+%% IP4/IP6 family matching.
+%% req: R6157-01 R6157-02
+rfc6157_addrtype_and_invalid_test() ->
+    %% Valid IP4 and IP6 c= lines preserve addrtype
+    {<<"192.0.2.1">>, [#{addrtype := ip4}]} = chappe_sip_sdp:parse(
+        sdp(<<"192.0.2.1">>)
+    ),
+    {<<"2001:db8::1">>, [#{addrtype := ip6}]} = chappe_sip_sdp:parse(
+        sdp(<<"2001:db8::1">>)
+    ),
+    %% Mismatched c= family (IP4 with IPv6 literal, IP6 with IPv4 literal) ignored
+    Bad1 = <<
+        "v=0\r\no=- 1 1 IN IP4 192.0.2.1\r\ns=-\r\n"
+        "c=IN IP4 2001:db8::1\r\nt=0 0\r\nm=audio 4000 RTP/AVP 0\r\n"
+    >>,
+    ?assertMatch({undefined, [_]}, chappe_sip_sdp:parse(Bad1)),
+    Bad2 = <<
+        "v=0\r\no=- 1 1 IN IP6 ::1\r\ns=-\r\n"
+        "c=IN IP6 192.0.2.1\r\nt=0 0\r\nm=audio 4000 RTP/AVP 0\r\n"
+    >>,
+    ?assertMatch({undefined, [_]}, chappe_sip_sdp:parse(Bad2)),
+    %% RFC 6157 4.1 item 1: IN IP6 <name>.invalid parses and is_invalid_domain
+    Inv6 = <<
+        "v=0\r\no=- 1 1 IN IP6 hold.invalid\r\ns=-\r\n"
+        "c=IN IP6 hold.invalid\r\nt=0 0\r\nm=audio 4000 RTP/AVP 0\r\n"
+    >>,
+    {<<"hold.invalid">>, [#{addrtype := ip6}]} = chappe_sip_sdp:parse(Inv6),
+    ?assert(chappe_sip_sdp:is_invalid_domain(<<"hold.invalid">>)),
+    ?assert(chappe_sip_sdp:is_invalid_domain(<<"a.b.INVALID.">>)),
+    ?assertNot(chappe_sip_sdp:is_invalid_domain(<<"example.com">>)),
+    ?assertNot(chappe_sip_sdp:is_invalid_domain(<<"notinvalid">>)),
+    %% SIPREC SRS stream recognizes IN IP6 hold.invalid as hold
+    {Sess, [Sec]} = chappe_sip_sdp:sections(Inv6),
+    ?assertMatch(
+        {hold, <<"recvonly">>, _, ip6},
+        chappe_sip_siprec_srs_stream:offer(Sess, Sec, #{})
+    ),
+    %% RFC 6157 4.1 item 2: offer/answer family matching
+    V4 = sdp(<<"192.0.2.1">>),
+    V6 = sdp(<<"2001:db8::1">>),
+    ?assert(chappe_sip_sdp:families_match(V4, V4)),
+    ?assert(chappe_sip_sdp:families_match(V6, V6)),
+    ?assertNot(chappe_sip_sdp:families_match(V6, V4)),
+    ?assertNot(chappe_sip_sdp:families_match(V4, V6)),
+    %% Refused m-line (port 0) does not trigger a family mismatch
+    V4Refused = <<
+        "v=0\r\no=- 1 1 IN IP4 192.0.2.1\r\ns=-\r\n"
+        "c=IN IP4 192.0.2.1\r\nt=0 0\r\nm=audio 0 RTP/AVP 0\r\n"
+    >>,
+    ?assert(chappe_sip_sdp:families_match(V6, V4Refused)).
+
+%% RFC 5761 4, RFC 8858: exact parsing of a=rtcp-mux vs a=rtcp-mux-only
+%% (never prefix-matching a=rtcp-mux-only as a=rtcp-mux), and PT 64..95
+%% conflict predicate.
+%% req: R8858-01 R5761-5.1.1-3
+rfc8858_parse_rtcp_mux_only_test() ->
+    Only = sdp(<<"192.0.2.1">>, <<"RTP/AVP">>, [<<"a=rtcp-mux-only">>]),
+    {_, [MOnly]} = chappe_sip_sdp:parse(Only),
+    ?assertEqual(false, maps:get(mux, MOnly, false)),
+    ?assertEqual(true, maps:get(mux_only, MOnly, false)),
+    Both = sdp(
+        <<"192.0.2.1">>, <<"RTP/AVP">>, [
+            <<"a=rtcp-mux">>, <<"a=rtcp-mux-only">>
+        ]
+    ),
+    {_, [MBoth]} = chappe_sip_sdp:parse(Both),
+    ?assertEqual(true, maps:get(mux, MBoth, false)),
+    ?assertEqual(true, maps:get(mux_only, MBoth, false)),
+    %% Unknown prefix a=rtcp-mux-ext is ignored
+    Ext = sdp(<<"192.0.2.1">>, <<"RTP/AVP">>, [<<"a=rtcp-mux-ext">>]),
+    {_, [MExt]} = chappe_sip_sdp:parse(Ext),
+    ?assertEqual(false, maps:get(mux, MExt, false)),
+    ?assertEqual(false, maps:get(mux_only, MExt, false)),
+    %% RFC 5761 4: PTs 64..95 conflict with RTCP, 0..63 and 96..127 do not
+    ?assertNot(chappe_sip_sdp:rtcp_mux_conflict(63)),
+    ?assert(chappe_sip_sdp:rtcp_mux_conflict(64)),
+    ?assert(chappe_sip_sdp:rtcp_mux_conflict(72)),
+    ?assert(chappe_sip_sdp:rtcp_mux_conflict(95)),
+    ?assertNot(chappe_sip_sdp:rtcp_mux_conflict(96)),
+    %% SRS stream rejects malformed a=rtcp-mux-only without a=rtcp-mux
+    {Sess, [Sec]} = chappe_sip_sdp:sections(Only),
+    ?assertMatch(
+        {_, _, bad_mux_only, ip4},
+        chappe_sip_siprec_srs_stream:offer(Sess, Sec, #{})
+    ).

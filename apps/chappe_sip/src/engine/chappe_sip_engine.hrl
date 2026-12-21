@@ -10,7 +10,7 @@
     engine :: term() | undefined,
     routes = #{} :: #{binary() => fun()},
     middlewares = [] :: [{binary() | '*', chappe_sip_middleware:mw()}],
-    %% WorkerPid => {MonRef, TxnH, FinalRef, DeadlineTRef}
+    %% WorkerPid => {MonRef, TxnH, FinalRef, DeadlineTRef, NonInvite100TRef}
     workers = #{} :: map(),
     %% engine handle (LegH / TxnH) => target pid, for routing op results,
     %% responses, in-dialog requests, acks and cancels

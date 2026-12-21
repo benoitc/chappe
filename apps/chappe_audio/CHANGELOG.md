@@ -8,6 +8,11 @@ says how apps are released.
 
 ### Fixed
 
+- `chappe_audio_rtcp` and `chappe_audio_rtp_rtcp` now compute interarrival
+  jitter across RTP clock-rate changes on the same SSRC using the previous
+  packet's clock rate (RFC 7160 Section 4.3), and divide compound RTCP
+  packet sizes by the number of distinct reporting SSRCs when updating
+  `avg_rtcp_size` (RFC 8108 Section 5.3.1).
 - `chappe_audio_rtp` and `chappe_audio_rtp_rtcp` now time out silent RTCP
   members after 5*Td (at least 25 s) and inactive senders after 2*Td on each
   report interval (RFC 3550 Section 6.3.5), and resolve SSRC collisions by

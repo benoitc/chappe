@@ -1,7 +1,7 @@
 %% Copyright 2026 Benoit Chesneau
 %% SPDX-License-Identifier: Apache-2.0
 
-%% @doc Digest authentication (RFC 2617, RFC 7616, RFC 8760): MD5,
+%% @doc Digest authentication (RFC 7616, RFC 8760): MD5,
 %% MD5-sess, SHA-256 and SHA-256-sess with qop=auth.
 %%
 %% drachtio does digest in the client, not the SIP engine, and so do we:
@@ -245,7 +245,8 @@ challenges(Realm, Opts) ->
 
 %% Verify an Authorization/Proxy-Authorization value against a password
 %% lookup. Args:
-%%   #{method := binary(), authorization := binary() | undefined,
+%%   #{method := binary(),
+%%     authorization := binary() | [binary()] | undefined,
 %%     realm := binary(),
 %%     secret := fun((User) -> {ok, Pass} | {ha1, HA1} | error),
 %%     request_uri => binary(),        % the digest uri must name it
@@ -259,6 +260,10 @@ challenges(Realm, Opts) ->
     {ok, binary()} | stale | {error, term()}.
 verify(#{authorization := undefined}) ->
     {error, no_credentials};
+verify(#{authorization := []}) ->
+    {error, no_credentials};
+verify(#{authorization := Hdrs} = Args) when is_list(Hdrs) ->
+    verify_any(Hdrs, Args, {error, no_credentials});
 verify(#{authorization := AuthHdr} = Args) ->
     case chappe_sip_hdr:auth(AuthHdr) of
         {ok, #{scheme := Scheme, params := P}} ->
@@ -270,9 +275,34 @@ verify(#{authorization := AuthHdr} = Args) ->
             {error, not_digest}
     end.
 
+verify_any([], _Args, Best) ->
+    Best;
+verify_any([H | Rest], Args, Best) ->
+    case verify(Args#{authorization := H}) of
+        {ok, _} = Ok ->
+            Ok;
+        Other ->
+            verify_any(Rest, Args, pick_err(Best, Other))
+    end.
+
+pick_err(A, B) ->
+    case err_rank(B) > err_rank(A) of
+        true -> B;
+        false -> A
+    end.
+
+err_rank({error, uri_mismatch}) -> 5;
+err_rank({error, duplicate_username}) -> 5;
+err_rank(stale) -> 4;
+err_rank({error, realm_mismatch}) -> 2;
+err_rank({error, not_digest}) -> 1;
+err_rank({error, no_credentials}) -> 0;
+err_rank(_) -> 3.
+
 verify_digest(#{realm := Realm} = Args, P) ->
     Checks = [
         fun() -> check_realm(Realm, P) end,
+        fun() -> check_username(P) end,
         fun() -> check_algorithm(Args, P) end,
         fun() -> check_qop(Args, P) end,
         fun() -> check_uri(Args, P) end,
@@ -281,6 +311,15 @@ verify_digest(#{realm := Realm} = Args, P) ->
     case run_checks(Checks) of
         ok -> verify_response(Args, P);
         Other -> Other
+    end.
+
+%% RFC 7616 3.4: sending both username and username* in the same header
+%% MUST be treated as an error.
+check_username(P) ->
+    case {maps:is_key(<<"username">>, P), maps:is_key(<<"username*">>, P)} of
+        {true, true} -> {error, duplicate_username};
+        {false, true} -> {error, unsupported_username_ext};
+        _ -> ok
     end.
 
 run_checks([]) ->
@@ -320,7 +359,7 @@ check_qop(Args, P) ->
         {_, _} -> {error, unsupported_qop}
     end.
 
-%% RFC 2617 3.2.2.5, RFC 8760: the digest-uri names the Request-URI. It is
+%% RFC 7616 3.4.6, RFC 8760 2.6: the digest-uri names the Request-URI. It is
 %% compared strictly (chappe_sip_uri:equal_strict/2): a parameter or header
 %% added to the Request-URI after it was signed is a different request.
 check_uri(#{request_uri := RUri}, P) ->
@@ -363,22 +402,45 @@ secret_ha1({ha1, HA1}, _User, _Realm, H) ->
 secret_ha1(_, _User, _Realm, _H) ->
     error.
 
-%% RFC 7616 3.4 / 5.4: each nonce count is accepted once and must grow; a
-%% replayed or older one re-challenges with a fresh nonce
+%% RFC 7616 3.4 / 3.5 / 5.4: nc MUST be exactly 8 hexadecimal digits and
+%% must strictly grow per nonce; a replayed or older one re-challenges with
+%% a fresh nonce.
 check_count(User, _Nonce, undefined, _Nc) ->
     {ok, User};
 check_count(User, Nonce, _Qop, NcHex) ->
-    try binary_to_integer(NcHex, 16) of
-        N when N >= 1 ->
-            case chappe_sip_digest_nc:use(Nonce, N, nonce_expiry(Nonce)) of
-                ok -> {ok, User};
-                replay -> stale
+    case is_hex8(NcHex) of
+        true ->
+            N = binary_to_integer(NcHex, 16),
+            case N >= 1 of
+                true ->
+                    case
+                        chappe_sip_digest_nc:use(Nonce, N, nonce_expiry(Nonce))
+                    of
+                        ok -> {ok, User};
+                        replay -> stale
+                    end;
+                false ->
+                    {error, bad_nc}
             end;
-        _ ->
+        false ->
             {error, bad_nc}
-    catch
-        error:badarg -> {error, bad_nc}
     end.
+
+is_hex8(Bin) when is_binary(Bin), byte_size(Bin) =:= 8 ->
+    all_hex(Bin);
+is_hex8(_) ->
+    false.
+
+all_hex(<<>>) ->
+    true;
+all_hex(<<C, Rest/binary>>) when
+    (C >= $0 andalso C =< $9) orelse
+        (C >= $a andalso C =< $f) orelse
+        (C >= $A andalso C =< $F)
+->
+    all_hex(Rest);
+all_hex(_) ->
+    false.
 
 %% constant-time compare that tolerates attacker-controlled lengths
 %% (crypto:hash_equals/2 raises badarg when the sizes differ)

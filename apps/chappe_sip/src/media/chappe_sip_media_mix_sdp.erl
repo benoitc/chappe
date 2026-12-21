@@ -15,7 +15,7 @@
 -module(chappe_sip_media_mix_sdp).
 
 -export([accept_offer/1, accept_offer/2, read_answer/2, read_answer/3]).
--export([answer/2, offer/1, plan/3, leg_sdp/3]).
+-export([answer/2, offer/1, plan/3, leg_sdp/3, leg_rtcp_mode/1, answer_opts/3]).
 
 -export_type([law/0, rate/0, remote/0, local/0, dtmf/0, direction/0, plan/0]).
 
@@ -38,17 +38,20 @@
 -type remote() :: #{
     endpoint := {inet:ip_address(), inet:port_number()},
     rtcp := {inet:ip_address(), inet:port_number()} | undefined,
+    addrtype := ip4 | ip6,
     law := law(),
     pt := 0..127,
     mux := boolean(),
+    mux_only := boolean(),
     ptime := pos_integer(),
     dtmf := dtmf() | undefined,
     direction := direction(),
     index := non_neg_integer()
 }.
 %% The leg as advertised: address, RTP port, format (and its payload type
-%% for L16, default 96), RTCP mux, and the telephone-event payload type to
-%% offer or answer on, if any.
+%% for L16, default 96), RTCP mux, optional exclusive RTCP mux (RFC 8858,
+%% offers only), and the telephone-event payload type to offer or answer on,
+%% if any.
 -type local() :: #{
     addr := inet:ip_address(),
     port := inet:port_number(),
@@ -56,6 +59,7 @@
     rate => rate(),
     pt => 0..127,
     mux := boolean(),
+    mux_only => boolean(),
     dtmf_pt => 0..127,
     direction => direction()
 }.
@@ -69,6 +73,7 @@
     rate => rate(),
     pt => 0..127,
     mux := boolean(),
+    mux_only => boolean(),
     mute := boolean(),
     dir := direction(),
     answer_to => iodata(),
@@ -100,20 +105,21 @@ accept_offer(Sdp) ->
 %% the first whose rtpmap is L16/16000 (mono), and the telephone-event at
 %% that clock. A PCMU-only offer to a 16 kHz room is no_common_codec: put
 %% rtpengine in front (chappe_sip_media:mixer_params/2). An a=maxptime
-%% under 20 ms is refused: the mixer only sends 20 ms packets (RFC 4566 6).
+%% under 20 ms is refused: the mixer only sends 20 ms packets (RFC 8866 6.5).
 -spec accept_offer(iodata(), rate()) -> {ok, remote()} | {error, term()}.
 accept_offer(Sdp, Rate) ->
     {SessAddr, Media} = chappe_sip_sdp:parse(Sdp),
     pick(SessAddr, Media, Rate).
 
 %% Read the far end out of the answer to an offer made with Law (l16: in
-%% a 16 kHz room): where to send, the payload type it took and the
-%% telephone-event it took, if any.
+%% a 16 kHz room): where to send, the payload type it took, whether RTCP
+%% mux was accepted (RFC 8035 3.1), and the telephone-event it took, if any.
 -spec read_answer(iodata(), law()) ->
     {ok, #{
         endpoint := {inet:ip_address(), inet:port_number()},
         rtcp := {inet:ip_address(), inet:port_number()} | undefined,
         pt := 0..127,
+        mux := boolean(),
         dtmf := dtmf() | undefined,
         direction := direction()
     }}
@@ -127,6 +133,7 @@ read_answer(Sdp, Law) ->
         endpoint := {inet:ip_address(), inet:port_number()},
         rtcp := {inet:ip_address(), inet:port_number()} | undefined,
         pt := 0..127,
+        mux := boolean(),
         dtmf := dtmf() | undefined,
         direction := direction()
     }}
@@ -135,7 +142,7 @@ read_answer(Sdp, Law, Rate) ->
     {SessAddr, Media} = chappe_sip_sdp:parse(Sdp),
     case pick(SessAddr, Media, Rate) of
         {ok, #{law := Law} = R} ->
-            {ok, maps:with([endpoint, rtcp, pt, dtmf, direction], R)};
+            {ok, maps:with([endpoint, rtcp, pt, mux, dtmf, direction], R)};
         {ok, #{law := Other}} ->
             {error, {law_mismatch, Other}};
         {error, _} = Err ->
@@ -143,15 +150,28 @@ read_answer(Sdp, Law, Rate) ->
     end.
 
 %% Answer Offer for Local: the chosen m-line carries the leg, every other
-%% m-line is rejected with port 0, as RFC 3264 6 asks.
+%% m-line is rejected with port 0, as RFC 3264 6 asks. If Local's IP family
+%% differs from the offer's c= network type (RFC 6157 4.1), or if the offer
+%% requires exclusive RTCP mux (RFC 8858 4.3) and Local does not enable mux,
+%% the chosen m-line is rejected with port 0. Answers never emit
+%% a=rtcp-mux-only (RFC 8858 4.3) or unsolicited a=rtcp-mux (RFC 8035 3.1).
 -spec answer(iodata(), local()) -> binary().
-answer(Offer, #{addr := Addr} = Local) ->
+answer(Offer, #{addr := Addr, mux := LocalMux} = Local) ->
     {_, Media} = chappe_sip_sdp:parse(Offer),
-    {ok, #{index := Chosen}} = accept_offer(Offer, local_rate(Local)),
+    {ok, #{
+        index := Chosen,
+        addrtype := OfferFam,
+        mux := OfferMux,
+        mux_only := OfferMuxOnly
+    }} = accept_offer(Offer, local_rate(Local)),
+    SameFam = OfferFam =:= chappe_sip_sdp:ip_family(Addr),
+    UseMux = OfferMux andalso LocalMux,
+    MuxOk = (not OfferMuxOnly) orelse UseMux,
+    LocalAns = Local#{mux => UseMux, mux_only => false},
     Lines = lists:map(
         fun
-            ({I, _M}) when I =:= Chosen ->
-                audio(Local);
+            ({I, _M}) when I =:= Chosen, SameFam, MuxOk ->
+                audio(LocalAns, answer);
             ({_I, #{media := Kind, proto := Proto, fmts := Fmts}}) ->
                 [<<"m=">>, Kind, <<" 0 ">>, Proto, <<" ">>, first(Fmts), crlf()]
         end,
@@ -160,46 +180,124 @@ answer(Offer, #{addr := Addr} = Local) ->
     iolist_to_binary([session(Addr), Lines]).
 
 %% The plan of a join's leg in a room of Rate (Opts: the join's sdp, law,
-%% mute, direction): answering an offer fixes the format and its payload
-%% type, RTCP mux, far end and direction (what the offer allows and the
-%% join asks, both); offering uses L16 at 16 kHz, else the join's law or
-%% Law, and muxes.
+%% mute, direction, local_addr): answering an offer fixes the format and
+%% its payload type, RTCP mux, far end and direction (what the offer allows
+%% and the join asks, both); offering uses L16 at 16 kHz, else the join's
+%% law or Law, and muxes.
 -spec plan(map(), rate(), ulaw | alaw) -> {ok, plan()} | {error, term()}.
 plan(#{sdp := Offer} = Opts, Rate, _Law) ->
     case accept_offer(Offer, Rate) of
-        {ok, #{direction := Dir} = R} ->
-            {ok, (maps:with([law, pt, mux, ptime, dtmf], R))#{
-                rate => Rate,
-                rtcp_remote => maps:get(rtcp, R),
-                remote => maps:get(endpoint, R),
-                answer_to => Offer,
-                mute => maps:get(mute, Opts, false),
-                dir => combine(maps:get(direction, Opts, sendrecv), Dir)
-            }};
+        {ok, #{direction := Dir, addrtype := OfferFam} = R} ->
+            case
+                check_offer_family(
+                    OfferFam, maps:get(local_addr, Opts, undefined)
+                )
+            of
+                ok ->
+                    {ok, (maps:with([law, pt, mux, ptime, dtmf], R))#{
+                        rate => Rate,
+                        rtcp_remote => maps:get(rtcp, R),
+                        remote => maps:get(endpoint, R),
+                        answer_to => Offer,
+                        mute => maps:get(mute, Opts, false),
+                        dir => combine(maps:get(direction, Opts, sendrecv), Dir)
+                    }};
+                {error, _} = Err ->
+                    Err
+            end;
         {error, _} = Err ->
             Err
     end;
 plan(Opts, Rate, Law) ->
+    MuxOnly = is_true(maps:get(mux_only, Opts, false)),
+    Mux = MuxOnly orelse is_true(maps:get(mux, Opts, true)),
     {ok,
         maps:merge(offer_codec(Rate, maps:get(law, Opts, Law)), #{
             rate => Rate,
-            mux => true,
+            mux => Mux,
+            mux_only => MuxOnly,
             %% offered; the leg takes it when the answer does
             dtmf_offer => ?DTMF_PT,
             mute => maps:get(mute, Opts, false),
             dir => maps:get(direction, Opts, sendrecv)
         })}.
 
+%% Answering a remote offer fixes RTCP mode from the offer; originating an
+%% exclusive mux offer (RFC 8858 4.2) opens one mux socket; a fallback-capable
+%% or non-mux offer opens an RTP/RTCP pair so a non-mux answer never
+%% multiplexes on one port (RFC 8035 3.1).
+-spec leg_rtcp_mode(plan()) -> {mux | pair, true | false | only | answer}.
+leg_rtcp_mode(#{answer_to := _, mux := true}) -> {mux, answer};
+leg_rtcp_mode(#{answer_to := _}) -> {pair, answer};
+leg_rtcp_mode(#{mux_only := true}) -> {mux, only};
+leg_rtcp_mode(#{mux := true}) -> {pair, true};
+leg_rtcp_mode(_) -> {pair, false}.
+
+is_true(true) -> true;
+is_true(_) -> false.
+
+%% Convert a parsed answer (read_answer/3) into chappe_mix:set_remote/2
+%% options, enforcing RFC 6157 4.1 family matching, RFC 8035 3.1 unsolicited
+%% a=rtcp-mux rejection, and RFC 8858 4.4 exclusive mux requirement.
+-spec answer_opts(map(), inet:ip_address(), true | false | only | answer) ->
+    {ok, map(), direction()} | {error, term()}.
+answer_opts(#{mux := false}, _LocalIp, only) ->
+    {error, rtcp_mux_required};
+answer_opts(#{mux := true}, _LocalIp, false) ->
+    {error, unsolicited_rtcp_mux};
+answer_opts(
+    #{
+        endpoint := {EpIp, _} = Ep,
+        rtcp := Rtcp,
+        mux := AnsMux,
+        dtmf := Dtmf,
+        direction := Dir
+    },
+    LocalIp,
+    OfferedMux
+) ->
+    case {chappe_sip_sdp:ip_family(EpIp), chappe_sip_sdp:ip_family(LocalIp)} of
+        {Fam, Fam} ->
+            Base0 =
+                case Rtcp of
+                    undefined -> #{remote => Ep};
+                    _ -> #{remote => Ep, rtcp_remote => Rtcp}
+                end,
+            Base =
+                case Dtmf of
+                    undefined ->
+                        Base0;
+                    #{pt := Pt, events := Evs} ->
+                        Base0#{dtmf_pt => Pt, dtmf_events => Evs}
+                end,
+            Opts =
+                case {OfferedMux, AnsMux} of
+                    {true, true} -> Base#{rtcp => mux};
+                    _ -> Base
+                end,
+            {ok, Opts, Dir};
+        {RFam, LFam} ->
+            {error, {address_family_mismatch, RFam, LFam}}
+    end.
+
 %% what the mixer offers: L16 at 16 or 48 kHz, on its payload type, a law at
 %% 8 kHz
 offer_codec(8000, Law) -> #{law => Law};
 offer_codec(_Rate, _Law) -> #{law => l16, pt => ?L16_PT}.
 
+check_offer_family(_OfferFam, undefined) ->
+    ok;
+check_offer_family(OfferFam, LocalAddr) ->
+    case chappe_sip_sdp:ip_family(LocalAddr) of
+        OfferFam -> ok;
+        LocalFam -> {error, {address_family_mismatch, OfferFam, LocalFam}}
+    end.
+
 %% The SDP of a planned leg advertised at Addr and Port: the answer to
 %% the offer it answers, or its offer.
 -spec leg_sdp(plan(), inet:ip_address(), inet:port_number()) -> binary().
 leg_sdp(Plan, Addr, Port) ->
-    Local0 = maps:merge(maps:with([pt, rate], Plan), #{
+    Local0 = maps:merge(maps:with([pt, rate, mux_only], Plan), #{
         addr => Addr,
         port => Port,
         law => maps:get(law, Plan),
@@ -222,7 +320,7 @@ leg_sdp(Plan, Addr, Port) ->
 %% telephone-event at its clock when Local has a dtmf_pt.
 -spec offer(local()) -> binary().
 offer(#{addr := Addr} = Local) ->
-    iolist_to_binary([session(Addr), audio(Local)]).
+    iolist_to_binary([session(Addr), audio(Local, offer)]).
 
 %% internal: writing
 
@@ -236,7 +334,7 @@ session(Addr) ->
         <<"t=0 0\r\n">>
     ].
 
-audio(#{port := Port, law := Law, mux := Mux} = Local) ->
+audio(#{port := Port, law := Law, mux := Mux} = Local, Role) ->
     Pt = integer_to_binary(maps:get(pt, Local, pt(Law))),
     Rate = local_rate(Local),
     Clock = integer_to_binary(Rate),
@@ -257,6 +355,7 @@ audio(#{port := Port, law := Law, mux := Mux} = Local) ->
             error ->
                 {Pt, []}
         end,
+    MuxOnly = Role =:= offer andalso is_true(maps:get(mux_only, Local, false)),
     [
         [<<"m=audio ">>, integer_to_binary(Port), <<" ">>, ?PROTO, <<" ">>],
         [Fmts, crlf()],
@@ -268,9 +367,10 @@ audio(#{port := Port, law := Law, mux := Mux} = Local) ->
             atom_to_binary(maps:get(direction, Local, sendrecv)),
             crlf()
         ],
-        case Mux of
-            true -> <<"a=rtcp-mux\r\n">>;
-            false -> <<>>
+        case {Mux, MuxOnly} of
+            {true, true} -> <<"a=rtcp-mux\r\na=rtcp-mux-only\r\n">>;
+            {true, false} -> <<"a=rtcp-mux\r\n">>;
+            {false, _} -> <<>>
         end
     ].
 
@@ -328,6 +428,17 @@ pick_stream(I, #{port := Port} = M, SessAddr, Rate) ->
     end.
 
 pick_stream_ok(I, Port, M, SessAddr, Rate) ->
+    Mux = maps:get(mux, M, false),
+    MuxOnly = maps:get(mux_only, M, false),
+    case MuxOnly andalso not Mux of
+        true ->
+            %% RFC 8858 4.2: a=rtcp-mux-only MUST be accompanied by a=rtcp-mux
+            {error, bad_rtcp_mux_only};
+        false ->
+            pick_stream_codec(I, Port, M, SessAddr, Rate, Mux, MuxOnly)
+    end.
+
+pick_stream_codec(I, Port, M, SessAddr, Rate, Mux, MuxOnly) ->
     case codecs(M, Rate) of
         [] ->
             {error, no_common_codec};
@@ -337,9 +448,11 @@ pick_stream_ok(I, Port, M, SessAddr, Rate) ->
                     {ok, #{
                         endpoint => {Ip, Port},
                         rtcp => chappe_sip_sdp:rtcp_address(M, Ip),
+                        addrtype => chappe_sip_sdp:ip_family(Ip),
                         law => Law,
                         pt => Pt,
-                        mux => maps:get(mux, M, false),
+                        mux => Mux,
+                        mux_only => MuxOnly,
                         ptime => maps:get(ptime, M, ?PTIME),
                         dtmf => dtmf(M, Rate),
                         direction => room_side(maps:get(dir, M, sendrecv)),
@@ -351,19 +464,22 @@ pick_stream_ok(I, Port, M, SessAddr, Rate) ->
     end.
 
 %% The formats of the m-line the room's rate can take, in the offer's
-%% order: G.711 by its static payload type at 8000, L16 at 16000 (mono)
-%% by its rtpmap at 16000.
+%% order: G.711 by its static payload type at 8000, L16 at 16000/48000
+%% (mono) by its rtpmap. Under a=rtcp-mux, payload types 64..95 are
+%% excluded (RFC 5761 4).
 codecs(#{fmts := Fmts}, 8000) ->
     [{L, Pt} || F <- Fmts, {L, Pt} <- [law(F)], L =/= undefined];
 codecs(#{fmts := Fmts} = M, Rate) when Rate =:= 16000; Rate =:= 48000 ->
     Maps = maps:get(rtpmap, M, #{}),
+    Mux = maps:get(mux, M, false),
     [
         {l16, Pt}
      || F <- Fmts,
         chappe_sip_sdp:split_codec(maps:get(F, Maps, <<>>)) =:=
             {<<"l16">>, Rate, 1},
         Pt <- [payload_type(F)],
-        Pt =/= undefined
+        Pt =/= undefined,
+        not (Mux andalso chappe_sip_sdp:rtcp_mux_conflict(Pt))
     ].
 
 %% The far end's direction seen from the room: what it only sends, the
@@ -391,18 +507,24 @@ direction(false, false) -> inactive.
 %% durations, so it must be the audio's).
 dtmf(#{fmts := Fmts} = M, Rate) ->
     Maps = maps:get(rtpmap, M, #{}),
+    Mux = maps:get(mux, M, false),
     Want = <<"telephone-event/", (integer_to_binary(Rate))/binary>>,
-    case [F || F <- Fmts, string:lowercase(maps:get(F, Maps, <<>>)) =:= Want] of
-        [F | _] ->
-            case payload_type(F) of
-                undefined ->
-                    undefined;
-                Pt ->
-                    #{
-                        pt => Pt,
-                        events => events(maps:find(F, maps:get(fmtp, M, #{})))
-                    }
-            end;
+    Candidates = [
+        Pt
+     || F <- Fmts,
+        string:lowercase(maps:get(F, Maps, <<>>)) =:= Want,
+        Pt <- [payload_type(F)],
+        Pt =/= undefined,
+        not (Mux andalso chappe_sip_sdp:rtcp_mux_conflict(Pt))
+    ],
+    case Candidates of
+        [Pt | _] ->
+            #{
+                pt => Pt,
+                events => events(
+                    maps:find(integer_to_binary(Pt), maps:get(fmtp, M, #{}))
+                )
+            };
         [] ->
             undefined
     end.

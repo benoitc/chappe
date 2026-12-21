@@ -22,6 +22,8 @@
     binary_frame_in/1,
     binary_frame_out/1,
     missing_header_400/1,
+    rfc5954_bad_request_uri_400/1,
+    non_invite_rfc4320_ws/1,
     content_length_checked/1,
     record_route_mirrored/1,
     received_rport/1,
@@ -68,6 +70,8 @@ all() ->
         binary_frame_in,
         binary_frame_out,
         missing_header_400,
+        rfc5954_bad_request_uri_400,
+        non_invite_rfc4320_ws,
         content_length_checked,
         record_route_mirrored,
         received_rport,
@@ -1146,6 +1150,88 @@ prack_req(Br, TT, RAck, CSeq) ->
         RAck/binary,
         "\r\nContent-Length: 0\r\n\r\n"
     >>.
+
+%% RFC 5954 4.1: malformed IPv6/IPv4 literals in a SIP Request-URI get 400
+%% before reaching the handler; a valid RFC 3986 IPv6 Request-URI gets 200.
+%% req: R5954-01
+rfc5954_bad_request_uri_400(_Config) ->
+    {_EP, WP} = start(),
+    ok = chappe_sip:options(fun(_Req, Res) ->
+        chappe_sip_res:send(Res, 200, #{})
+    end),
+    C = connect(WP),
+    Req = fun(Uri, Br) ->
+        <<
+            "OPTIONS ",
+            Uri/binary,
+            " SIP/2.0\r\n"
+            "Via: SIP/2.0/WS a.invalid;branch=",
+            Br/binary,
+            "\r\n"
+            "Max-Forwards: 70\r\n"
+            "From: <sip:p@127.0.0.1>;tag=v6\r\nTo: <sip:app@127.0.0.1>\r\n"
+            "Call-ID: ",
+            Br/binary,
+            "@ct\r\nCSeq: 1 OPTIONS\r\nContent-Length: 0\r\n\r\n"
+        >>
+    end,
+    ws:send(
+        C,
+        {text, Req(<<"sip:bob@[2001:db8:::192.0.2.1]">>, <<"z9hG4bKv6a">>)}
+    ),
+    _ = recv_ws(400),
+    ws:send(C, {text, Req(<<"sip:bob@444.555.666.777">>, <<"z9hG4bKv6b">>)}),
+    _ = recv_ws(400),
+    ws:send(C, {text, Req(<<"sip:bob@[2001:db8::9:01]">>, <<"z9hG4bKv6c">>)}),
+    _ = recv_ws(200),
+    ws:close(C, 1000).
+
+%% RFC 4320 4.1 & 4.2 over WS: rejects 180 and 408 on non-INVITE, allows
+%% immediate 100 on reliable transport, and emits automatic 100 Trying when
+%% Timer E reaches T2 without a response.
+%% req: R4320-01 R4320-03 R4320-04
+non_invite_rfc4320_ws(_Config) ->
+    EP = pick(),
+    WP = pick(),
+    ok = chappe_sip:start(#{
+        contact => <<"sip:127.0.0.1:", (integer_to_binary(EP))/binary>>,
+        ws => #{port => WP},
+        sip_t1 => 50,
+        sip_t2 => 400
+    }),
+    Test = self(),
+    ok = chappe_sip:options(fun(Req, Res) ->
+        case chappe_sip_msg:call_id(chappe_sip_req:msg(Req)) of
+            <<"ws4320-auto@ct">> ->
+                R180 = chappe_sip_res:send(Res, 180, #{}),
+                R408 = chappe_sip_res:send(Res, 408, #{}),
+                Test ! {ws_checks, R180, R408},
+                timer:sleep(550),
+                ok = chappe_sip_res:send(Res, 200, #{});
+            <<"ws4320-early@ct">> ->
+                ok = chappe_sip_res:send(Res, 100, #{}),
+                ok = chappe_sip_res:send(Res, 200, #{})
+        end
+    end),
+    C = connect(WP),
+    ws:send(
+        C, {text, options_req(<<"ws4320-auto@ct">>, <<"z9hG4bK4320a">>, <<>>)}
+    ),
+    receive
+        {ws_checks, {error, non_invite_provisional}, {error, non_invite_408}} ->
+            ok
+    after 3000 -> ct:fail(no_ws_checks)
+    end,
+    _ = recv_ws(100),
+    _ = recv_ws(200),
+    ws:send(
+        C, {text, options_req(<<"ws4320-early@ct">>, <<"z9hG4bK4320b">>, <<>>)}
+    ),
+    _ = recv_ws(100),
+    _ = recv_ws(200),
+    ws:close(C, 1000),
+    ok = chappe_sip_config:set_t1(500),
+    ok = chappe_sip_config:set_t2(4000).
 
 %% an INVITE the test originates to the WS UA bob (the transport adds Via)
 out_invite(CallId) ->

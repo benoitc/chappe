@@ -19,7 +19,7 @@
 %% new source. A new far end (clear_bye/1) ends the mark and the entry.
 -module(chappe_mix_session).
 
--export([new/2, new/3, ssrc/1, src_ssrc/1, csrcs/1, info/1]).
+-export([new/2, new/3, ssrc/1, src_ssrc/1, csrcs/1, avg_size/1, info/1]).
 -export([header/1, sent/3, sent/4, sent_event/2, advance/2]).
 -export([rtp_in/4, renew/2, rtcp_in/5, rtcp_invalid/1, csrc_items/3]).
 -export([clear_bye/1, pick_ssrc/2, random_ssrc/0]).
@@ -112,6 +112,9 @@ src_ssrc(#sess{src = Src}) -> chappe_mix_rtcp:src_ssrc(Src).
 
 -spec csrcs(session()) -> [ssrc()].
 csrcs(#sess{csrcs = C}) -> C.
+
+-spec avg_size(session()) -> float().
+avg_size(#sess{avg = Avg}) -> Avg.
 
 -spec info(session()) -> #{atom() => term()}.
 info(#sess{} = S) ->
@@ -327,7 +330,11 @@ renew(#sess{} = S, Ssrc) ->
 ) ->
     {session(), Collided :: boolean(), Gone :: [ssrc()]}.
 rtcp_in(#sess{} = S, Parts, Size, Addr, NowUs) ->
-    S1 = S#sess{received = S#sess.received + 1, avg = avg(S#sess.avg, Size)},
+    Reporting = reporting_ssrcs(Parts),
+    S1 = S#sess{
+        received = S#sess.received + 1,
+        avg = avg(S#sess.avg, Size, Reporting)
+    },
     lists:foldl(
         fun(P, Acc) -> part(P, Addr, NowUs, Acc) end, {S1, false, []}, Parts
     ).
@@ -509,6 +516,20 @@ schedule(#sess{pkts = Pkts} = S, Now) ->
                 )
     }.
 
-%% 6.3.3: the average compound size, IP and UDP headers included.
+%% RFC 8108 5.3.1: count distinct SSRCs reporting via SR or RR in a compound
+%% packet; non-compound packets count as 1.
+reporting_ssrcs(Parts) ->
+    Ssrcs = lists:usort([
+        Ssrc
+     || #{type := T, ssrc := Ssrc} <- Parts, T =:= sr orelse T =:= rr
+    ]),
+    max(1, length(Ssrcs)).
+
+%% RFC 3550 6.3.3 and RFC 8108 5.3.1: average compound size, IP and UDP
+%% headers included, divided by distinct reporting SSRCs.
 avg(Avg, Size) ->
-    Avg + (Size + 28 - Avg) / 16.
+    avg(Avg, Size, 1).
+
+avg(Avg, Size, Reporting) ->
+    DivSize = (Size + 28) / Reporting,
+    Avg + (DivSize - Avg) / 16.

@@ -85,6 +85,7 @@
     bye_answers_pending_reinvite/1,
     target_refresh_accepted/1,
     target_refresh_rejected/1,
+    rfc6141_reinvite_cancel_and_reliable_refresh/1,
     reinvite_waits_for_ack/1,
     reinvite_one_at_a_time/1,
     request_during_reinvite/1,
@@ -101,6 +102,7 @@
     contact_reachable/1,
     reliable_provisional_require/1,
     unsupported_body_415/1,
+    rfc5621_multipart_body_handling/1,
     content_encoding_415/1,
     response_not_encoded/1,
     cseq_method_mismatch_400/1,
@@ -157,6 +159,7 @@ groups() ->
             bye_answers_pending_reinvite,
             target_refresh_accepted,
             target_refresh_rejected,
+            rfc6141_reinvite_cancel_and_reliable_refresh,
             reinvite_waits_for_ack,
             reinvite_one_at_a_time,
             request_during_reinvite,
@@ -171,6 +174,7 @@ groups() ->
             contact_reachable,
             reliable_provisional_require,
             unsupported_body_415,
+            rfc5621_multipart_body_handling,
             content_encoding_415,
             response_not_encoded,
             cseq_method_mismatch_400,
@@ -633,6 +637,125 @@ target_refresh_rejected(Config) ->
     {ok, _} = await(Info),
     ?assertNotEqual(NewContact, uri(InfoReq)).
 
+%% RFC 6141 3.8 and 4.6, RFC 7462 4.1:
+%% 1. Alert-Info on a non-180 provisional (183) reaches the caller intact.
+%% 2. CANCEL of a claimed in-dialog re-INVITE clears srv_invite and does not
+%%    update remote_target, so a subsequent re-INVITE succeeds (not 500).
+%% 3. A reliable 183 (100rel) to a claimed re-INVITE commits remote_target
+%%    immediately and does not revert even when the re-INVITE is later
+%%    rejected with 486.
+%% req: R6141-01 R6141-05 R7462-01
+rfc6141_reinvite_cancel_and_reliable_refresh(Config) ->
+    {Port, Sock} = {?config(port, Config), ?config(sock, Config)},
+    LP = port(Sock),
+    Test = self(),
+    Alert = <<"<urn:alert:service:call-waiting>">>,
+    Tag = chappe_sip_dialog:gen_tag(),
+    ok = chappe_sip:invite(fun(Req, Res) ->
+        ok = chappe_sip_res:send(Res, 183, #{
+            reason => <<"Session Progress">>,
+            to_tag => Tag,
+            headers => [{<<"Alert-Info">>, Alert}]
+        }),
+        {ok, D} = chappe_sip:create_uas(Req, Res, #{
+            local_tag => Tag,
+            local_sdp => sdp(),
+            owner => Test,
+            handled_events => [modify]
+        }),
+        Test ! {dialog, D}
+    end),
+    Inv = request(<<"INVITE">>, <<"sip:app@127.0.0.1">>, #{
+        port => LP, body => sdp()
+    }),
+    send(Sock, Port, Inv),
+    {R183, _} = recv(Sock, {status, 183}, 3000),
+    ?assertEqual(Alert, hdr(<<"alert-info">>, R183)),
+    {R200, _} = recv(Sock, {status, 200}, 3000),
+    send(Sock, Port, chappe_sip_core_peer:ack_for(R200, #{port => LP})),
+    D =
+        receive
+            {dialog, D0} -> D0
+        after 3000 -> ct:fail(no_dialog)
+        end,
+    %% Part 2: claimed re-INVITE cancelled by peer -> 487, srv_invite cleared
+    CanContact = <<"sip:cancelled@127.0.0.1:", (integer_to_binary(LP))/binary>>,
+    ReInv1 = indialog(<<"INVITE">>, Inv, R200, LP, 2, #{
+        body => chappe_sip_core_peer:sdp(40010),
+        contact => <<"<", CanContact/binary, ">">>
+    }),
+    send(Sock, Port, ReInv1),
+    receive
+        {chappe_sip_dialog, D, modify, _, _Res1} -> ok
+    after 3000 -> ct:fail(no_modify_1)
+    end,
+    {_, _} = recv(Sock, {status, 100}, 3000),
+    Cancel1 = cancel_for_req(ReInv1),
+    send(Sock, Port, Cancel1),
+    {_, _} = recv(Sock, {status, 200, <<"CANCEL">>}, 3000),
+    {R487, _} = recv(Sock, {status, 487, <<"INVITE">>}, 3000),
+    send(Sock, Port, ack_non2xx(ReInv1, R487)),
+    %% Subsequent re-INVITE MUST reach app (not 500 Retry-After) and reliable
+    %% 183 MUST commit remote_target even when followed by 486
+    RelContact = <<"sip:rel183@127.0.0.1:", (integer_to_binary(LP))/binary>>,
+    ReInv2 = indialog(<<"INVITE">>, Inv, R200, LP, 3, #{
+        body => chappe_sip_core_peer:sdp(40012),
+        contact => <<"<", RelContact/binary, ">">>,
+        headers => [{<<"Supported">>, <<"100rel">>}]
+    }),
+    send(Sock, Port, ReInv2),
+    Res2 =
+        receive
+            {chappe_sip_dialog, D, modify, _, R2} -> R2
+        after 3000 -> ct:fail(no_modify_2)
+        end,
+    ok = chappe_sip_res:send_reliable(Res2, #{
+        status => 183,
+        reason => <<"Session Progress">>
+    }),
+    {Rel183, _} = recv(Sock, {status, 183}, 3000),
+    RSeq = hdr(<<"rseq">>, Rel183),
+    ?assertNotEqual(undefined, RSeq),
+    Prack = indialog(<<"PRACK">>, Inv, R200, LP, 4, #{
+        headers => [{<<"RAck">>, <<RSeq/binary, " 3 INVITE">>}]
+    }),
+    send(Sock, Port, Prack),
+    {_, _} = recv(Sock, {status, 200, <<"PRACK">>}, 3000),
+    {ok, _} = chappe_sip_res:await_prack(Res2, 3000),
+    ok = chappe_sip_res:send(Res2, 486),
+    {R486, _} = recv(Sock, {status, 486, <<"INVITE">>}, 3000),
+    send(Sock, Port, ack_non2xx(ReInv2, R486)),
+    %% Reliable 183 committed RelContact; an outgoing INFO MUST use RelContact
+    Info = async(fun() ->
+        chappe_sip_dialog:request(D, #{method => <<"INFO">>})
+    end),
+    {InfoReq, _} = recv(Sock, {method, <<"INFO">>}, 3000),
+    send(Sock, Port, response(InfoReq, 200, #{})),
+    {ok, _} = await(Info),
+    ?assertEqual(RelContact, uri(InfoReq)).
+
+cancel_for_req(ReqBin) ->
+    {ok, M} = chappe_sip_msg:parse(ReqBin),
+    RUri = chappe_sip_msg:uri(M),
+    Via = chappe_sip_msg:get(<<"via">>, M),
+    From = chappe_sip_msg:get(<<"from">>, M),
+    To = chappe_sip_msg:get(<<"to">>, M),
+    CallId = chappe_sip_msg:call_id(M),
+    {ok, #{seq := N}} = chappe_sip_msg:cseq(M),
+    <<"CANCEL ", RUri/binary,
+        " SIP/2.0\r\n"
+        "Via: ", Via/binary,
+        "\r\n"
+        "From: ", From/binary,
+        "\r\n"
+        "To: ", To/binary,
+        "\r\n"
+        "Call-ID: ", CallId/binary,
+        "\r\n"
+        "CSeq: ", (integer_to_binary(N))/binary,
+        " CANCEL\r\n"
+        "Max-Forwards: 70\r\nContent-Length: 0\r\n\r\n">>.
+
 %% Our re-INVITE waits while an INVITE server transaction of the dialog is
 %% not confirmed: the peer's re-INVITE we answered 200 but that it has not
 %% ACKed yet. The ACK releases it (14.1).
@@ -1027,7 +1150,24 @@ unsupported_body_415(Config) ->
         {handler, _} -> ct:fail(handler_ran)
     after 300 -> ok
     end,
-    ?assertEqual(486, status(Try([], <<"multipart/mixed;boundary=x">>))),
+    ValidMp = <<
+        "--x\r\nContent-Type: application/sdp\r\n\r\n",
+        (sdp())/binary,
+        "\r\n--x--\r\n"
+    >>,
+    InvMp = request(
+        <<"INVITE">>,
+        <<"sip:app@127.0.0.1">>,
+        #{
+            port => port(Sock),
+            body => ValidMp,
+            content_type => <<"multipart/mixed;boundary=x">>
+        }
+    ),
+    send(Sock, Port, InvMp),
+    {RMp, _} = recv(Sock, final, 3000),
+    send(Sock, Port, ack_non2xx(InvMp, RMp)),
+    ?assertEqual(486, status(RMp)),
     ?assertEqual(
         486,
         status(
@@ -1037,6 +1177,80 @@ unsupported_body_415(Config) ->
             )
         )
     ).
+
+%% RFC 5621 4.2, 8.3, 8.4, 9.4: nested multipart/mixed + multipart/alternative,
+%% unknown multipart/* treated as mixed, malformed multipart -> 400,
+%% unreferenced by-reference (required -> 415, optional -> pass), and proxy
+%% routes do not reject opaque bodies.
+%% req: R5621-01 R5621-02 R5621-03 R5621-04
+rfc5621_multipart_body_handling(Config) ->
+    {Port, Sock} = {?config(port, Config), ?config(sock, Config)},
+    ok = chappe_sip:invite(fun(_Req, Res) ->
+        chappe_sip_res:send(Res, 486)
+    end),
+    Send = fun(CT, Body, Hdrs) ->
+        Inv = request(
+            <<"INVITE">>,
+            <<"sip:app@127.0.0.1">>,
+            #{
+                port => port(Sock),
+                body => Body,
+                content_type => CT,
+                headers => Hdrs
+            }
+        ),
+        send(Sock, Port, Inv),
+        {R, _} = recv(Sock, final, 3000),
+        send(Sock, Port, ack_non2xx(Inv, R)),
+        status(R)
+    end,
+    Sdp = sdp(),
+    %% 1. Nested multipart/mixed + multipart/alternative -> accepted (486)
+    Alt = <<
+        "--a1\r\nContent-Type: application/x-future\r\n"
+        "Content-Disposition: session;handling=required\r\n\r\nfuture\r\n"
+        "--a1\r\nContent-Type: application/sdp\r\n\r\n",
+        Sdp/binary,
+        "\r\n--a1--\r\n"
+    >>,
+    Nested = <<
+        "--m1\r\nContent-Type: multipart/alternative;boundary=a1\r\n\r\n",
+        Alt/binary,
+        "\r\n--m1--\r\n"
+    >>,
+    ?assertEqual(486, Send(<<"multipart/mixed;boundary=m1">>, Nested, [])),
+    %% 2. Unknown multipart subtype (multipart/related) -> treated as mixed
+    Rel = <<
+        "--r1\r\nContent-Type: application/sdp\r\n\r\n",
+        Sdp/binary,
+        "\r\n--r1--\r\n"
+    >>,
+    ?assertEqual(486, Send(<<"multipart/related;boundary=r1">>, Rel, [])),
+    %% 3. Malformed multipart (missing close delimiter) -> 400
+    ?assertEqual(
+        400, Send(<<"multipart/mixed;boundary=x">>, <<"--x\r\nbroken">>, [])
+    ),
+    %% 4. Unreferenced by-reference (required) -> 415; optional -> accepted
+    ByRef = <<
+        "--b1\r\nContent-Type: application/sdp\r\n\r\n",
+        Sdp/binary,
+        "\r\n--b1\r\nContent-Type: application/x-ref\r\n"
+        "Content-Disposition: by-reference\r\n"
+        "Content-ID: <id1@example.com>\r\n\r\ndata\r\n"
+        "--b1--\r\n"
+    >>,
+    ?assertEqual(415, Send(<<"multipart/mixed;boundary=b1">>, ByRef, [])),
+    ByRefOpt = binary:replace(
+        ByRef, <<"by-reference">>, <<"by-reference;handling=optional">>
+    ),
+    ?assertEqual(486, Send(<<"multipart/mixed;boundary=b1">>, ByRefOpt, [])),
+    %% 5. Proxy route does not reject an opaque body with 415
+    ok = chappe_sip:handle(
+        <<"INVITE">>,
+        fun(_Req, Res) -> chappe_sip_res:send(Res, 486) end,
+        #{proxy => true}
+    ),
+    ?assertEqual(486, Send(<<"application/x-opaque">>, <<"opaque">>, [])).
 
 %% An INVITE whose SDP carries a Content-Encoding we do not apply (br)
 %% gets 415 with Accept-Encoding listing
@@ -1481,9 +1695,11 @@ non_invite_final_only(Config) ->
      || {M, N} <- [{<<"INFO">>, 2}, {<<"BYE">>, 3}]
     ].
 
-%% Provisionals the app sends to a MESSAGE go out and the last one answers
-%% a retransmission; the final goes out and answers the next one; a second
-%% final from the app is not sent.
+%% RFC 3261 17.2.2 + RFC 4320 4.1: 181 and early UDP 100 are rejected on a
+%% non-INVITE; once Timer E reaches T2 the server transaction enters
+%% Proceeding with 100 Trying, forwards a further 100 and answers
+%% retransmissions with 100; the final moves to Completed, answers
+%% retransmissions, and suppresses a second final.
 %% req: R3261-323 R3261-324 R3261-325 R3261-326 R3261-327 R3261-329
 %% req: R3261-330
 non_invite_provisionals(Config) ->
@@ -1491,9 +1707,14 @@ non_invite_provisionals(Config) ->
     Test = self(),
     ok = chappe_sip:message(fun(_Req, Res) ->
         Test ! {handler, self()},
-        ok = chappe_sip_res:send(Res, 100),
+        ?assertEqual(
+            {error, non_invite_provisional}, chappe_sip_res:send(Res, 181)
+        ),
+        ?assertEqual(
+            {error, early_non_invite_100}, chappe_sip_res:send(Res, 100)
+        ),
         receive
-            p2 -> ok = chappe_sip_res:send(Res, 181)
+            p2 -> ok = chappe_sip_res:send(Res, 100)
         end,
         receive
             final -> ok = chappe_sip_res:send(Res, 200)
@@ -1515,11 +1736,11 @@ non_invite_provisionals(Config) ->
             {handler, H0} -> H0
         after 3000 -> ct:fail(no_handler)
         end,
-    {_, _} = recv(Sock, {status, 100}, 3000),
+    {_, _} = recv(Sock, {status, 100}, 5000),
     H ! p2,
-    {_, _} = recv(Sock, {status, 181}, 3000),
+    {_, _} = recv(Sock, {status, 100}, 3000),
     send(Sock, Port, Msg),
-    {_, _} = recv(Sock, {status, 181}, 1000),
+    {_, _} = recv(Sock, {status, 100}, 1000),
     H ! final,
     {_, _} = recv(Sock, {status, 200}, 3000),
     send(Sock, Port, Msg),

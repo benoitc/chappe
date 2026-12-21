@@ -8,8 +8,12 @@
 -module(chappe_sip_proxy_rules).
 
 -export([best_response/1, loop_hash/1, looped/1, new_branch/1, own_hops/1]).
--export([retarget/2, is_own_address/1]).
--export([record_routes/1, rr_contact/2, next_hop/3]).
+-export([incoming_max_breadth/1, set_max_breadth/2, split_breadth/2]).
+-export([retarget/2, is_own_address/1, drop_self_route/1, reason/1]).
+-export([timer_c/1, after_ms/2, down_flow/1, up_flow/1, branch_opts/3]).
+-export([prepare/2, relay_answered/4, relay/3, respond/3, min_deadline/1]).
+-export([record_routes/1, rr_contact/2, next_hop/3, add_record_route/2]).
+-export([hop_uri/1]).
 
 %% the reasons 4xx preferred by 16.7 step 6: they let the client retry
 -define(RETRY_4XX, [401, 407, 415, 420, 484]).
@@ -104,11 +108,11 @@ hdr_name(<<"www-authenticate">>) -> <<"WWW-Authenticate">>;
 hdr_name(<<"proxy-authenticate">>) -> <<"Proxy-Authenticate">>;
 hdr_name(<<"contact">>) -> <<"Contact">>.
 
-%% ---- loop detection (16.3 step 4, 16.6 step 8) ----
+%% ---- loop detection (RFC 3261 16.3/16.6, RFC 5393 4.2) ----
 
 %% A hash of the fields a loop leaves unchanged and a spiral changes: the
-%% Request-URI, the tags, Call-ID, CSeq number, Proxy-Require and
-%% Proxy-Authorization of the request as received.
+%% Request-URI, Route headers (RFC 5393 4.2.1), tags, Call-ID, CSeq number
+%% (never method), Proxy-Require and Proxy-Authorization as received.
 -spec loop_hash(chappe_sip_msg:msg()) -> binary().
 loop_hash(Msg) ->
     CSeq =
@@ -118,6 +122,7 @@ loop_hash(Msg) ->
         end,
     Fields = [
         nb(chappe_sip_msg:uri(Msg)),
+        lists:join(<<",">>, chappe_sip_route:routes(Msg)),
         nb(chappe_sip_msg:from_tag(Msg)),
         nb(chappe_sip_msg:to_tag(Msg)),
         nb(chappe_sip_msg:call_id(Msg)),
@@ -141,7 +146,8 @@ looped(Msg) ->
         fun(V) ->
             case chappe_sip_hdr:via(V) of
                 {ok, #{host := H, params := #{<<"branch">> := Branch}} = Via} ->
-                    lists:member({H, maps:get(port, Via, 5060)}, Own) andalso
+                    Host = chappe_sip_uri:normalize_host(H),
+                    lists:member({Host, via_port(Via)}, Own) andalso
                         branch_hash(Branch) =:= Hash;
                 _ ->
                     false
@@ -163,8 +169,70 @@ own_hops(Msg) ->
             chappe_sip_hdr:via(V)
         ],
         branch_hash(B) =/= undefined,
-        lists:member({H, maps:get(port, Via, 5060)}, Own)
+        lists:member({chappe_sip_uri:normalize_host(H), via_port(Via)}, Own)
     ]).
+
+via_port(#{port := Port}) ->
+    Port;
+via_port(#{proto := Proto}) ->
+    case chappe_sip_lib:lower(Proto) of
+        <<"tls">> -> 5061;
+        <<"wss">> -> 5061;
+        _ -> 5060
+    end.
+
+%% ---- Max-Breadth (RFC 5393 5.3) ----
+
+%% Parse and clamp Incoming Max-Breadth (RFC 5393 5.3.1, 5.3.3, 5.8).
+%% Absent defaults to proxy_max_breadth (60); values above the configured
+%% maximum are clamped to it; zero, non-digits, or repeated headers are
+%% rejected.
+-spec incoming_max_breadth(chappe_sip_msg:msg()) ->
+    {ok, pos_integer()} | {error, bad_max_breadth}.
+incoming_max_breadth(Msg) ->
+    Limit = max_breadth_limit(),
+    case chappe_sip_msg:get_all(<<"max-breadth">>, Msg) of
+        [] ->
+            {ok, Limit};
+        [Raw] ->
+            Trim = chappe_sip_lib:trim(Raw),
+            case chappe_sip_lib:all_digits(Trim) of
+                true ->
+                    case binary_to_integer(Trim) of
+                        N when N >= 1 -> {ok, min(N, Limit)};
+                        _ -> {error, bad_max_breadth}
+                    end;
+                false ->
+                    {error, bad_max_breadth}
+            end;
+        _ ->
+            {error, bad_max_breadth}
+    end.
+
+max_breadth_limit() ->
+    case chappe_sip_config:get(proxy_max_breadth) of
+        N when is_integer(N), N >= 1 -> N;
+        _ -> 60
+    end.
+
+%% Set a single Max-Breadth header value on an outgoing proxied request.
+-spec set_max_breadth(pos_integer(), chappe_sip_msg:msg()) ->
+    chappe_sip_msg:msg().
+set_max_breadth(N, Msg) when is_integer(N), N >= 1 ->
+    chappe_sip_msg:set(<<"Max-Breadth">>, integer_to_binary(N), Msg).
+
+%% Divide Avail Max-Breadth evenly across Count concurrent branches so each
+%% branch gets at least 1 and the sum equals Avail.
+-spec split_breadth(non_neg_integer(), non_neg_integer()) ->
+    {ok, [pos_integer()]} | insufficient.
+split_breadth(_Avail, 0) ->
+    {ok, []};
+split_breadth(Avail, Count) when Avail < Count ->
+    insufficient;
+split_breadth(Avail, Count) ->
+    Base = Avail div Count,
+    Rem = Avail rem Count,
+    {ok, lists:duplicate(Rem, Base + 1) ++ lists:duplicate(Count - Rem, Base)}.
 
 vias(Msg) ->
     lists:append([
@@ -206,7 +274,7 @@ hostport(Bin) ->
                     sips -> 5061;
                     _ -> 5060
                 end,
-            {ok, {H, maps:get(port, U, Default)}};
+            {ok, {chappe_sip_uri:normalize_host(H), maps:get(port, U, Default)}};
         _ ->
             error
     end.
@@ -334,4 +402,180 @@ next_hop(_Dest, Via, Msg) ->
                     ),
                     {TopUri, Msg1}
             end
+    end.
+
+%% 16.6 step 4 and RFC 5658: our Record-Route names the address each side
+%% reaches us at. When the request came to one address (or transport, or
+%% the local side of a NAT) and leaves from another, two Record-Routes go
+%% in, the inbound one first and the outbound one on top (RFC 5658 5), so
+%% neither side's route set is rewritten in the responses.
+-spec add_record_route(map(), chappe_sip_msg:msg()) -> chappe_sip_msg:msg().
+add_record_route(
+    #{
+        opts := Opts,
+        flows := Flows,
+        route := Route,
+        out_local := OutLocal,
+        in_tls := InTls,
+        local := Local,
+        source := Source
+    },
+    Msg
+) ->
+    case record_routes(Opts) of
+        true ->
+            CallId = chappe_sip_msg:call_id(Msg),
+            Out = chappe_sip_binds:for_peer(
+                rr_contact(Msg, OutLocal),
+                hop_host(Route)
+            ),
+            In = in_contact(InTls, Local, Source),
+            RRs =
+                case same_address(In, Out) of
+                    true -> [Out];
+                    false -> [In, Out]
+                end,
+            lists:foldl(
+                fun(C, M) ->
+                    chappe_sip_msg:prepend(
+                        <<"Record-Route">>,
+                        chappe_sip_route:record_route(C, Flows, CallId),
+                        M
+                    )
+                end,
+                Msg,
+                RRs
+            );
+        false ->
+            Msg
+    end.
+
+in_contact(InTls, Local, Source) ->
+    C =
+        case chappe_sip_binds:contact_or_primary(Local, InTls) of
+            undefined -> chappe_sip_binds:contact_or_primary(Local, false);
+            U -> U
+        end,
+    chappe_sip_binds:for_peer(C, Source).
+
+same_address(A, B) when is_binary(A), is_binary(B) ->
+    chappe_sip_hdr:name_addr_uri(A) =:= chappe_sip_hdr:name_addr_uri(B);
+same_address(_, _) ->
+    true.
+
+%% the next hop as a URI, and its host, when it is one
+-spec hop_uri(term()) -> binary() | undefined.
+hop_uri(Route) when is_binary(Route) -> Route;
+hop_uri(_Route) -> undefined.
+
+hop_host(Route) when is_binary(Route) ->
+    case chappe_sip_uri:parse(chappe_sip_hdr:name_addr_uri(Route)) of
+        {ok, #{host := H}} -> H;
+        _ -> undefined
+    end;
+hop_host(_Route) ->
+    undefined.
+
+-spec drop_self_route(chappe_sip_msg:msg()) -> chappe_sip_msg:msg().
+drop_self_route(Msg) ->
+    case chappe_sip_route:routes(Msg) of
+        [Top | Rest] ->
+            case is_own_address(chappe_sip_hdr:name_addr_uri(Top)) of
+                true -> chappe_sip_route:set_routes(Rest, Msg);
+                false -> Msg
+            end;
+        [] ->
+            Msg
+    end.
+
+-spec reason(100..699) -> binary().
+reason(408) -> <<"Request Timeout">>;
+reason(440) -> <<"Max-Breadth Exceeded">>;
+reason(500) -> <<"Server Internal Error">>;
+reason(_) -> <<>>.
+
+-spec timer_c(map()) -> pos_integer().
+timer_c(Opts) ->
+    case maps:get(timer_c, Opts, undefined) of
+        T when is_integer(T), T > 0 -> T;
+        _ -> chappe_sip_config:get(timer_c_ms)
+    end.
+
+-spec after_ms(integer(), pos_integer() | undefined) -> integer() | undefined.
+after_ms(_Now, undefined) -> undefined;
+after_ms(Now, Ms) -> Now + Ms.
+
+%% the WS flow a target is reached over, if any
+-spec down_flow(term()) -> integer() | undefined.
+down_flow({ws, F}) -> F;
+down_flow({flow, _Uri, F}) when is_integer(F) -> F;
+down_flow(_Dest) -> undefined.
+
+%% the WS flow the request came in on, if any
+-spec up_flow(chappe_sip_req:req()) -> integer() | undefined.
+up_flow(Req) ->
+    case maps:get(flow, chappe_sip_req:meta(Req), undefined) of
+        Flow when is_integer(Flow) -> Flow;
+        _ -> undefined
+    end.
+
+%% send_request options for one proxy branch
+-spec branch_opts(term(), binary(), binary() | undefined) -> map().
+branch_opts(Dest, Hash, Local) ->
+    Opts0 =
+        case down_flow(Dest) of
+            undefined -> #{branch => new_branch(Hash)};
+            _ -> #{}
+        end,
+    case Local of
+        undefined -> Opts0;
+        _ -> Opts0#{local => Local}
+    end.
+
+%% 16.6 steps 3 and 4: Max-Forwards, Max-Breadth (RFC 5393 5.3.3), our own
+%% Route off the top (16.4), then the media anchor.
+-spec prepare(chappe_sip_msg:msg(), map()) ->
+    {ok, chappe_sip_msg:msg(), pos_integer()} | {error, term()}.
+prepare(Msg, Opts) ->
+    case chappe_sip_msg:decr_max_forwards(Msg) of
+        {ok, M1} ->
+            case incoming_max_breadth(M1) of
+                {ok, MB} ->
+                    M1a = drop_self_route(M1),
+                    case chappe_sip_proxy_dialog:anchor_request(Opts, M1a) of
+                        {ok, M2} -> {ok, M2, MB};
+                        Err -> Err
+                    end;
+                {error, bad_max_breadth} ->
+                    {error, bad_max_breadth}
+            end;
+        {error, loop_detected} ->
+            {error, loop_detected}
+    end.
+
+-spec relay_answered(non_neg_integer(), map(), 100..699, binary()) -> term().
+relay_answered(ServerTxn, Opts, Status, Raw) ->
+    relay(
+        ServerTxn,
+        Status,
+        chappe_sip_route:strip_via(
+            chappe_sip_proxy_dialog:answer_sdp(Opts, Status, Raw)
+        )
+    ).
+
+-spec relay(non_neg_integer(), 100..699, binary()) -> term().
+relay(ServerTxn, Status, Raw) ->
+    chappe_sip_engine:relay_response(ServerTxn, Status, Raw).
+
+-spec respond(non_neg_integer(), 100..699, binary()) -> term().
+respond(ServerTxn, Status, Reason) ->
+    chappe_sip_engine:dialog_respond(
+        ServerTxn, Status, Reason, <<>>, <<>>, <<>>
+    ).
+
+-spec min_deadline([integer() | undefined]) -> integer() | undefined.
+min_deadline(List) ->
+    case [T || T <- List, is_integer(T)] of
+        [] -> undefined;
+        Ts -> lists:min(Ts)
     end.

@@ -689,7 +689,7 @@ replaces_auth(#{realm := Realm, secret := PwFun}, Req) ->
         method => chappe_sip_req:method(Req),
         realm => Realm,
         secret => PwFun,
-        authorization => chappe_sip_req:get(<<"authorization">>, Req),
+        authorization => chappe_sip_req:get_all(<<"authorization">>, Req),
         request_uri => chappe_sip_req:uri(Req)
     },
     case chappe_sip_digest:verify(Args) of
@@ -698,7 +698,9 @@ replaces_auth(#{realm := Realm, secret := PwFun}, Req) ->
         stale ->
             {reject, 401, [replaces_challenge(Realm, true)]};
         {error, uri_mismatch} ->
-            %% RFC 7616 3.4: the digest names another resource
+            %% RFC 7616 3.4.6: the digest names another resource
+            {reject, 400};
+        {error, duplicate_username} ->
             {reject, 400};
         {error, _} ->
             {reject, 401, [replaces_challenge(Realm, false)]}

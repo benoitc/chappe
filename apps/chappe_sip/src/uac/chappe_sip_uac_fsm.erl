@@ -92,7 +92,7 @@ start_request(
         from = <<>>,
         contact = <<>>,
         local_tag = <<>>,
-        to = maps:get(to, Opts, <<"<", Uri/binary, ">">>),
+        to = chappe_sip_uac_req:build_to(Opts, Uri),
         cseq = maps:get(cseq, Opts, 1),
         seq = atomics:new(1, []),
         proxy = maps:get(proxy, Opts, undefined),

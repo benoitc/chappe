@@ -236,3 +236,102 @@ is_sips_test() ->
     ?assertNot(chappe_sip_uri:is_sips(<<"<sips:alice@example.com>">>)),
     ?assertNot(chappe_sip_uri:is_sips(<<"sips">>)),
     ?assertNot(chappe_sip_uri:is_sips(<<>>)).
+
+%% RFC 5954 4.1: IPv6address and IPv4address follow RFC 3986 Appendix A.
+%% req: R5954-01
+rfc5954_abnf_test() ->
+    Valid = [
+        <<"sip:bob@[::ffff:192.0.2.128]">>,
+        <<"sip:bob@[::ffff:c000:280]">>,
+        <<"sip:bob@[2001:db8::9:01]">>,
+        <<"sip:bob@[0:0:0:0:0:FFFF:129.144.52.38]">>,
+        <<"sip:bob@[::]:5060">>,
+        <<"sip:bob@[::1]">>,
+        <<"sip:bob@[1:2:3:4:5::192.0.2.1]">>,
+        <<"sip:bob@192.0.2.128">>,
+        <<"sip:bob@0.0.0.0">>,
+        <<"sip:bob@255.255.255.255">>,
+        <<"sip:bob@123.example.com">>,
+        <<"sip:bob@host.example.">>
+    ],
+    Invalid = [
+        <<"sip:bob@[2001:db8:::192.0.2.1]">>,
+        <<"sip:bob@[2001::db8::1]">>,
+        <<"sip:bob@[1:2:3:4:5:6:7::8]">>,
+        <<"sip:bob@[1:2:3:4:5:6::192.0.2.1]">>,
+        <<"sip:bob@[::ffff:192.00.02.128]">>,
+        <<"sip:bob@[::ffff:444.1.2.3]">>,
+        <<"sip:bob@[2001:db8::12345]">>,
+        <<"sip:bob@444.555.666.777">>,
+        <<"sip:bob@192.00.02.128">>,
+        <<"sip:bob@192.0.2.256">>,
+        <<"sip:bob@">>,
+        <<"sip:bob@-bad.example">>
+    ],
+    [?assertMatch({ok, _}, chappe_sip_uri:parse(U)) || U <- Valid],
+    [
+        ?assertEqual({error, bad_host}, chappe_sip_uri:parse(U))
+     || U <- Invalid
+    ],
+    ?assertMatch(
+        {ok, #{host := <<"[2001:db8::1]">>, port := 5060}},
+        chappe_sip_hdr:via(<<"SIP/2.0/TCP [2001:db8::1]:5060;branch=z9hG4bK1">>)
+    ),
+    ?assertEqual(
+        {error, bad_host},
+        chappe_sip_hdr:via(
+            <<"SIP/2.0/TCP [2001:db8:::192.0.2.1];branch=z9hG4bK1">>
+        )
+    ),
+    ?assertEqual(
+        {error, bad_host},
+        chappe_sip_hdr:via(<<"SIP/2.0/UDP 444.555.666.777;branch=z9hG4bK1">>)
+    ).
+
+%% RFC 5954 4.2 and 5: binary IP equivalence in URI comparison and RFC 5952
+%% canonical IPv6 text normalization.
+%% req: R5954-02 R5954-03
+rfc5954_uri_equal_and_canonical_test() ->
+    Pairs = [
+        {<<"sip:bob@[::ffff:192.0.2.128]">>, <<"sip:bob@[::ffff:c000:280]">>,
+            <<"sip:bob@[::ffff:192.0.2.128]">>},
+        {<<"sip:bob@[2001:db8::9:1]">>, <<"sip:bob@[2001:db8::9:01]">>,
+            <<"sip:bob@[2001:db8::9:1]">>},
+        {<<"sip:bob@[0:0:0:0:0:FFFF:129.144.52.38]">>,
+            <<"sip:bob@[::FFFF:129.144.52.38]">>,
+            <<"sip:bob@[::ffff:129.144.52.38]">>}
+    ],
+    lists:foreach(
+        fun({A, B, Canon}) ->
+            ?assert(chappe_sip_uri:equal(A, B)),
+            ?assert(chappe_sip_uri:equal(B, A)),
+            ?assert(chappe_sip_uri:same_authority(A, B)),
+            ?assertEqual({ok, Canon}, chappe_sip_uri:aor(A)),
+            ?assertEqual({ok, Canon}, chappe_sip_uri:aor(B))
+        end,
+        Pairs
+    ),
+    ?assertNot(
+        chappe_sip_uri:equal(
+            <<"sip:bob@[::ffff:192.0.2.128]">>,
+            <<"sip:bob@192.0.2.128">>
+        )
+    ),
+    ?assertNot(
+        chappe_sip_uri:equal(
+            <<"sip:bob@[2001:db8::1]">>,
+            <<"sip:bob@[2001:db8::2]">>
+        )
+    ),
+    ?assertEqual(
+        <<"[2001:db8:0:1:1:1:1:1]">>,
+        chappe_sip_uri:normalize_host(<<"[2001:0db8:0000:1:1:1:1:1]">>)
+    ),
+    ?assertEqual(
+        <<"[2001:0:0:1::1]">>,
+        chappe_sip_uri:normalize_host(<<"[2001:0:0:1:0:0:0:1]">>)
+    ),
+    ?assertEqual(
+        <<"[2001:db8::1:0:0:1]">>,
+        chappe_sip_uri:normalize_host(<<"[2001:db8:0:0:1:0:0:1]">>)
+    ).

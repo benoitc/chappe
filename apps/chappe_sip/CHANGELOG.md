@@ -8,6 +8,89 @@ says how apps are released.
 
 ### Fixed
 
+- RTP/RTCP multiplexing SDP negotiation (`chappe_sip_sdp`,
+  `chappe_sip_media_mix`, `chappe_sip_media_mix_sdp`,
+  `chappe_sip_siprec_srs_stream`, `chappe_sip_rtt_sdp`) now follows RFC 5761
+  Section 4, RFC 8035 Section 3.1, and RFC 8858 Sections 4.2 to 4.4: parses
+  `a=rtcp-mux` and `a=rtcp-mux-only` distinctly (instead of prefix-matching),
+  excludes conflicting RTP payload types 64..95 whenever RTCP mux is active,
+  never emits `a=rtcp-mux-only` or unsolicited `a=rtcp-mux` in answers,
+  rejects `a=rtcp-mux-only` offers with port 0 when mux is not accepted or
+  `a=rtcp-mux` is missing, falls back to a separate RTP/RTCP port pair when
+  a fallback-capable mixer offer gets a non-mux answer, and supports
+  `mux_only => true` exclusive-mux mixer offers that refuse non-mux answers.
+- SDP IPv4/IPv6 offer/answer handling (`chappe_sip_sdp`,
+  `chappe_sip_dialog_offer`, `chappe_sip_media_mix`,
+  `chappe_sip_media_mix_sdp`, `chappe_sip_siprec_srs`,
+  `chappe_sip_siprec_srs_stream`) now follows RFC 6157 Section 4.1:
+  validates `c=IN IP4`/`IP6` address families, recognizes `.invalid`
+  domains on `IN IP6` as hold/unspecified addresses, emits `IN IP6` in
+  SIPREC SRS answers for IPv6 addresses instead of hardcoding `IN IP4`, and
+  refuses cross-family IPv4/IPv6 offers and answers.
+- Asserted-identity and `name-addr` handling (`chappe_sip_hdr`,
+  `chappe_sip_b2b_hdr`, `chappe_sip_uac_req`) now follows RFC 5876 Sections
+  1, 4.1, 4.5, and 5 and RFC 8217 Sections 3 and 4: `P-Asserted-Identity`
+  and `P-Preferred-Identity` relayed by the B2BUA drop unsupported URI
+  schemes and duplicate `sip`/`sips` or `tel` entries, never emit both
+  headers on the same outgoing request, and exclude both headers from
+  proxied responses; `valid_name_addr/1` rejects unbracketed `addr-spec`
+  values containing commas or question marks, and UAC `From`/`To` builders
+  enclose bare URIs containing `,`, `;`, or `?` in angle brackets.
+- Dialog re-INVITE and target-refresh handling (`chappe_sip_dialog_fsm`,
+  `chappe_sip_dialog_offer`, `chappe_sip_dialog_route`,
+  `chappe_sip_dialog_out`, `chappe_sip_dialog_st`, `chappe_sip_dialog_sub`,
+  `chappe_sip_uac_early`, `chappe_sip_engine_events`) now follows RFC 6141
+  Sections 3.8, 4.6, 4.7, 4.9, and 5.4: refreshes `remote_target` across all
+  five target-refresh methods (`INVITE`, `UPDATE`, `SUBSCRIBE`, `NOTIFY`,
+  `REFER`) including session-timer refreshes and subscription refreshes,
+  commits incoming and outgoing target refreshes on reliable 1xx responses
+  without reverting on a later error response, leaves `remote_target`
+  unchanged on unreliable 1xx responses (including existing early dialogs),
+  routes `CANCEL` of claimed in-dialog re-INVITEs to the dialog FSM so
+  pending server re-INVITE state is cleared, and suppresses Timer H teardown
+  when a higher-CSeq re-INVITE supersedes a target-changing re-INVITE whose
+  2xx was never ACKed.
+- SIP message body and multipart MIME handling (`chappe_sip_multipart`,
+  `chappe_sip_request_worker`, `chappe_sip_dialog_route`,
+  `chappe_sip_uac_sdp`, `chappe_sip_b2b`) now follows RFC 5621 Sections
+  4.2, 6.1, 8.3, 8.4, and 9.4: parses nested multiparts with bounded depth
+  (4) and total parts (16), treats unknown `multipart/*` subtypes as
+  `multipart/mixed`, picks the last understood alternative in
+  `multipart/alternative` (including in UAC and B2BUA responses), honors
+  outer `handling` on `multipart/alternative`, validates in-dialog
+  re-INVITE/UPDATE bodies, rejects malformed multiparts with 400 and
+  unsupported required inner parts or unreferenced `by-reference` parts
+  with 415, and no longer inspects bodies on proxy routes.
+- Non-INVITE server transactions and proxy forwarding now enforce RFC 4320
+  Sections 4.1 and 4.2: 101..199 provisionals and 408 timeouts are refused
+  or absorbed on non-INVITE requests across UAS, WebSocket, and proxy paths,
+  100 Trying is never relayed by the in-dialog proxy, early 100 Trying over
+  UDP non-INVITE is refused before Timer E reaches T2, unanswered non-INVITE
+  server transactions automatically send 100 Trying once Timer E reaches T2
+  (unless discarded or already answered), and forked non-INVITE proxies no
+  longer enter the INVITE-only RFC 6026 Accepted state to forward late 2xx
+  responses.
+- Stateful proxy loop detection (`chappe_sip_proxy_rules`) now includes
+  `Route` headers in the loop-detection branch hash and uses port 5061 as
+  the default `Via` port for TLS/WSS (RFC 5393 Section 4.2), and proxied
+  requests now enforce `Max-Breadth` (default and ceiling `proxy_max_breadth`
+  = 60, split across parallel branches, reclaimed at most once on final
+  response, never decremented per hop, returning `440 Max-Breadth Exceeded`
+  when insufficient for parallel forking and `400` on invalid values;
+  RFC 5393 Sections 5.3 and 6.2).
+- SIP URI and `Via` host parsing (`chappe_sip_uri`, `chappe_sip_hdr`) now
+  enforce RFC 3986 `<IPv6address>` and `<IPv4address>` grammar (RFC 5954
+  Section 4.1), rejecting malformed literals such as extra colons,
+  out-of-range octets, and leading zeros with 400 on SIP Request-URIs, and
+  URI comparison, canonical AORs, and proxy address checks now match
+  binary-equivalent IPv6 addresses in RFC 5952 canonical form (RFC 5954
+  Sections 4.2 and 5).
+- Digest authentication (`chappe_sip_digest`) now rejects `Authorization`
+  headers carrying both `username` and `username*` (RFC 7616 Section 3.4,
+  400 at the registrar, ESC, and Replaces checks), requires `nc` to be
+  exactly 8 ASCII hex digits (RFC 7616 Section 3.5), and scans all
+  `Authorization` headers when verifying requests with multiple schemes
+  (RFC 8898 Section 2.1.1).
 - B2BUA `Reason` header relay (`chappe_sip_b2b_hdr:reason_headers/1`) now
   drops values with empty or invalid protocol tokens instead of copying them
   onto the other leg (RFC 3326 Section 4).

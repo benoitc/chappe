@@ -16,6 +16,7 @@
 -export([in_order/2, require_check/3]).
 -endif.
 
+-include("chappe_sip.hrl").
 -include("chappe_sip_dialog_fsm.hrl").
 
 -spec handle_indialog(non_neg_integer(), map(), binary(), #data{}) ->
@@ -70,7 +71,7 @@ require_check(TxnH, Req, D) ->
         ]
     of
         [] ->
-            route_indialog(TxnH, Req, D);
+            body_check(TxnH, Req, D);
         Bad ->
             Hdrs = [
                 {<<"Unsupported">>, iolist_to_binary(lists:join(<<", ">>, Bad))}
@@ -79,6 +80,38 @@ require_check(TxnH, Req, D) ->
                 TxnH, 420, <<"Bad Extension">>, Hdrs
             ),
             {keep_state, D}
+    end.
+
+%% RFC 5621 4.2, 8.4, 9.4: validate in-dialog INVITE / UPDATE bodies.
+body_check(TxnH, Req, D) ->
+    Method = chappe_sip_req:method(Req),
+    case Method =:= <<"INVITE">> orelse Method =:= <<"UPDATE">> of
+        false ->
+            route_indialog(TxnH, Req, D);
+        true ->
+            Msg = chappe_sip_req:msg(Req),
+            case
+                chappe_sip_multipart:check_session_body(Msg, #{
+                    option_tags => D#data.option_tags
+                })
+            of
+                ok ->
+                    route_indialog(TxnH, Req, D);
+                {error, bad_body} ->
+                    _ = chappe_sip_dialog_out:respond(
+                        TxnH, 400, <<"Bad Request">>
+                    ),
+                    {keep_state, D};
+                {error, unsupported} ->
+                    Hdrs = [
+                        {<<"Accept">>, ?ACCEPT},
+                        {<<"Accept-Encoding">>, <<"identity">>}
+                    ],
+                    _ = chappe_sip_dialog_out:respond(
+                        TxnH, 415, <<"Unsupported Media Type">>, Hdrs
+                    ),
+                    {keep_state, D}
+            end
     end.
 
 %% In an INVITE dialog, the SUBSCRIBEs and NOTIFYs of a REFER's implicit
@@ -91,14 +124,23 @@ route_indialog(TxnH, Req, #data{sub = undefined} = D) ->
             chappe_sip_refer_notify:route(
                 chappe_sip_dialog_owner:dialog(D),
                 Req,
-                %% neither method refreshes the session: its timer stays
+                %% neither method refreshes the session: its timer stays,
+                %% but a 2xx refreshes the remote target (RFC 6141 4.6)
                 chappe_sip_res:new(
-                    TxnH, chappe_sip_dialog_out:dialog_sender([], keep)
+                    TxnH,
+                    chappe_sip_dialog_out:dialog_sender(
+                        chappe_sip_dialog_offer:refresh_contact(Method, D),
+                        keep
+                    ),
+                    atomics:new(2, []),
+                    chappe_sip_req:meta(Req)
                 )
             ),
     case Routed of
-        handled -> {keep_state, D};
-        _ -> by_method(chappe_sip_req:method(Req), TxnH, Req, D)
+        handled ->
+            {keep_state, record_refresh(TxnH, Method, Req, D)};
+        _ ->
+            by_method(Method, TxnH, Req, D)
     end;
 route_indialog(TxnH, Req, D) ->
     by_method(chappe_sip_req:method(Req), TxnH, Req, D).
@@ -112,7 +154,16 @@ by_method(<<"SUBSCRIBE">>, TxnH, Req, #data{sub = Sub} = D) when
 by_method(Method, TxnH, Req, D) ->
     case chappe_sip_dialog_offer:overlap(Method, chappe_sip_req:body(Req), D) of
         ok ->
-            session_check(TxnH, Method, Req, D);
+            D1 =
+                case Method of
+                    <<"INVITE">> ->
+                        chappe_sip_dialog_offer:supersede_ack_wait(
+                            D#data.remote_cseq, D
+                        );
+                    _ ->
+                        D
+                end,
+            session_check(TxnH, Method, Req, D1);
         {Status, Reason, Hdrs} ->
             _ = chappe_sip_dialog_out:respond(TxnH, Status, Reason, Hdrs),
             {keep_state, D}
@@ -166,14 +217,16 @@ session_check(TxnH, Method, Req, D) ->
 %% a 2xx refreshes the session, so an owner's sender reports it)
 dispatch_indialog(TxnH, Method, Req, Timer, D0) ->
     Event = method_event(Method),
-    D =
-        case chappe_sip_dialog_offer:refresh_target(Method, Req) of
-            undefined -> D0;
-            Uri -> D0#data{refresh = (D0#data.refresh)#{TxnH => Uri}}
-        end,
+    D = record_refresh(TxnH, Method, Req, D0),
     case claimed(Event, D) of
         true -> claim(TxnH, Method, Event, Req, Timer, D);
         false -> auto_answer(TxnH, Method, Event, Req, Timer, D)
+    end.
+
+record_refresh(TxnH, Method, Req, D) ->
+    case chappe_sip_dialog_offer:refresh_target(Method, Req) of
+        undefined -> D;
+        Uri -> D#data{refresh = (D#data.refresh)#{TxnH => Uri}}
     end.
 
 %% RFC 3261 12.2.2, RFC 3311 5.1: the 2xx to a target refresh carries our
@@ -181,7 +234,10 @@ dispatch_indialog(TxnH, Method, Req, Timer, D0) ->
 claim(TxnH, Method, Event, Req, {StHdrs, St}, D) ->
     Hdrs = StHdrs ++ chappe_sip_dialog_offer:refresh_contact(Method, D),
     Res = chappe_sip_res:new(
-        TxnH, chappe_sip_dialog_out:dialog_sender(Hdrs, St)
+        TxnH,
+        chappe_sip_dialog_out:dialog_sender(Hdrs, St),
+        atomics:new(2, []),
+        chappe_sip_req:meta(Req)
     ),
     chappe_sip_dialog_owner:notify(D, Event, Req, Res),
     {keep_state, chappe_sip_dialog_offer:track_claimed(Method, TxnH, Req, D)}.
@@ -193,12 +249,19 @@ auto_answer(TxnH, Method, Event, Req, {StHdrs, St}, D0) ->
     Ok = Status >= 200 andalso Status < 300,
     Hdrs = Hdrs0 ++ [H || Ok, H <- StHdrs],
     _ = chappe_sip_dialog_out:respond(TxnH, Status, Reason, Hdrs, Body),
-    D2 = chappe_sip_dialog_offer:refreshed(TxnH, Status, D1),
-    %% our 2xx to a re-INVITE waits for its ACK (RFC 3261 14.1)
+    {Changed, D2} = chappe_sip_dialog_offer:take_refresh(TxnH, Status, D1),
+    %% our 2xx to a re-INVITE waits for its ACK (RFC 3261 14.1, RFC 6141 5.4)
     D3 =
         case Method of
-            <<"INVITE">> -> D2#data{ack_wait = Ok};
-            _ -> D2
+            <<"INVITE">> ->
+                AckReinv =
+                    case Ok of
+                        true -> {D2#data.remote_cseq, Changed};
+                        false -> undefined
+                    end,
+                D2#data{ack_wait = Ok, ack_reinvite = AckReinv};
+            _ ->
+                D2
         end,
     chappe_sip_dialog_owner:notify4(D3, {auto_answered, Event}, Req),
     D = chappe_sip_dialog_offer:session_event(Ok, Event, Req, D3),

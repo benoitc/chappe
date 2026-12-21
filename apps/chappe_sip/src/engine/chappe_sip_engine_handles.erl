@@ -16,6 +16,8 @@
 
 -export([handle/3, down/4]).
 -export([disarm_deadline/2, ensure_monitored/2, cancel_deadline/1]).
+-export([suppress_non_invite_100/2, send_non_invite_100/4, discard_txn/2]).
+-export([drop_dialog_txn/3, stack_gone/1, stack_down/1]).
 
 -spec handle(term(), gen_server:from(), #state{}) ->
     {reply, term(), #state{}}.
@@ -226,8 +228,9 @@ at_dialog_cap(#state{dialogs = D}) ->
 -spec down(reference(), pid(), term(), #state{}) -> #state{}.
 down(MRef, Pid, Reason, #state{workers = W, handles = HM} = S) ->
     case maps:take(Pid, W) of
-        {{MRef, TxnH, FinalRef, DTRef}, W1} ->
+        {{MRef, TxnH, FinalRef, DTRef, T100Ref}, W1} ->
             cancel_deadline(DTRef),
+            cancel_deadline(T100Ref),
             ok = maybe_500(Reason, TxnH, FinalRef, S),
             %% a proxy worker also registered client-branch handles; destroy
             %% their C-side transactions and drop every handle it owned
@@ -288,9 +291,13 @@ destroy_owned_handles(Pid, #state{mod = Mod, engine = Engine, handles = HM}) ->
 -spec disarm_deadline(pid(), #state{}) -> #state{}.
 disarm_deadline(Pid, #state{workers = W} = S) ->
     case W of
-        #{Pid := {MRef, TxnH, FinalRef, DTRef}} when DTRef =/= undefined ->
+        #{Pid := {MRef, TxnH, FinalRef, DTRef, T100Ref}} when
+            DTRef =/= undefined
+        ->
             _ = erlang:cancel_timer(DTRef),
-            S#state{workers = W#{Pid => {MRef, TxnH, FinalRef, undefined}}};
+            S#state{
+                workers = W#{Pid => {MRef, TxnH, FinalRef, undefined, T100Ref}}
+            };
         _ ->
             S
     end.
@@ -315,3 +322,132 @@ ensure_monitored(Pid, #state{monitored = M, workers = W, dialogs = D} = S) ->
         true -> S;
         false -> S#state{monitored = M#{Pid => erlang:monitor(process, Pid)}}
     end.
+
+%% Discard a server transaction without answering (RFC 4320 silent end).
+-spec discard_txn(non_neg_integer(), #state{}) -> #state{}.
+discard_txn(TxnH, #state{mod = Mod, engine = E} = S) ->
+    S1 = suppress_non_invite_100(TxnH, S),
+    _ =
+        case chappe_sip_ws:is_ws(TxnH) of
+            true ->
+                chappe_sip_engine_backend:finish(Mod, E, TxnH);
+            false when E =:= undefined ->
+                ok;
+            false ->
+                _ = chappe_sip_engine_backend:discard(Mod, E, TxnH),
+                erlang:send_after(
+                    chappe_sip_config:t64(), self(), {discard_end, E, TxnH}
+                )
+        end,
+    S1.
+
+%% Cancel a pending RFC 4320 delayed 100 Trying timer for a discarded txn.
+-spec suppress_non_invite_100(non_neg_integer(), #state{}) -> #state{}.
+suppress_non_invite_100(TxnH, #state{handles = HM, workers = W} = S) ->
+    case HM of
+        #{TxnH := Pid} ->
+            case W of
+                #{Pid := {MRef, TxnH, FinalRef, DTRef, T100Ref}} ->
+                    cancel_deadline(T100Ref),
+                    atomics:put(FinalRef, 2, 1),
+                    S#state{
+                        workers = W#{
+                            Pid => {MRef, TxnH, FinalRef, DTRef, undefined}
+                        }
+                    };
+                _ ->
+                    S
+            end;
+        _ ->
+            S
+    end.
+
+%% RFC 4320 4.1: send 100 Trying to an unanswered non-INVITE server
+%% transaction once Timer E reaches T2.
+-spec send_non_invite_100(
+    term(), non_neg_integer(), atomics:atomics_ref(), #state{}
+) -> ok.
+send_non_invite_100(
+    Engine, TxnH, FinalRef, #state{mod = Mod, engine = Engine, handles = HM}
+) ->
+    case
+        maps:is_key(TxnH, HM) andalso atomics:get(FinalRef, 1) =:= 0 andalso
+            atomics:get(FinalRef, 2) =:= 0
+    of
+        true ->
+            atomics:put(FinalRef, 2, 1),
+            _ = chappe_sip_engine_backend:respond(
+                Mod, Engine, TxnH, 100, <<"Trying">>, <<>>, <<>>, <<>>
+            ),
+            ok;
+        false ->
+            ok
+    end;
+send_non_invite_100(_Stale, _TxnH, _FinalRef, _S) ->
+    ok.
+
+%% a final response to an in-dialog re-INVITE ends its CANCEL/PRACK route
+-spec drop_dialog_txn(non_neg_integer(), 100..699, #state{}) -> #state{}.
+drop_dialog_txn(TxnH, Status, #state{handles = HM, dialogs = Dlgs} = S) when
+    Status >= 200
+->
+    case HM of
+        #{TxnH := Pid} when is_map_key(Pid, Dlgs) ->
+            S#state{handles = maps:remove(TxnH, HM)};
+        _ ->
+            S
+    end;
+drop_dialog_txn(_TxnH, _Status, S) ->
+    S.
+
+%% tell dialogs and UAC fsms their SIP state is going away (a restart, a
+%% stop, a degrade), so an in-flight transaction fails cleanly instead of
+%% waiting for a reply that will never come
+-spec stack_gone(#state{}) -> ok.
+stack_gone(#state{dialogs = Dialogs, monitored = Monitored}) ->
+    _ = [
+        Pid ! {chappe_sip_engine_restart, undefined}
+     || Pid <- maps:keys(Dialogs) ++ maps:keys(Monitored)
+    ],
+    ok.
+
+-spec stack_down(#state{}) -> #state{}.
+stack_down(#state{tref = TRef, workers = W} = S) ->
+    _ =
+        case TRef of
+            undefined -> ok;
+            _ -> erlang:cancel_timer(TRef)
+        end,
+    %% engine state is gone; kill in-flight workers, nothing to answer
+    maps:foreach(
+        fun(Pid, {MRef, _, _, DTRef, T100Ref}) ->
+            erlang:demonitor(MRef, [flush]),
+            cancel_deadline(DTRef),
+            cancel_deadline(T100Ref),
+            exit(Pid, kill)
+        end,
+        W
+    ),
+    %% stop monitoring UAC-fsm handle owners (their handles are gone now)
+    maps:foreach(
+        fun(_Pid, MRef) -> erlang:demonitor(MRef, [flush]) end,
+        S#state.monitored
+    ),
+    [
+        gen_server:reply(From, {error, not_started})
+     || From <- S#state.health_waiters
+    ],
+    S#state{
+        engine = undefined,
+        tref = undefined,
+        misses = 0,
+        workers = #{},
+        handles = #{},
+        dialogs = #{},
+        monitored = #{},
+        health_waiters = [],
+        proxied = #{},
+        merge = #{},
+        early_uas = #{},
+        locals = #{}
+    }.
