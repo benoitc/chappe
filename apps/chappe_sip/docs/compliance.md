@@ -5,7 +5,7 @@ the `%% req:` annotations in `test/*_SUITE.erl` and `test/*_tests.erl`, and
 the results of the newest Common Test run and EUnit reports. Do not edit
 by hand.
 
-1418 requirements: 942 pass, 0 fail, 210 untested, 247 n/a, 17 deviation, 2 spec defect
+1454 requirements: 978 pass, 0 fail, 210 untested, 247 n/a, 17 deviation, 2 spec defect
 
 What chappe does not meet on purpose, and why, is listed under
 [Deviations](#deviations).
@@ -37,19 +37,20 @@ What chappe does not meet on purpose, and why, is listed under
 | Row | pass | fail | untested | other |
 | --- | ---: | ---: | ---: | ---: |
 | ack | 21 | 0 | 0 | 2 |
-| auth | 5 | 0 | 0 | 0 |
+| auth | 6 | 0 | 0 | 0 |
+| body | 4 | 0 | 0 | 0 |
 | bye | 14 | 0 | 0 | 0 |
 | cancel | 16 | 0 | 1 | 1 |
 | codec | 1 | 0 | 0 | 0 |
 | confinfo | 27 | 0 | 19 | 4 |
-| dialog | 41 | 0 | 1 | 1 |
+| dialog | 46 | 0 | 1 | 1 |
 | digest | 19 | 0 | 0 | 0 |
 | events | 46 | 0 | 16 | 5 |
 | failover | 1 | 0 | 0 | 0 |
 | focus | 5 | 0 | 6 | 3 |
-| headers | 103 | 0 | 28 | 24 |
+| headers | 104 | 0 | 28 | 24 |
 | hold | 4 | 0 | 0 | 0 |
-| invite | 40 | 0 | 22 | 8 |
+| invite | 42 | 0 | 22 | 8 |
 | keepalive | 1 | 0 | 0 | 0 |
 | mwi | 15 | 0 | 0 | 7 |
 | options | 4 | 0 | 8 | 1 |
@@ -59,9 +60,10 @@ What chappe does not meet on purpose, and why, is listed under
 | pidf | 16 | 0 | 0 | 3 |
 | prack | 33 | 0 | 12 | 4 |
 | presence | 13 | 0 | 0 | 6 |
-| privacy | 19 | 0 | 9 | 2 |
+| privacy | 21 | 0 | 9 | 2 |
+| proxy | 6 | 0 | 0 | 0 |
 | publish | 43 | 0 | 0 | 7 |
-| reason | 6 | 0 | 1 | 0 |
+| reason | 7 | 0 | 1 | 0 |
 | redirect | 2 | 0 | 0 | 0 |
 | refer | 27 | 0 | 3 | 4 |
 | referred-by | 4 | 0 | 5 | 4 |
@@ -71,8 +73,8 @@ What chappe does not meet on purpose, and why, is listed under
 | replaces | 14 | 0 | 6 | 5 |
 | route | 8 | 0 | 0 | 0 |
 | rport | 7 | 0 | 1 | 4 |
-| rtcp | 8 | 0 | 0 | 0 |
-| sdp | 1 | 0 | 0 | 0 |
+| rtcp | 12 | 0 | 0 | 0 |
+| sdp | 3 | 0 | 0 | 0 |
 | sdp-oa | 15 | 0 | 4 | 129 |
 | sipfrag | 9 | 0 | 3 | 3 |
 | siprec | 35 | 0 | 3 | 1 |
@@ -81,11 +83,11 @@ What chappe does not meet on purpose, and why, is listed under
 | target-dialog | 10 | 0 | 3 | 4 |
 | timers | 48 | 0 | 4 | 1 |
 | tls | 6 | 0 | 0 | 0 |
-| transaction | 59 | 0 | 5 | 12 |
+| transaction | 64 | 0 | 5 | 12 |
 | transfer | 14 | 0 | 0 | 0 |
 | transport | 32 | 0 | 21 | 2 |
 | update | 13 | 0 | 5 | 0 |
-| uri | 31 | 0 | 15 | 9 |
+| uri | 34 | 0 | 15 | 9 |
 | ws | 5 | 0 | 1 | 3 |
 
 ## Requirements
@@ -358,7 +360,7 @@ What chappe does not meet on purpose, and why, is listed under
 | R3326-01 | MAY | reason | demo | pass | chappe_sip_b2b_relay_SUITE:bye_b_right_after_ack, chappe_sip_b2b_relay_SUITE:bye_reason_a_to_b, chappe_sip_b2b_relay_SUITE:bye_reason_b_to_a, chappe_sip_b2b_relay_SUITE:hangup_reason_both_legs, chappe_sip_conformance_SUITE:bye_reason, chappe_sip_indialog_SUITE:bye_reason_received, chappe_sip_indialog_SUITE:bye_with_reason, chappe_sip_indialog_SUITE:uac_cancel_with_reason, chappe_sip_indialog_SUITE:uas_cancel_reason_received, chappe_sip_replaces_SUITE:uac_early_replaceable | The Reason header field MAY appear in any request within a dialog, in any CANCEL request and in any response whose status code explicitly allows the presence of this header field. |
 | R3326-02 | SHOULD | reason | demo | pass | chappe_sip_b2b_relay_SUITE:cancel_reason_relayed | Proxies generating a CANCEL request upon reception of a CANCEL from the previous hop that contains a Reason header field SHOULD copy it into the new CANCEL request. |
 | R3326-03 | MAY | reason | demo | pass | chappe_sip_b2b_relay_SUITE:bye_reason_a_to_b | Any SIP status code MAY appear in the Reason header field of a request. |
-| R3326-04 | MUST | reason | demo | pass | chappe_sip_gate1_SUITE:reason_one_per_protocol | A SIP message MAY contain more than one Reason value (i.e., multiple Reason lines), but all of them MUST have different protocol values (e.g., one SIP and another Q.850). |
+| R3326-04 | MUST | reason | demo | pass | chappe_sip_b2b_hdr_tests:reason_rfc8606_rfc9366_test, chappe_sip_gate1_SUITE:reason_one_per_protocol | A SIP message MAY contain more than one Reason value (i.e., multiple Reason lines), but all of them MUST have different protocol values (e.g., one SIP and another Q.850). |
 | R3326-05 | MUST | reason | demo | pass | chappe_sip_conformance_SUITE:bye_reason, chappe_sip_gate1_SUITE:reason_protocol_validation | Reason protocols MUST refer to either an ITU-T Recommendation number, an IETF protocol name or the recognized protocol identifier from another standardization organization. |
 | R3326-06 | RECOMMENDED | reason | platform | untested |  | Thus, it is RECOMMENDED that this header field is protected by a suitable integrity mechanism. |
 | R3892-01 | MUST NOT | referred-by | demo | pass | chappe_sip_refer_SUITE:referred_by_twice_400 | A REFER request MUST NOT contain more than one Referred-By header field value. |
@@ -1172,17 +1174,18 @@ What chappe does not meet on purpose, and why, is listed under
 | R3261-22.3-1 | SHOULD | auth | platform | pass | chappe_sip_core_uac_SUITE:auth_407_then_401 | When the originating UAC receives the 407 (Proxy Authentication Required) it SHOULD, if it is able, re-originate the request with the proper credentials. |
 | R3261-22.3-2 | MAY | auth | platform | pass | chappe_sip_core_uac_SUITE:auth_407_then_401, chappe_sip_core_uac_SUITE:auth_two_realms | When resubmitting its request in response to a 401 (Unauthorized) or 407 (Proxy Authentication Required) that contains multiple challenges, a UAC MAY include an Authorization value for each WWW-Authenticate value and a Proxy-Authorization value for each Proxy-Authenticate value for which the UAC wishes to supply a credential. |
 | R3261-22.3-3 | SHOULD | auth | platform | pass | chappe_sip_core_uac_SUITE:auth_407_then_401, chappe_sip_core_uac_SUITE:auth_two_realms | As noted above, multiple credentials in a request SHOULD be differentiated by the "realm" parameter. |
-| R2617-01 | MUST | digest | platform | pass | chappe_sip_core_uac_SUITE:uac_digest_401, chappe_sip_digest_SUITE:nonce_count_replay | This MUST be specified if a qop directive is sent (see above), and MUST NOT be specified if the server did not send a qop directive in the WWW-Authenticate header field. |
-| R2617-02 | SHOULD | digest | platform | pass | chappe_sip_digest_SUITE:uri_mismatch | The authenticating server must assure that the resource designated by the "uri" directive is the same as the resource specified in the Request-Line; if they are not, the server SHOULD return a 400 Bad Request error. |
 | R7616-01 | SHOULD | digest | platform | pass | chappe_sip_core_uac_SUITE:auth_prefers_sha256 | If the algorithm is not understood, the challenge SHOULD be ignored (and a different one used, if there is more than one). |
 | R7616-02 | MUST | digest | platform | pass | chappe_sip_core_uac_SUITE:auth_stale_nonce | If stale is false, or anything other than true, or the stale parameter is not present, the username and/or password are invalid, and new values MUST be obtained. |
-| R7616-03 | MUST | digest | platform | pass | chappe_sip_core_uac_SUITE:auth_nonce_count | This parameter MUST be used by all implementations.  The nc parameter stands for "nonce count".  The nc value is the hexadecimal count of the number of requests (including the current request) that the client has sent with the nonce value in this request. |
+| R7616-03 | MUST | digest | platform | pass | chappe_sip_core_uac_SUITE:auth_nonce_count, chappe_sip_core_uac_SUITE:uac_digest_401 | This parameter MUST be used by all implementations.  The nc parameter stands for "nonce count".  The nc value is the hexadecimal count of the number of requests (including the current request) that the client has sent with the nonce value in this request. |
 | R7616-04 | MUST | digest | platform | pass | chappe_sip_digest_SUITE:uri_mismatch | The authenticating server MUST assure that the resource designated by the "uri" parameter is the same as the resource specified in the Request-Line; if they are not, the server SHOULD return a 400 Bad Request error. |
 | R7616-05 | MUST | digest | platform | pass | chappe_sip_digest_SUITE:sha256_and_md5_challenges | Then, the server MUST perform the same digest operation (e.g., MD5, SHA-256) performed by the client and compare the result to the given response value. |
 | R7616-06 | MUST | digest | platform | pass | chappe_sip_digest_SUITE:sha256_and_md5_challenges | If the server responds with multiple challenges, then each one of these challenges MUST use a different digest algorithm. |
 | R7616-07 | MUST | digest | platform | pass | chappe_sip_digest_SUITE:sha256_and_md5_challenges | The server MUST add these challenges to the response in order of preference, starting with the most preferred algorithm, followed by the less preferred algorithm. |
 | R7616-08 | desc | digest | platform | pass | chappe_sip_digest_SUITE:nonce_count_replay | The purpose of this parameter is to allow the server to detect request replays by maintaining its own copy of this count -- if the same nc value is seen twice, then the request is a replay. |
 | R7616-09 | MUST | digest | platform | pass | chappe_sip_digest_SUITE:qop_required | Its value MUST be one of the alternatives the server indicated it supports in the WWW-Authenticate header field. |
+| R7616-10 | MUST | digest | platform | pass | chappe_sip_digest_SUITE:duplicate_username_and_multi_auth, chappe_sip_digest_tests:server_duplicate_username_rejected_test | Sending both username and username* in the same header option MUST be treated as an error. |
+| R7616-11 | MUST | digest | platform | pass | chappe_sip_digest_tests:server_nc_must_be_8_hex_digits_test | For historical reasons, the nc value MUST be exactly 8 hexadecimal digits. |
+| R8898-01 | desc | auth | platform | pass | chappe_sip_digest_SUITE:duplicate_username_and_multi_auth, chappe_sip_digest_tests:multi_scheme_bearer_and_digest_test | If the UAC receives a 401/407 response with multiple WWW-Authenticate/Proxy-Authenticate header fields, providing challenges using different authentication schemes for the same realm, the UAC provides credentials for one of the schemes that it supports, based on local policy. |
 | R8760-01 | MUST | digest | platform | pass | chappe_sip_core_uac_SUITE:auth_prefers_sha256 | The client MUST ignore any challenge it does not understand. |
 | R8760-02 | MUST | digest | platform | pass | chappe_sip_digest_SUITE:sha256_and_md5_challenges | If the UAS challenges the originator using multiple WWW-Authenticate/Proxy-Authenticate header fields with the same realm, then each of these header fields MUST use a different digest algorithm. |
 | R8760-03 | SHOULD | digest | platform | pass | chappe_sip_core_uac_SUITE:auth_prefers_sha256 | When the UAC receives a response with multiple WWW-Authenticate/Proxy-Authenticate header fields with the same realm, it SHOULD use the topmost header field that it supports unless a local policy dictates otherwise. |
@@ -1202,6 +1205,9 @@ What chappe does not meet on purpose, and why, is listed under
 | R3261-U-08 | desc | headers | platform | pass | chappe_sip_core_SUITE:uas_ignores_proxy_require | The Proxy-Require header field is used to indicate proxy-sensitive features that must be supported by the proxy. |
 | R3261-U-09 | desc | uri | platform | pass | chappe_sip_rfc4475_SUITE:semiuri_user | The user part of a SIP URI may carry ";" (user-unreserved): sip:alice;day=tuesday@example.com has user alice;day=tuesday and host example.com. |
 | R3261-U-10 | desc | uri | platform | pass | chappe_sip_rfc4475_SUITE:uri_comparison | SIP and SIPS URIs are compared for equality according to the following rules: |
+| R5954-01 | MUST | uri | platform | pass | chappe_sip_uri_tests:rfc5954_abnf_test, chappe_sip_ws_conf_SUITE:rfc5954_bad_request_uri_400 | Accordingly, this document updates RFC 3261 as follows: the <IPv6address> and <IPv4address> production rules from RFC 3261 MUST NOT be used and instead, the production rules of the same name in RFC 3986 (and reproduced above) MUST be used. |
+| R5954-02 | MUST | uri | platform | pass | chappe_sip_uri_tests:rfc5954_uri_equal_and_canonical_test | For two URIs to be equal, the user, password, host, and port components must match. If the host component contains a textual representation of IP addresses, then the representation of those IP addresses may vary. If so, the host components are considered to match if the different textual representations yield the same binary IP address. |
+| R5954-03 | SHOULD | uri | platform | pass | chappe_sip_uri_tests:rfc5954_uri_equal_and_canonical_test | Implementers SHOULD generate IPv6 text representation as defined in RFC 5952 [5]. |
 | R3261-U-11 | desc | headers | platform | pass | chappe_sip_proxy_record_route_SUITE:require_left_to_uas | The Require header field is used by UACs to tell UASs about options that the UAC expects the UAS to support in order to process the request. |
 | R3261-R-01 | MUST | registrar | platform | pass | chappe_sip_registrar_SUITE:live_never_6xx, chappe_sip_registrar_SUITE:refusals_below_600 | A registrar MUST not generate 6xx responses. |
 | R3261-R-02 | MUST | registrar | platform | pass | chappe_sip_registrar_SUITE:live_record_route_ignored | Registrars MUST ignore the Record-Route header field if it is included in a REGISTER request. |
@@ -1268,6 +1274,38 @@ What chappe does not meet on purpose, and why, is listed under
 | R3261-P-003 | MUST NOT | invite | platform | pass | chappe_sip_proxy_conf_SUITE:spiral_forwarded | Notice that a proxy is not required to detect merged requests and MUST NOT treat merged requests as an error condition. |
 | R3261-P-004 | MAY | invite | platform | pass | chappe_sip_proxy_conf_SUITE:loop_482 | If the parameters match, the request has looped. If they differ, the request is spiraling, and processing continues. If a loop is detected, the element MAY return a 482 (Loop Detected) response. |
 | R3261-P-005 | MAY | invite | platform | pass | chappe_sip_proxy_conf_SUITE:spiral_forwarded | If they differ, the request is spiraling, and processing continues. |
+| R5393-01 | MUST | invite | platform | pass | chappe_sip_proxy_conf_SUITE:spiral_different_route_forwarded | Hence, the second part MUST depend at least on the received Request-URI and any Route header field values used when processing the received request. |
+| R5393-02 | MUST | proxy | platform | pass | chappe_sip_proxy_conf_SUITE:max_breadth_default_and_clamped | If a SIP proxy receives a request with no Max-Breadth header field value, it MUST add one, with a value that is RECOMMENDED to be 60. |
+| R5393-03 | MUST | proxy | platform | pass | chappe_sip_proxy_conf_SUITE:max_breadth_default_and_clamped | Proxies MUST have a maximum allowable Incoming Max-Breadth value, which is RECOMMENDED to be 60. If this maximum is exceeded in a received request, the proxy MUST overwrite it with a value that SHOULD be no greater than its allowable maximum. |
+| R5393-04 | MUST NOT | proxy | platform | pass | chappe_sip_proxy_conf_SUITE:max_breadth_parallel_split_and_440 | SIP proxies MUST NOT allow the Outgoing Max-Breadth to exceed the Incoming Max-Breadth in a given response context. |
+| R5393-05 | MUST | proxy | platform | pass | chappe_sip_proxy_conf_SUITE:max_breadth_parallel_split_and_440 | If a SIP proxy determines a response context has insufficient Incoming Max-Breadth to carry out a desired parallel fork, and the proxy is unwilling/unable to compensate by forking serially or sending a redirect, that proxy MUST return a 440 (Max-Breadth Exceeded) response. |
+| R5393-06 | MUST NOT | proxy | platform | pass | chappe_sip_proxy_conf_SUITE:max_breadth_default_and_clamped | A proxy MUST NOT decrement Max-Breadth for each hop or otherwise use it to restrict the "depth" of a request's propagation. |
+| R4320-01 | MUST NOT | transaction | platform | pass | chappe_sip_proxy_conf_SUITE:non_invite_rfc4320_proxy, chappe_sip_proxy_conf_SUITE:non_invite_rfc4320_udp, chappe_sip_ws_conf_SUITE:non_invite_rfc4320_ws | An SIP element MUST NOT send any provisional response with a Status-Code other than 100 to a non-INVITE request. |
+| R4320-02 | MUST NOT | transaction | platform | pass | chappe_sip_proxy_conf_SUITE:non_invite_rfc4320_udp | An SIP element MUST NOT respond to a non-INVITE request with a Status-Code of 100 over any unreliable transport, such as UDP, before the amount of time it takes a client transaction's Timer E to be reset to T2. |
+| R4320-03 | MUST | transaction | platform | pass | chappe_sip_proxy_conf_SUITE:non_invite_rfc4320_udp, chappe_sip_ws_conf_SUITE:non_invite_rfc4320_ws | Without regard to transport, an SIP element MUST respond to a non-INVITE request with a Status-Code of 100 if it has not otherwise responded after the amount of time it takes a client transaction's Timer E to be reset to T2. |
+| R4320-04 | MUST NOT | transaction | platform | pass | chappe_sip_proxy_conf_SUITE:non_invite_rfc4320_proxy, chappe_sip_proxy_conf_SUITE:non_invite_rfc4320_udp, chappe_sip_ws_conf_SUITE:non_invite_rfc4320_ws | A transaction-stateful SIP element MUST NOT send a response with Status-Code of 408 to a non-INVITE request. As a consequence, an element that cannot respond before the transaction expires will not send a final response at all. |
+| R4320-05 | MUST NOT | transaction | platform | pass | chappe_sip_proxy_conf_SUITE:non_invite_rfc4320_proxy | A transaction-stateful SIP proxy MUST NOT send any response to a non-INVITE request unless it has a matching server transaction that is not in the Terminated state. As a consequence, this proxy will not forward any "late" non-INVITE responses. |
+| R5621-01 | MUST | body | platform | pass | chappe_sip_core_SUITE:rfc5621_multipart_body_handling, chappe_sip_multipart_tests:nested_and_alternative_selection_test, chappe_sip_multipart_tests:unknown_multipart_subtype_as_mixed_test, chappe_sip_uac_SUITE:uac_multipart_response | Therefore, SIP UAs MUST support parsing 'multipart' MIME bodies, including nested body parts. Additionally, UAs MUST support the 'multipart/mixed' and 'multipart/alternative' MIME types. |
+| R5621-02 | MUST | body | platform | pass | chappe_sip_core_SUITE:rfc5621_multipart_body_handling, chappe_sip_multipart_tests:alternative_outer_handling_test | The receiver of a 'multipart/alternative' body MUST process the body based on its handling parameter. The receiver SHOULD ignore the handling parameters of the body parts within the 'multipart/alternative'. |
+| R5621-03 | SHOULD | body | platform | pass | chappe_sip_core_SUITE:rfc5621_multipart_body_handling, chappe_sip_multipart_tests:by_reference_and_disposition_test | If a UAS cannot process a request because, in the given context, the UAS does not support the content type or the disposition type of a body part whose handling is required, the UAS SHOULD return a 415 (Unsupported Media Type) response even if the UAS supported the content type, the disposition type, or both in a different context. |
+| R5621-04 | MUST NOT | body | platform | pass | chappe_sip_core_SUITE:rfc5621_multipart_body_handling, chappe_sip_multipart_tests:by_reference_and_disposition_test | A recipient of a body part whose disposition type is 'by-reference' that cannot find any reference to the body part (e.g., the reference was in a header field the recipient does not support and, thus, did not process) MUST NOT process the body part. Consequently, if the handling of the body part was required, the UA needs to report an error. |
+| R6141-01 | MUST | dialog | platform | pass | chappe_sip_core_SUITE:rfc6141_reinvite_cancel_and_reliable_refresh, chappe_sip_dialog_fsm_tests:rfc6141_sub_refresh_updates_target_test, chappe_sip_dialog_parts_tests:refresh_target_test, chappe_sip_dialog_parts_tests:rfc6141_reliable_1xx_refresh_test | On sending a reliable provisional response or a 2xx response to the target-refresh request, or a request to the new remote target, the UA MUST replace the dialog's remote target URI with the URI from the Contact header field in the target-refresh request. |
+| R6141-02 | MUST | dialog | platform | pass | chappe_sip_dialog_parts_tests:rfc6141_outgoing_refresh_test | If a UA receives a reliable provisional response or a 2xx response to a target-refresh request, the UA MUST replace the dialog's remote target URI with the URI from the Contact header field in that response, if present. |
+| R6141-03 | MUST NOT | dialog | platform | pass | chappe_sip_dialog_fsm_tests:rfc6141_early_target_refresh_test, chappe_sip_dialog_parts_tests:rfc6141_outgoing_refresh_test | If a UA receives an unreliable provisional response to a target-refresh request, the UA MUST NOT refresh the dialog's remote target. |
+| R6141-04 | SHOULD NOT | dialog | platform | pass | chappe_sip_dialog_fsm_tests:rfc6141_ack_timeout_superseded_test, chappe_sip_dialog_parts_tests:rfc6141_supersede_ack_wait_test | A UAS that accepts a target refresh within a re-INVITE and never receives an ACK request after having sent a final response to the re-INVITE SHOULD NOT terminate the dialog if the UA has received a new re-INVITE with a higher CSeq sequence number than the original one. |
+| R6141-05 | SHOULD | dialog | platform | pass | chappe_sip_core_SUITE:rfc6141_reinvite_cancel_and_reliable_refresh, chappe_sip_dialog_fsm_tests:rfc6141_cancel_reinvite_clears_srv_invite_test | Section 9.2 of RFC 3261 [RFC3261] specifies the behavior of a UAS responding to a CANCEL request. Such a UAS responds to the INVITE request with a 487 (Request Terminated) at the SHOULD level. |
+| R4916-01 | MUST | proxy | platform | pass | chappe_sip_proxy_conf_SUITE:rfc4916_mid_dialog_changed_from_to | A proxy that receives a mid-dialog request MUST be prepared for the To header field URI and/or the From header field URI to differ from those that appeared in the dialog-forming request and response. |
+| R7462-01 | MAY | invite | platform | pass | chappe_sip_core_SUITE:rfc6141_reinvite_cancel_and_reliable_refresh, chappe_sip_proxy_conf_SUITE:rfc7462_alert_info_non180_provisional | When present in a non-100 provisional response, the Alert-Info header field specifies an alternative ringback tone to the UAC. |
+| R5876-01 | MUST NOT | privacy | platform | pass | chappe_sip_b2b_hdr_tests:proxy_request_identity_rfc5876_test, chappe_sip_b2b_hdr_tests:proxy_response_excludes_identity_rfc5876_test | A UAC MUST NOT include both header fields. |
+| R5876-02 | MUST NOT | privacy | platform | pass | chappe_sip_b2b_hdr_tests:proxy_request_identity_rfc5876_test, chappe_sip_hdr_tests:filter_identity_rfc5876_test | A proxy MUST NOT forward a URI when forwarding a request if that URI is to be ignored in accordance with the requirement above. |
+| R8217-01 | MUST NOT | headers | platform | pass | chappe_sip_b2b_hdr_tests:uac_from_to_bracketing_rfc8217_test, chappe_sip_hdr_tests:filter_identity_rfc5876_test | When constructing the value of any SIP header field whose grammar allows choosing between name-addr and addr-spec, such as those that use the form '(name-addr / addr-spec)', the addr-spec form MUST NOT be used if its value would contain a comma, semicolon, or question mark. |
+| R8606-01 | MAY | reason | platform | pass | chappe_sip_b2b_hdr_tests:reason_rfc8606_rfc9366_test | This specification adds a parameter with the ISUP location value defined in [Q.850] to the Reason header field that identifies the location of the call release in ISUP. |
+| R6157-01 | MUST | sdp | platform | pass | chappe_sip_sdp_tests:rfc6157_addrtype_and_invalid_test | For this, IPv6 implementations MUST use a domain name within the .invalid DNS top-level domain instead of using the IPv6 unspecified address (i.e., ::). |
+| R6157-02 | MUST | sdp | platform | pass | chappe_sip_media_mix_sdp_tests:rfc6157_family_match_test, chappe_sip_sdp_tests:rfc6157_addrtype_and_invalid_test | Each media description in the SDP answer MUST use the same network type as the corresponding media description in the offer. |
+| R8035-01 | MUST NOT | rtcp | platform | pass | chappe_sip_media_SUITE:conference_rtcp_port, chappe_sip_media_mix_sdp_tests:rfc8035_rfc8858_mux_test, chappe_sip_rtt_sdp_tests:rfc8858_rtt_rtcp_mux_only_test | If the offer does not contain the "a=rtcp-mux" attribute, the answerer MUST NOT include an "a=rtcp-mux" attribute in the answer, and the answerer MUST NOT multiplex RTP and RTCP packets on a single port. |
+| R8858-01 | MUST | rtcp | platform | pass | chappe_sip_media_SUITE:conference_rtcp_port, chappe_sip_media_mix_sdp_tests:rfc8035_rfc8858_mux_test, chappe_sip_rtt_sdp_tests:rfc8858_rtt_rtcp_mux_only_test, chappe_sip_sdp_tests:rfc8858_parse_rtcp_mux_only_test | In addition, if the offerer associates an SDP 'rtcp-mux-only' attribute with an SDP media description ("m=" line), the offerer MUST also associate an SDP 'rtcp-mux' attribute with the same SDP media description ("m=" line), following the procedures in [RFC5761]. |
+| R8858-02 | MUST | rtcp | platform | pass | chappe_sip_media_mix_sdp_tests:rfc8035_rfc8858_mux_test, chappe_sip_rtt_sdp_tests:rfc8858_rtt_rtcp_mux_only_test | If the answerer does not accept the usage of RTP/RTCP multiplexing, it MUST either reject the SDP media description ("m=") by setting the port value to zero in the associated answer, or reject the whole offer, following the procedures in [RFC3264]. |
+| R8858-03 | MUST | rtcp | platform | pass | chappe_sip_media_SUITE:conference_rtcp_port, chappe_sip_media_mix_sdp_tests:rfc8035_rfc8858_mux_test | If the corresponding SDP media description ("m=" line) in the associated answer does not contain an SDP 'rtcp-mux' attribute, the offerer MUST either take appropriate actions in order to disable the associated RTP-based media -- e.g., send a new offer with a zero port value associated with the SDP media description ("m=" line) -- or send a new offer without associating an SDP 'rtcp-mux-only' attribute with the SDP media description ("m=" line). |
 | R3261-P-006 | MUST | route | platform | pass | chappe_sip_proxy_conf_SUITE:strict_router_recovered | If the Request-URI of the request contains a value this proxy previously placed into a Record-Route header field (see Section 16.6 item 4), the proxy MUST replace the Request-URI in the request with the last value from the Route header field, and remove that value from the Route header field. The proxy MUST then proceed as if it received this modified request. |
 | R3261-P-008 | MUST | invite | platform | pass | chappe_sip_proxy_conf_SUITE:bare_host_keeps_user, chappe_sip_proxy_conf_SUITE:ruri_rewritten | The Request-URI in the copy's start line MUST be replaced with the URI for this target. |
 | R3261-P-009 | MUST | route | platform | pass | chappe_sip_tls_SUITE:record_route_sips, chappe_sip_tls_SUITE:record_route_tls_to_sip | If the Request-URI contains a SIPS URI, or the topmost Route header field value (after the post processing of bullet 6) contains a SIPS URI, the URI placed into the Record-Route header field MUST be a SIPS URI. |
@@ -1496,7 +1534,7 @@ What chappe does not meet on purpose, and why, is listed under
 | R7866-8.1.1-2 | REQUIRED | rtcp | platform | pass | chappe_sip_siprec_SUITE:server_rtcp_mux, chappe_sip_siprec_SUITE:server_rtcp_port | Support for RTCP is REQUIRED, per [RFC3550], and it provides, among other things, the following important functionality in relation to SIPREC: |
 | R7866-8.1.5.1-2 | desc | rtcp | platform | pass | chappe_sip_siprec_SUITE:server_rtcp_mux, chappe_sip_siprec_SUITE:server_rtcp_port | It is important that the SRC and recording-aware UAs generate CNAMEs appropriately and that the SRC and SRS interpret and use them for this purpose. |
 | R5761-5.1.1-2 | MUST | rtcp | platform | pass | chappe_sip_siprec_SUITE:server_reoffer_toggles_rtcp_mux, chappe_sip_siprec_SUITE:server_rtcp_mux | If the answerer wishes to multiplex RTP and RTCP onto a single port, it MUST include a media-level "a=rtcp-mux" attribute in the answer. |
-| R5761-5.1.1-3 | MUST | rtcp | platform | pass | chappe_sip_siprec_SUITE:server_rtcp_mux | The RTP payload types used in the answer MUST conform to the rules in Section 4. |
+| R5761-5.1.1-3 | MUST | rtcp | platform | pass | chappe_sip_media_mix_sdp_tests:rfc8035_rfc8858_mux_test, chappe_sip_sdp_tests:rfc8858_parse_rtcp_mux_only_test, chappe_sip_siprec_SUITE:server_rtcp_mux | The RTP payload types used in the answer MUST conform to the rules in Section 4. |
 | R5761-5.1.1-4 | desc | rtcp | platform | pass | chappe_sip_siprec_SUITE:server_rtcp_port | Instead, it should send and receive RTCP on a port allocated according to the usual port-selection rules (either the port pair, or a signalled port if the "a=rtcp:" attribute [10] is also included). |
 | R5761-7-1 | MUST | rtcp | platform | pass | chappe_sip_siprec_SUITE:server_srtcp_report | If the Secure Real-time Transport Protocol (SRTP) [13] is to be used in conjunction with multiplexed RTP and RTCP, then multiplexing MUST be done below the SRTP layer. |
 | R3605-2.1-1 | desc | rtcp | platform | pass | chappe_sip_siprec_SUITE:server_rtcp_port, chappe_sip_siprec_SUITE:server_rtcp_port_only | The RTCP attribute is used to document the RTCP port used for media stream, when that port is not the next higher (odd) port number following the RTP port described in the media line. |
