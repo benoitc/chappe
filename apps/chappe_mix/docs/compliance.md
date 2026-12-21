@@ -5,7 +5,7 @@ the `%% req:` annotations in `test/*_SUITE.erl` and `test/*_tests.erl`, and
 the results of the newest Common Test run and EUnit reports. Do not edit
 by hand.
 
-310 requirements: 90 pass, 0 fail, 59 untested, 161 n/a, 0 deviation, 0 spec defect
+313 requirements: 93 pass, 0 fail, 55 untested, 165 n/a, 0 deviation, 0 spec defect
 
 What chappe does not meet on purpose, and why, is listed under
 [Deviations](#deviations).
@@ -22,7 +22,7 @@ None.
 | g711 | 5 | 0 | 1 | 29 |
 | l16 | 1 | 0 | 0 | 0 |
 | mix | 4 | 0 | 0 | 3 |
-| rtcp | 42 | 0 | 37 | 72 |
+| rtcp | 45 | 0 | 33 | 76 |
 | rtcp-mux | 4 | 0 | 0 | 16 |
 | rtp | 10 | 0 | 8 | 37 |
 | ssrc | 14 | 0 | 13 | 3 |
@@ -240,11 +240,11 @@ None.
 | R3550-110 | MUST | rtcp | demo | pass | chappe_mix_rfc_SUITE:rtcp_on_the_wire | No length octet follows the null item type octet, but additional null octets MUST be included if needed to pad until the next 32-bit boundary. |
 | R3550-111 | MUST | rtcp | demo | pass | chappe_mix_SUITE:rtcp_sender_reports | o Because the randomly allocated SSRC identifier may change if a conflict is discovered or if a program is restarted, the CNAME item MUST be included to provide the binding from the SSRC identifier to an identifier for the source (sender or receiver) that remains constant. |
 | R3550-113 | SHOULD | rtcp | platform | untested |  | o To provide a binding across multiple media tools used by one participant in a set of related RTP sessions, the CNAME SHOULD be fixed for that participant. |
-| R3550-114 | SHOULD | rtcp | platform | untested |  | o To facilitate third-party monitoring, the CNAME SHOULD be suitable for either a program or a person to locate the source. |
+| R3550-114 | SHOULD | rtcp | n/a | n/a |  | o To facilitate third-party monitoring, the CNAME SHOULD be suitable for either a program or a person to locate the source. |
 | R3550-115 | SHOULD | rtcp | platform | untested |  | Therefore, the CNAME SHOULD be derived algorithmically and not entered manually, when possible. |
-| R3550-116 | SHOULD | rtcp | platform | untested |  | To meet these requirements, the following format SHOULD be used unless a profile specifies an alternate syntax or semantics. |
-| R3550-117 | SHOULD | rtcp | platform | untested |  | The CNAME item SHOULD have the format "user@host", or "host" if a user name is not available as on single- user systems. |
-| R3550-118 | SHOULD | rtcp | platform | untested |  | Applications that may be run in such environments SHOULD use the ASCII representation of the address instead. |
+| R3550-116 | SHOULD | rtcp | n/a | n/a |  | To meet these requirements, the following format SHOULD be used unless a profile specifies an alternate syntax or semantics. |
+| R3550-117 | SHOULD | rtcp | n/a | n/a |  | The CNAME item SHOULD have the format "user@host", or "host" if a user name is not available as on single- user systems. |
+| R3550-118 | SHOULD | rtcp | n/a | n/a |  | Applications that may be run in such environments SHOULD use the ASCII representation of the address instead. |
 | R3550-119 | SHOULD | rtcp | n/a | n/a |  | The user name SHOULD be in a form that a program such as "finger" or "talk" could use, i.e., it typically is the login name rather than the personal name. |
 | R3550-120 | MAY | rtcp | platform | untested |  | (See also RFC 1627 [25].) To handle this case, applications MAY provide a means to configure a unique CNAME, but the burden is on the translator to translate CNAMEs from private addresses to public addresses if necessary to keep private addresses from being exposed. |
 | R3550-121 | MAY | rtcp | n/a | n/a |  | Profiles MAY establish such priorities. |
@@ -341,3 +341,6 @@ None.
 | R3605-002 | SHOULD NOT | rtcp | n/a | n/a |  | The RTCP attribute SHOULD NOT be used for other applications. |
 | R3551-063 | desc | l16 | platform | pass | chappe_mix_rfc_SUITE:l16_octets_through_the_mix | L16 denotes uncompressed audio data samples, using 16-bit signed representation with 65,535 equally divided steps between minimum and maximum signal level, ranging from -32,768 to 32,767.  The value is represented in two's complement notation and transmitted in network byte order (most significant byte first). |
 | R4733-011 | desc | dtmf | platform | pass | chappe_mix_rfc_SUITE:l16_dtmf | The "rate" parameter describes the sampling rate, in Hertz, and hence the units for the RTP timestamp and event duration fields. |
+| R7160-02 | MUST | rtcp | platform | pass | chappe_mix_session_tests:multi_sr_compound_and_avg_size_test | An RTP Receiver MUST be able to handle a compound RTCP packet with multiple SR packets. |
+| R8108-01 | desc | rtcp | platform | pass | chappe_mix_session_tests:multi_sr_compound_and_avg_size_test | When a compound RTCP packet that contains RTCP packets from several SSRCs is sent or received, the avg_rtcp_size estimate for each SSRC that is reported upon is updated using div_packet_size rather than the actual packet size: |
+| R8866-01 | MUST | rtcp | platform | pass | chappe_mix_rfc_SUITE:inactive_leg_sends_rtcp | Note that an RTP-based system MUST still send RTCP (if RTCP is used), even if started in inactive mode. |

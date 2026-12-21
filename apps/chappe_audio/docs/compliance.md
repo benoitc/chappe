@@ -5,7 +5,7 @@ the `%% req:` annotations in `test/*_SUITE.erl` and `test/*_tests.erl`, and
 the results of the newest Common Test run and EUnit reports. Do not edit
 by hand.
 
-32 requirements: 28 pass, 0 fail, 0 untested, 1 n/a, 3 deviation, 0 spec defect
+35 requirements: 31 pass, 0 fail, 0 untested, 1 n/a, 3 deviation, 0 spec defect
 
 What chappe does not meet on purpose, and why, is listed under
 [Deviations](#deviations).
@@ -23,7 +23,7 @@ What chappe does not meet on purpose, and why, is listed under
 | Row | pass | fail | untested | other |
 | --- | ---: | ---: | ---: | ---: |
 | dtmf | 1 | 0 | 0 | 0 |
-| rtcp | 24 | 0 | 0 | 4 |
+| rtcp | 27 | 0 | 0 | 4 |
 | srtp | 3 | 0 | 0 | 0 |
 
 ## Requirements
@@ -62,3 +62,6 @@ What chappe does not meet on purpose, and why, is listed under
 | R3550-6.2-3 | MUST | rtcp | deviation | deviation |  | All participants MUST use the same value for the session bandwidth so that the same RTCP interval will be calculated. |
 | R3550-6.4-1 | desc | rtcp | n/a | n/a |  | The SR is issued if a site has sent any data packets during the interval since issuing the last report or the previous one, otherwise the RR is issued. |
 | R4733-TX-1 | MUST | dtmf | platform | pass | chappe_audio_dtmf_tests:tx_queue_bound_and_reclaim_test | Bound queued outbound RFC 4733 DTMF digits and per-digit durations so floods cannot grow TX state without limit. |
+| R7160-01 | MUST | rtcp | platform | pass | chappe_audio_rtcp_tests:jitter_clock_rate_switch_test, chappe_audio_rtp_rtcp_tests:clock_rate_switch_jitter_test | An RTP Receiver MUST calculate the jitter using the following formula: D(i,j) = (arrival_time_j * clock_rate_i - timestamp_j) - (arrival_time_i * clock_rate_i - timestamp_i) |
+| R7160-02 | MUST | rtcp | platform | pass | chappe_audio_rtp_rtcp_tests:multi_sr_compound_and_avg_size_test | An RTP Receiver MUST be able to handle a compound RTCP packet with multiple SR packets. |
+| R8108-01 | desc | rtcp | platform | pass | chappe_audio_rtcp_tests:reporting_ssrcs_test, chappe_audio_rtp_rtcp_tests:multi_sr_compound_and_avg_size_test | When a compound RTCP packet that contains RTCP packets from several SSRCs is sent or received, the avg_rtcp_size estimate for each SSRC that is reported upon is updated using div_packet_size rather than the actual packet size: |
